@@ -424,6 +424,14 @@ import {
   parseRateLimitQuotaGroups,
   resolveQuotaRecovery,
 } from './cli-transport/rate-limit-breaker';
+// 熔断派单前置探针（@since mission_1798208597515_20 · m4 接线）：决策层**一字不改**，
+//   这里只 import —— 前置门判「探 / 不探」，处置层判「放行 / 顺延留延后档」。
+import {
+  RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS,
+  decideRateLimitProbe,
+  handleRateLimitProbeOutcome,
+  type RateLimitProbeOutcome,
+} from './cli-transport/rate-limit-probe';
 import { TASK_TIMEOUT_REAP_REASON } from './cli-transport/timeout-reason';
 import type {
   IdleCheckInfo,
@@ -5637,30 +5645,163 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
       }
       if (!admission.allowed) {
-        // **有派单需求 ⇒ 提前探**（@since mission_1797720454678_8）：
-        //   通道在等心跳给证据时来了活 ⇒ 别让这一单等满 15 分钟，把心跳提到此刻。
-        //   受探测地板约束（同一通道两次探测之间至少隔 minIntervalMs）⇒
-        //   不会变成「每个被拒的派单都探一次」（那是探针自旋）。
-        if (admission.blockedBy === 'heartbeat_pending' && breaker.requestHeartbeatNow(kind)) {
+        // ====== 派单前置探针（@since mission_1798208597515_20 · m4 接线）======
+        //   epoch 教训：`cooldownUntil` 到期 ≠ 配额恢复 —— Token Plan 5h 滚动窗口的
+        //   **边界翻新点**才可靠。冷却到期但通道仍标不可用（half-open 名额未被占）⇒
+        //   放真实任务前先打一次 **1-token 探针**赌一把「上游已恢复」：
+        //     - 探针成功 ⇒ 证据先落熔断器（观察态回健康）⇒ 重新问闸 ⇒ 该放就放；
+        //     - 探针失败 ⇒ 任务留延后档（死因 `probe_failed:<reason>`）⇒ 冷却顺延。
+        //   边界纪律：探针走 {@link rawTransportFor}（与心跳同路）—— **绝不**创建
+        //   正式任务的 CLI 进程；顺延只写「失败次数 +1」这条证据，冷却点仍只由
+        //   上游证据推动（mission_1797712759344_10 纪律）。
+        const view = breaker.stateOf(kind);
+        const probeGate =
+          admission.blockedBy === 'probe_busy'
+            ? 'skip_healthy' // 单飞纪律：试通位被占 ⇒ 不再另发探针，走既有等待/快速失败
+            : decideRateLimitProbe({
+                now: breakerNow(),
+                cooldownUntil: view.cooldownUntil,
+                channel: { observation: view.observation, lastHeartbeatOk: view.lastHeartbeatOk },
+              });
+        if (probeGate === 'probe_now') {
+          const probeAt = breakerNow();
+          logRateLimit(`[task-service] 冷却到期但通道仍不可用 ⇒ 派单前置探针 kind=${kind} 任务=${taskId}`);
+          let probeOutcome: RateLimitProbeOutcome;
+          try {
+            // executor 仿既有心跳探测（runDueHeartbeat）：最小提示 + 有界等待 +
+            //   输出事件预算，局部 AbortController —— 探针与定时心跳互不插手。
+            const probeController = new AbortController();
+            let ok = false;
+            let reason: string | undefined = '探针未给出终态';
+            const spawnedAt = breakerNow();
+            for await (const event of rawTransportFor(kind).spawn(RATE_LIMIT_HEARTBEAT_PROMPT, {
+              timeoutMs: RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS,
+              maxOutputEvents: RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS,
+              signal: probeController.signal,
+            })) {
+              if (event.type === 'message') {
+                ok = true;
+                reason = undefined;
+                probeController.abort();
+                break;
+              }
+              if (event.type === 'done') {
+                ok = event.exitCode === 0;
+                reason = ok ? undefined : `探针退出码=${event.exitCode}`;
+                break;
+              }
+              if (event.type === 'error') {
+                ok = false;
+                reason = `${event.code}: ${event.message}`;
+                break;
+              }
+            }
+            probeOutcome = {
+              attempted: true,
+              ok,
+              elapsedMs: Math.max(0, breakerNow() - spawnedAt),
+              ...(reason !== undefined ? { reason } : {}),
+            };
+          } catch (error) {
+            // 永远 resolve 口径：探针失败**不许**把派单链带崩（接线层收口）。
+            probeOutcome = {
+              attempted: true,
+              ok: false,
+              elapsedMs: Math.max(0, breakerNow() - probeAt),
+              reason: error instanceof Error ? error.message : String(error),
+            };
+          }
+          const disposition = handleRateLimitProbeOutcome({
+            outcome: probeOutcome,
+            now: breakerNow(),
+            cooldownUntil: view.cooldownUntil,
+            // 第 1 次探针失败 = 刚失败这一次（基准窗起步）；此后按既有退避节奏翻倍。
+            failures: view.heartbeatFailures + 1,
+          });
+          if (disposition.action === 'proceed') {
+            logRateLimit(`[task-service] 前置探针成功 ⇒ 放行派单 kind=${kind} 实耗=${probeOutcome.elapsedMs}ms 任务=${taskId}`);
+          } else {
+            logger(`[task-service] ${kind} 前置探针失败，任务留延后档：${disposition.detail}`);
+            logRateLimit(`[task-service] 派单前置探针失败 kind=${kind} 死因=${disposition.failureCode} 顺延=${disposition.extendCooldownMs}ms 任务=${taskId}`);
+          }
+          // **证据先落熔断器**（探针证据与心跳证据同权）：把下一次心跳提到此刻 →
+          //   认领 → 结算。失败档结算**不动冷却点** —— 顺延由本条拒派事件口头交代，
+          //   冷却点只由上游证据推动（mission_1797712759344_10 纪律）。
+          //   认领不到（无排期 / 名额被占）⇒ 跳过证据结算，不硬造。
+          breaker.requestHeartbeatNow(kind);
+          const lease = breaker.claimHeartbeat();
+          if (lease !== null) {
+            const outcome = disposition.action === 'proceed' ? 'done' : 'failed';
+            const result = breaker.settleHeartbeat(lease, outcome);
+            logRateLimit(`[task-service] 前置探针证据结算 kind=${lease.kind} 结果=${outcome} 生效=${result.applied ? '是' : '否'} 任务=${taskId}`);
+          }
           scheduleHeartbeat();
-          logRateLimit(`[task-service] 有派单需求 ⇒ 提前探 kind=${kind} 任务=${taskId}`);
+          if (disposition.action === 'proceed') {
+            // 探针成功 ⇒ 重新问闸（观察态已回健康）：该放就放，落到下方既有放行路径。
+            admission = breaker.admit(kind);
+            if (admission.allowed) {
+              logRateLimit(`[task-service] 探针放行 ⇒ 重新准入通过 kind=${kind} 任务=${taskId}`);
+            } else {
+              logRateLimit(`[task-service] 探针放行后闸仍拒 kind=${kind} 原因=${admission.blockedBy ?? admission.message ?? 'unknown'} 任务=${taskId}`);
+            }
+          }
+          if (!admission.allowed) {
+            // 探针失败（或放行后闸仍拒）⇒ 任务留延后档：**不碰真实 transport**。
+            const fastFail =
+              disposition.action === 'defer'
+                ? {
+                    ...admission,
+                    // 死因可见：`taskErrorText` 对 rate_limited 的 message 原样透传 ⇒
+                    //   output 会是「CLI 触发上游限流：probe_failed:<reason>」——
+                    //   前缀判据成立 + 死因可见（packages/task-engine 一字不改）。
+                    message: `${disposition.failureCode}（${disposition.detail}）`,
+                    retryAfterMs: disposition.extendCooldownMs,
+                    rateLimitKind: admission.rateLimitKind ?? 'transient',
+                  }
+                : admission;
+            // 冷却期内 / half-open 名额已被占：不创建 CLI 进程。
+            // 会话留痕：这条任务没开工 ⇒ 如实告诉调用方（覆盖副本只换死因与顺延值）。
+            hooks?.onFastFail?.(fastFail);
+            logger(`[task-service] ${kind} 限流熔断，快速失败：${fastFail.message ?? ''}`);
+            // 观测日志：谁被拒了 / 什么分类 / 顺延多久。
+            logRateLimit(
+              `[task-service] 熔断快速失败 kind=${kind} 分类=${fastFail.rateLimitKind ?? 'unknown'} 剩余=${fastFail.retryAfterMs === undefined ? 'unknown' : `${fastFail.retryAfterMs}ms`} 任务=${taskId}`
+            );
+            yield {
+              type: 'error',
+              message: fastFail.message ?? '上游限流，通道已熔断',
+              code: 'rate_limited',
+              ...(fastFail.retryAfterMs !== undefined ? { retryAfterMs: fastFail.retryAfterMs } : {}),
+              ...(fastFail.rateLimitKind !== undefined ? { rateLimitKind: fastFail.rateLimitKind } : {}),
+            };
+            return;
+          }
+        } else {
+          // **有派单需求 ⇒ 提前探**（@since mission_1797720454678_8）：
+          //   通道在等心跳给证据时来了活 ⇒ 别让这一单等满 15 分钟，把心跳提到此刻。
+          //   受探测地板约束（同一通道两次探测之间至少隔 minIntervalMs）⇒
+          //   不会变成「每个被拒的派单都探一次」（那是探针自旋）。
+          if (admission.blockedBy === 'heartbeat_pending' && breaker.requestHeartbeatNow(kind)) {
+            scheduleHeartbeat();
+            logRateLimit(`[task-service] 有派单需求 ⇒ 提前探 kind=${kind} 任务=${taskId}`);
+          }
+          // 冷却期内 / half-open 名额已被占：**不碰真实 transport**（绝不创建 CLI 进程）。
+          // 会话留痕（@since task_1797157995870_15）：这条任务**没开工** ⇒ 如实告诉调用方。
+          hooks?.onFastFail?.(admission);
+          logger(`[task-service] ${kind} 限流熔断，快速失败：${admission.message ?? ''}`);
+          // 观测日志（@since task_264）：结构化的一行 —— 谁被拒了 / 什么分类 / 还剩多久。
+          logRateLimit(
+            `[task-service] 熔断快速失败 kind=${kind} 分类=${admission.rateLimitKind ?? 'unknown'} 剩余=${admission.retryAfterMs === undefined ? 'unknown' : `${admission.retryAfterMs}ms`} 任务=${taskId}`
+          );
+          yield {
+            type: 'error',
+            message: admission.message ?? '上游限流，通道已熔断',
+            code: 'rate_limited',
+            ...(admission.retryAfterMs !== undefined ? { retryAfterMs: admission.retryAfterMs } : {}),
+            ...(admission.rateLimitKind !== undefined ? { rateLimitKind: admission.rateLimitKind } : {}),
+          };
+          return;
         }
-        // 冷却期内 / half-open 名额已被占：**不碰真实 transport**（绝不创建 CLI 进程）。
-        // 会话留痕（@since task_1797157995870_15）：这条任务**没开工** ⇒ 如实告诉调用方。
-        hooks?.onFastFail?.(admission);
-        logger(`[task-service] ${kind} 限流熔断，快速失败：${admission.message ?? ''}`);
-        // 观测日志（@since task_264）：结构化的一行 —— 谁被拒了 / 什么分类 / 还剩多久。
-        logRateLimit(
-          `[task-service] 熔断快速失败 kind=${kind} 分类=${admission.rateLimitKind ?? 'unknown'} 剩余=${admission.retryAfterMs === undefined ? 'unknown' : `${admission.retryAfterMs}ms`} 任务=${taskId}`
-        );
-        yield {
-          type: 'error',
-          message: admission.message ?? '上游限流，通道已熔断',
-          code: 'rate_limited',
-          ...(admission.retryAfterMs !== undefined ? { retryAfterMs: admission.retryAfterMs } : {}),
-          ...(admission.rateLimitKind !== undefined ? { rateLimitKind: admission.rateLimitKind } : {}),
-        };
-        return;
       }
       // 准入通过 ⇒ 进程**真的要拉起**了（会话留痕的「执行开始」只在这一刻记）。
       hooks?.onAdmitted?.();
