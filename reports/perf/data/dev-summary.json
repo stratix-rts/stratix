@@ -1,0 +1,100 @@
+{
+  "label": "dev",
+  "root_pids": [
+    105426,
+    105427
+  ],
+  "started_at": "2026-12-26T08:35:46.043Z",
+  "ended_at": "2026-12-26T08:37:18.144Z",
+  "duration_s": 92.1,
+  "interval_s": 4,
+  "samples": 24,
+  "clock_ticks_per_s": 100,
+  "per_process": [
+    {
+      "pid": 105426,
+      "ppid": 1,
+      "process_name": "MainThread",
+      "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/node_modules/tsx/dist/cli.mjs src/stratix-gateway/index.ts",
+      "samples": 24,
+      "rss_mb_min": 69.04,
+      "rss_mb_avg": 69.04,
+      "rss_mb_max": 69.04,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": 0,
+      "cpu_ticks_total": 32
+    },
+    {
+      "pid": 105427,
+      "ppid": 1,
+      "process_name": "MainThread",
+      "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/scripts/perf/vite-server.mjs",
+      "samples": 24,
+      "rss_mb_min": 194.05,
+      "rss_mb_avg": 194.24,
+      "rss_mb_max": 194.43,
+      "cpu_pct_avg": 0.04,
+      "cpu_pct_max": 0.25,
+      "cpu_ticks_total": 251
+    },
+    {
+      "pid": 105455,
+      "ppid": 105426,
+      "process_name": "MainThread",
+      "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node --require /home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/preflight.cjs --import file:///home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/loader.mjs src/stratix-gateway/index.ts",
+      "samples": 24,
+      "rss_mb_min": 219.37,
+      "rss_mb_avg": 219.84,
+      "rss_mb_max": 220.39,
+      "cpu_pct_avg": 0.08,
+      "cpu_pct_max": 0.5,
+      "cpu_ticks_total": 494
+    },
+    {
+      "pid": 105467,
+      "ppid": 105427,
+      "process_name": "esbuild",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.28.2 --ping",
+      "samples": 24,
+      "rss_mb_min": 38.43,
+      "rss_mb_avg": 38.43,
+      "rss_mb_max": 38.43,
+      "cpu_pct_avg": 0.03,
+      "cpu_pct_max": 0.25,
+      "cpu_ticks_total": 304
+    },
+    {
+      "pid": 105489,
+      "ppid": 105455,
+      "process_name": "esbuild",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping",
+      "samples": 24,
+      "rss_mb_min": 17.07,
+      "rss_mb_avg": 17.09,
+      "rss_mb_max": 17.11,
+      "cpu_pct_avg": 0.03,
+      "cpu_pct_max": 0.25,
+      "cpu_ticks_total": 5
+    },
+    {
+      "pid": 105503,
+      "ppid": 105455,
+      "process_name": "esbuild",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping",
+      "samples": 24,
+      "rss_mb_min": 20.47,
+      "rss_mb_avg": 20.47,
+      "rss_mb_max": 20.48,
+      "cpu_pct_avg": 0.03,
+      "cpu_pct_max": 0.25,
+      "cpu_ticks_total": 332
+    }
+  ],
+  "tree_total": {
+    "rss_mb_avg": 559.12,
+    "rss_mb_max": 559.88,
+    "cpu_pct_avg": 0.22,
+    "cpu_pct_max": 1
+  },
+  "sampler_command": "node scripts/perf/sample-rss-cpu.mjs --label dev --root-pid 105426,105427 --duration-s 90 --interval-s 4 --out /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/reports/perf/data/dev-rss-cpu.csv"
+}
