@@ -1,0 +1,297 @@
+{
+  "generatedWith": "kling-image-v4_0（@klingai/plugin-cn 中国区 CLI，image_to_image）",
+  "account": {
+    "userId": 858444200,
+    "plan": "VIP（黄金会员）"
+  },
+  "referenceRelation": "i2i",
+  "reference": {
+    "file": "fanart-hunyuan-hy-1.webp",
+    "source": "aigengtu.com/zh-Hant/characters/hunyuan",
+    "author": "梗鲸站收录，同人版权归原画师",
+    "rights": "同人版权归原画师，仅作内部使用/风格参考，不直接商用；衍生素材不标 CC0",
+    "usage": "直接 I2I 的形象、结构与配色锚定；同人衍生资产，仅内部使用，不标 CC0，产品化商用前需重新评估授权"
+  },
+  "officialLogoSimilarity": {
+    "levelAndNote": "中：青色内搭与标准档蓝白圆挂饰呼应混元蓝色圆形标，红围巾等来自同人；与元宝绿色图标的直接相似度低，未直接嵌入官方 logo 文件。",
+    "officialReferences": [
+      "official-hunyuan-logo-1.png",
+      "official-yuanbao-logo-1.png"
+    ],
+    "method": "原档自查基础上，本执行体于 2026-12-25 实看返修参考、两张新生成图、最终两档 sheet、official-hunyuan-logo-1.png 与 official-yuanbao-logo-1.png 后复核"
+  },
+  "trademarkNote": "中：青色内搭与标准档蓝白圆挂饰呼应混元蓝色圆形标，红围巾等来自同人；与元宝绿色图标的直接相似度低，未直接嵌入官方 logo 文件。",
+  "creditsSpent": 12,
+  "creditsNote": "原标准/特写 4 + 2026-12-25 wave 标准/特写返修 4 + R2 特写 2 + 本次 R3 特写 2，均为服务端 creditsConsumed 之和；R1 失败历史 4 另记，不重复计入本轮实耗或预算",
+  "r1Historical": {
+    "taskId": "task_1798186481325_36",
+    "creditsSpent": 4,
+    "includedInCreditsSpent": false,
+    "note": "两笔标准档 3136×1326 四边触边判废，特写档零提交；仅按派单 SPEC 记录历史扣费"
+  },
+  "assets": [
+    {
+      "tier": "standard",
+      "generationId": "ASXw9bzVAOW7X52oiHUwKp2K_kVly4NebRbVkWk69hlygKb8wJ--4frjqhGzpe_vlmmkenLa",
+      "status": "COMPLETED",
+      "creditsConsumed": 2,
+      "generatedWith": "kling-image-v4_0（@klingai/plugin-cn 中国区 CLI，image_to_image；2k、21:9、单张、story_mode=false）",
+      "account": {
+        "userId": 858444200,
+        "plan": "VIP（黄金会员）"
+      },
+      "referenceRelation": "i2i",
+      "referenceFile": "fanart-hunyuan-hy-1.webp",
+      "rights": "同人版权归原画师，仅作内部使用/风格参考，不直接商用；衍生素材不标 CC0",
+      "trademarkNote": "中：青色内搭与标准档蓝白圆挂饰呼应混元蓝色圆形标，红围巾等来自同人；与元宝绿色图标的直接相似度低，未直接嵌入官方 logo 文件。",
+      "workUrl": "https://p2-fdl.klingai.com/ksc2/vt2AAhNriL9wL_YXyQ7W2LCsVvhV5q6TrTTL77Uubomjx5UNCyUq8C-DUKTxGlElaHWHUmpEQnjUGCRbwGxXYx0aQBVl5u3d-OwB5rIvokmWGZ3XPkfmqDGWRMZwnmA0jEq2piWulizQ1rJPMKvm-TkCkKqlKGi4eFWkDgKbdZtVt1OfOpjf64tUTCk77tdLlzddj7fiaLUie3O1jU0ykknmwaTef-TY671wr2H1eiJACHIiyQ0T0ZOlrN4isOsa.png?x-kcdn-pid=112344&pkey=AAVys2woofrzjVkld7On9glx0yXSiUyqsCxNOJ_r_8bWA4_7RbYaDURFiwJM65fe9AiNjvxY7qxC-041y2iv2XKVe-S0H7QllrJrVirs8n38HbEdYukkQBG7IwXmGc-9Cgo&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1IzIT3OCgYyiVemVHRdwdK2flfWxPNDFXst60PWfUt42a+QsWFk9jeqXGJkx8CeO52ZqRISoLgJSr9j08GmVnFtSUkGnuvzFIDEvtWO9GxBL1QsqZJ61I5iJ64umIqcj/GhIzd9vvAyXYWPc76yux6anPbcgiIEaVYR6u1APNZpxGJycMDQJa4KwuMq8ysI+lQzWtHbltKAUwAQ==",
+      "files": [
+        "sheet.png",
+        "frame-idle.png",
+        "frame-arms.png",
+        "frame-walk.png",
+        "frame-wave.png"
+      ]
+    },
+    {
+      "tier": "closeup",
+      "generationId": "AWAkwpfnBbR0hB4tEEbaiA-WWRKGkR9sl4bj5U684Z9tW5B_j0SoHYsgJwkBpFProNTA5DHJ",
+      "status": "COMPLETED",
+      "creditsConsumed": 2,
+      "generatedWith": "kling-image-v4_0（@klingai/plugin-cn 中国区 CLI，image_to_image；2k、21:9、单张、story_mode=false）",
+      "account": {
+        "userId": 858444200,
+        "plan": "VIP（黄金会员）"
+      },
+      "referenceRelation": "i2i",
+      "referenceFile": "fanart-hunyuan-hy-1.webp",
+      "rights": "同人版权归原画师，仅作内部使用/风格参考，不直接商用；衍生素材不标 CC0",
+      "trademarkNote": "中：青色内搭与标准档蓝白圆挂饰呼应混元蓝色圆形标，红围巾等来自同人；与元宝绿色图标的直接相似度低，未直接嵌入官方 logo 文件。",
+      "workUrl": "https://p2-fdl.klingai.com/ksc2/2Ns1m3PQrfh3-FFiKAnC5jWIabSOPF394Vtr-PLs7XTbr1MyScLnNEuOZGgyJeZNi8drcF3ntksP9dZzfi8SuC1g5lLaNbxzkK2eraWt4nw-z6ySZnY02iVma6djnSJ3R9-V0uWDJXKfg-FFkPeRGcez8dHuR72R4TiHRiWWe8nFyjHH6ug2mcAfSF-dwY3zwPBR5BLbP2kFZ7wlxxhrmzRJSmdhdvgak-unx7vj8uEZO0FyQ0-FHhBFQcNO7d5Z.png?x-kcdn-pid=112344&pkey=AAUsdIGnIo611HBz8zohAGvcGuCKnt8dJx-V9M5UpctcEjrM5U-SEvLirkamrFb1R-T8Q9PxX4IG_EGP-W9EQPhnEzdUbQSwyHOFMJ43YKRZKk9IMBg5YejgggL8i4iPAjw&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1PnctmA8Q4UDDhkKexJJD/zxUvYC5NMsLZ9M1HVf0lTUjQGwVVMAMfML//wEFOXqQLsJ/52PgG7497Jc9RMXVgviK3BdFA/N23QtgaLK/DoHIiQMinCG31f3YNNzbed0CGhIzd9vvAyXYWPc76yux6anPbcgiIPGx5b5kwDEmQCdsk7PJ61fDn4m5cG7Wno63VZfq3SbuKAUwAQ==",
+      "files": [
+        "closeup/sheet.png",
+        "closeup/frame-idle.png",
+        "closeup/frame-arms.png",
+        "closeup/frame-walk.png",
+        "closeup/frame-wave.png"
+      ]
+    }
+  ],
+  "repairCreditsSpent": 8,
+  "repairs": [
+    {
+      "ts": "2026-12-25",
+      "frame": "wave",
+      "tier": "standard",
+      "reason": "owner 目验 hunyuan v2 特写档 sheet 第 4 帧 wave 手部裁断；父会话机械查证内容 bbox 未触画布边，判定生成源姿态缺陷",
+      "generationId": "AbO49OCsoluw7TXn6na4FqxjKE1ybmfVboxMjEHRPlR5iy7LOnToiVyL6QozVNOY6BONQFGf",
+      "status": "COMPLETED",
+      "creditsConsumed": 2,
+      "createTime": 1798175349415,
+      "finishTime": 1798175378744,
+      "workUrl": "https://p4-fdl.klingai.com/ksc2/9mIpebyxnNQLBgCRTgO4aIDpKTZKHD5gnr68-689Y1Jw3Ttzn2qKFPF6cFULZluz74bcNx_fU1XHdjpV3cmR1nqoNozJrA0PYZ6u_WfYCUMWrJGMhoc1BIZRhYCgEY3rKS2BJaXrbSEe-PSQmJ-UIJO1Xl-5yghvj0ZnyDdnPGf8rJYj0YrInZmXQKxV3sP8Get1Zlvhs_TSC8RWXwx68rAPB4UcTy8v8ykEg6lZP2ggQhKkiC_rUbgahjy6pYAn.png?x-kcdn-pid=112344&pkey=AAUtf4LuaKplPZiT36z5CGxfzPLEgyErn9M6DIgFh0VNTa5x2R9Mt7IF8jsXWde9g-lFgdaXrw9GFRDYV2-5I7HVLcxsY1F6uKGLZ2gtDAoFPSQU2iRy9Hsn5BBNzBtkXXs&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1GdQdqUMRyvOc70+jJV6S/2CuFqvVEeQPPn3b0gotj5lN5k3aPPenYRwAgK7hB6sbSgk/Df1jiyjfDCe2KNvphAzrpcY2ykYT9jwkgLVuOZjHI0tYW24rgcUeKkFZLLh4GhIzd9vvAyXYWPc76yux6anPbcgiIEOrzfhGu+iGEW+m/CInnd1KrquELChkwUgIG7sBR5TGKAUwAQ==",
+      "generatedWith": "kling-image-v4_0（image_to_image；2k、21:9、单张、story_mode=false）",
+      "referenceFile": "fanart-hunyuan-hy-1.webp",
+      "updatedFiles": [
+        "frame-wave.png",
+        "sheet.png",
+        "meta.json"
+      ],
+      "unchangedFiles": [
+        "frame-idle.png",
+        "frame-arms.png",
+        "frame-walk.png"
+      ],
+      "visualReview": "实看参考、生成原图和最终 sheet：挥手五指、手掌与手腕完整，未触画布边；蓝白圆挂饰与混元蓝色圆形标中等意象相似，未直接嵌入官方 logo"
+    },
+    {
+      "ts": "2026-12-25",
+      "frame": "wave",
+      "tier": "closeup",
+      "reason": "owner 目验 hunyuan v2 特写档 sheet 第 4 帧 wave 手部裁断；父会话机械查证内容 bbox 未触画布边，判定生成源姿态缺陷",
+      "generationId": "AUtWt-mt7H_AOKLBpNj8Z8n0QmAgTVBKAEL5I-T0lncU-bOYYfC33y-Z23tGT8_aBHFVx8DN",
+      "status": "COMPLETED",
+      "creditsConsumed": 2,
+      "createTime": 1798175476621,
+      "finishTime": 1798175505835,
+      "workUrl": "https://p2-fdl.klingai.com/ksc2/w6x1hNfOjXktJZHoLmYyiU7guuxQpL6Y0y-QD4BjwpzxAa0OPmRXN0iPwq3jnvEs29OgEEikDEITPuFHb3hJejZUSwHLxvORycX433EAjz0BUY2ONGLGg1bcQwPwswfzysvY66QXoaTaNRZxzjstDG0u6zlSZ0nqf4Do2lzDpmAQEtx8TN-OUhOj3LVIia_NpsWrnDZGsmQ9tq40dxm0bs8kVte_LhrtqI4gyEQQWYZRHMGIwRbf74uSLXh8fdQl.png?x-kcdn-pid=112344&pkey=AAVkjNEX1riSLto4qkCKue9oswZlRxuGkiZaWjliHH3ybPazh7tnAmHI4LMTp22_0Ce37pT1MaqejmHK5wIJGr2MkEdxh5ut5Pq3QqUKDSv0G6e1KO3zeW4_O4o21ymnxYg&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh13OSe5ng+tJhlis8iIfw+7eabScJhRfK06H9IRdkmd9E6ZSiE7i6Ob6OHNLPnwqe65I7z+zeJxRgwi/KebxtWeIM0zgNbWnZqBOoyhpr74tpmXTuOoCmIFSuelEfBnq1BGhIzd9vvAyXYWPc76yux6anPbcgiIOTAq1uoWKsaYAScgWMWmLKy1srLU5l55+k62iyZfAuYKAUwAQ==",
+      "generatedWith": "kling-image-v4_0（image_to_image；2k、21:9、单张、story_mode=false）",
+      "referenceFile": "fanart-hunyuan-hy-1.webp",
+      "updatedFiles": [
+        "closeup/frame-wave.png",
+        "closeup/sheet.png",
+        "meta.json"
+      ],
+      "unchangedFiles": [
+        "closeup/frame-idle.png",
+        "closeup/frame-arms.png",
+        "closeup/frame-walk.png"
+      ],
+      "visualReview": "实看参考、生成原图和最终 sheet：挥手五指、手掌与手腕完整，未触画布边；蓝白圆挂饰与混元蓝色圆形标中等意象相似，未直接嵌入官方 logo"
+    },
+    {
+      "ts": "2026-12-26",
+      "phase": "R2",
+      "taskId": "task_1798252448173_10",
+      "frame": "wave",
+      "tier": "closeup",
+      "reason": "owner 12-25 16:12 目验特写 wave 角色左手残缺；R1 误做标准档且两笔四边触边判废，本轮仅重做特写 wave",
+      "generationId": "AYHkS8WRbW5o_LfNy78Ckm-zW8oBImy1bu7cjLRpZr4DRaS9M1EtsqoZdL2nXRRFfP17Y4G-",
+      "status": "COMPLETED",
+      "creditsConsumed": 2,
+      "createTime": 1798252640807,
+      "finishTime": 1798252674309,
+      "accountPreflightCredits": 566,
+      "accountFinalCredits": 564,
+      "workUrl": "https://p4-fdl.klingai.com/ksc2/wsggqQTpwO2dce80O4c8RC77I9hnFvCCp5r9rYNavyTqpHwmiqYSQvYCbqONfsNTy2Ec3HqAnS_r-Zq7wmWbuzYXcJsewOkPq1JeLHtZX-Hi0Ni-PZaGwjK7jDYiRT3qE94bRuLidSjaeS3ced4mcdKYDeGQKpW-ldPzyYenMdQfRN72VySbnk4Yidz-u3a-.png?x-kcdn-pid=112344&pkey=AAV6HiiT7kY2X6Cdn5oRpEqoQkyY6CGpt_FDBxJjvAeqeJyYq03dydMQLblzjvpokyyNOhDVwMz3MjRQG5q1oFOJxPs5RR2e9hThzpt0M283whMW0zof1sVvM7XMXjVyl3Y&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EpABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApQOAHbMjtsZKcb7xvcNzzT77/BaJdR6S9XV5yM/I0leJuH0lTC7pxFUOzq1l3DgqKkVAScECMjd2WBBanCeltLh7vbJWdm9hKZJcNgUhgrelOZ/ucuTQ5pHsisJ0uRde7Bfn2AYmw5XH0TXHsTax7JWGhIzd9vvAyXYWPc76yux6anPbcgiIBERxRvPUq2p4UOCCUugPzeeUMc8E/gRVLu4Pa38gdGwKAUwAQ==",
+      "generatedWith": "kling-image-v4_0（@klingai/plugin-cn 中国区 CLI，image_to_image；2k、21:9、单张、story_mode=false）",
+      "referenceFile": "fanart-hunyuan-hy-1.webp",
+      "referenceSha256": "f83ef04fb5d0412937b93ff4f8b1fb54c883fc1e83ab7033d97b7048bbea18fc",
+      "rights": "同人版权归原画师，仅作内部使用/风格参考，不直接商用；衍生素材不标 CC0",
+      "sourceImage": {
+        "width": 3136,
+        "height": 1326,
+        "sha256": "d204e946a27b48915f3993cac6f04eee941a474d924813356b8125af44340c8f",
+        "rawMagickTrimBBox": "3136x1326+0+0",
+        "contentBBoxFuzz8": "858x1236+1129+79",
+        "marginsLTRB": [
+          1129,
+          79,
+          1149,
+          11
+        ],
+        "cornerColors": {
+          "topLeft": "srgba(233,216,197,1)",
+          "topRight": "srgba(231,219,194,1)",
+          "bottomLeft": "srgba(234,217,196,1)",
+          "bottomRight": "srgba(233,218,198,1)"
+        },
+        "supplementGate": "PASS：四边余量均大于 0，原图可见留白"
+      },
+      "updatedFiles": [
+        "closeup/frame-wave.png",
+        "closeup/sheet.png",
+        "meta.json",
+        "provenance.json",
+        "closeup/wave-r2-comparison.html"
+      ],
+      "unchangedFiles": [
+        "closeup/frame-idle.png",
+        "closeup/frame-arms.png",
+        "closeup/frame-walk.png",
+        "frame-idle.png",
+        "frame-arms.png",
+        "frame-walk.png",
+        "frame-wave.png",
+        "sheet.png"
+      ],
+      "finalFiles": {
+        "closeup/frame-wave.png": {
+          "sha256": "188c6bd77958c6636ffb653efeb4efa868a7cb478fc8d5c3ab8e1657d30ae430",
+          "width": 320,
+          "height": 256,
+          "colors": 32,
+          "contentBBox": "167x240+76+8"
+        },
+        "closeup/sheet.png": {
+          "sha256": "77c9b9ce11638cf36d27caa18a45f9f9e7c244fd7eb3dd7cc458f39f722132c3",
+          "width": 1280,
+          "height": 256,
+          "colors": 32,
+          "otherFrameRegionsPixelDifference": 0
+        }
+      },
+      "visualReview": "实看参考、生成原图、最终 frame 与 sheet，并放大最终像素抽验：角色左手（画面右侧）五指、手掌、手腕完整，右手同样完整；深蓝黑发、红围巾、青色内搭与蓝白圆挂饰可读；原图及最终帧四边留白",
+      "comparisonPage": "closeup/wave-r2-comparison.html"
+    },
+    {
+      "ts": "2026-12-26",
+      "phase": "R3",
+      "taskId": "task_1798259313114_37",
+      "missionId": "mission_1798259005997_33",
+      "frame": "wave",
+      "tier": "closeup",
+      "reason": "owner 2026-12-25 目验特写 wave 角色左手残缺，判定生成源构图缺陷；本轮仅重做特写 wave",
+      "generationId": "AWHcoN6qWweyoL2Pb6NeeMd5col9XY019TiCa9UoQB7PQCo8enryQDCpCKzIMchMNCegGl2a",
+      "status": "COMPLETED",
+      "creditsConsumed": 2,
+      "createTime": 1798259559614,
+      "finishTime": 1798259588966,
+      "accountPreflightCredits": 562,
+      "accountFinalCredits": 560,
+      "workUrl": "https://p4-fdl.klingai.com/ksc2/JYlrkXq8V3aP4OXJd7avHs3Zbrox2cQporS4L0mqLzQIJPdNf8lk98mLCmMf_9OOzojf4onK6n18jGnoWRVX17fG1Pet1_vjTK6LgrR5DAy5cvi6P_mt86WsdxBMjxGAvLD0iV65aCX1DFd1_m5uesTSHbgzWZPdq4tlSmwprOoLVOoQan4JvJEXKSYz1f-dhDARlrDV9tZSlo8EYrqORQ1y0IjsM-3ToIRh6CCNKpB9SpT1IepkEyzgeG-IBG0D.png?x-kcdn-pid=112344&pkey=AAW1BQWtUhqYj4Tj29UEF8k8WwSxDjwcUCwHmD9EynY6Von6FSLxYHLJ04BQ3nWgt7tOzLsFvXYfUfIOQFhfIYB5FDoTihEfufzh051nwlLu8kssOiYt_Sanv-SuyA63Yf4&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1pzv6+/Uo24x6qoGMdgiNeaAAiVmO+X4zB0TszBZEzYNTkwIGrH6Lz+Web7oj5nVKOZg0MA4JyStEi+o2f6SRLxlu1ZLcCOJF6wqVuwDrur16kWU3vVjDGBZ4Ow59JQGyGhIzd9vvAyXYWPc76yux6anPbcgiIC+aZ3c/j6Eq6OPi+mpeAeg0hvKm8yd4Ci8zZk3CDOcgKAUwAQ==",
+      "generatedWith": "kling-image-v4_0（@klingai/plugin-cn 中国区 CLI，image_to_image；2k、21:9、单张、story_mode=false）",
+      "referenceRelation": "i2i",
+      "referenceFile": "fanart-hunyuan-hy-1.webp",
+      "referenceSha256": "f83ef04fb5d0412937b93ff4f8b1fb54c883fc1e83ab7033d97b7048bbea18fc",
+      "rights": "同人版权归原画师，仅作内部使用/风格参考，不直接商用；衍生素材不标 CC0",
+      "usage": "直接 I2I 的形象、结构与配色锚定；同人衍生资产，仅内部使用，不标 CC0，产品化商用前需重新评估授权",
+      "sourceImage": {
+        "width": 3136,
+        "height": 1326,
+        "sha256": "ac77798dfdb3282c0dcd2d5f66e7a9a88900516dab3dedff5f04be5f070da329",
+        "rawMagickTrimBBox": "3136x1326+0+0",
+        "contentBBoxFuzz8": "793x1201+1190+79",
+        "marginsLTRB": [
+          1190,
+          79,
+          1153,
+          46
+        ],
+        "cornerColors": {
+          "topLeft": "srgba(208,198,190,1)",
+          "topRight": "srgba(208,201,187,1)",
+          "bottomLeft": "srgba(208,199,186,1)",
+          "bottomRight": "srgba(211,199,187,1)"
+        },
+        "supplementGate": "PASS：四边余量均大于 0，原图可见留白"
+      },
+      "updatedFiles": [
+        "closeup/frame-wave.png",
+        "closeup/sheet.png",
+        "meta.json",
+        "provenance.json",
+        "closeup/wave-r3-comparison.html"
+      ],
+      "unchangedFiles": [
+        "closeup/frame-idle.png",
+        "closeup/frame-arms.png",
+        "closeup/frame-walk.png",
+        "frame-idle.png",
+        "frame-arms.png",
+        "frame-walk.png",
+        "frame-wave.png",
+        "sheet.png"
+      ],
+      "unchangedFrameSha256": {
+        "closeup/frame-idle.png": "232d9b4a15308ddd7b38492a4b3b8f4793ec54a315327d2a75a54d227d35307d",
+        "closeup/frame-arms.png": "22f3b554cb6e490bbc595bb1e10bf617117009749e2e5fe694b6b2d853bc8200",
+        "closeup/frame-walk.png": "5427bb0c3256a34ae9c84a4a772f0a4bef1cfb6a0f87eccfad6837346366b0e8"
+      },
+      "finalFiles": {
+        "closeup/frame-wave.png": {
+          "sha256": "0426b926a30a9aee6d774a77aae8706e26ed7c000f1aa02a082c59f5d59a0574",
+          "width": 320,
+          "height": 256,
+          "colors": 32,
+          "contentBBox": "158x240+81+8",
+          "marginsLTRB": [
+            81,
+            8,
+            81,
+            8
+          ]
+        },
+        "closeup/sheet.png": {
+          "sha256": "c88a7ca8fa76e15cab182a2a8100d8eaa193b507168e03bd0cb7406878a6ece0",
+          "width": 1280,
+          "height": 256,
+          "colors": 32,
+          "otherFrameRegionsPixelDifference": 0
+        }
+      },
+      "visualReview": "实看参考、生成原图、原图双手局部、最终 32 色帧及双手局部：角色左手（画面右侧）五指、手掌、手腕完整并连接左臂袖口，右手同样完整；深蓝黑发、青瞳、红围巾、青色内搭、白裙与蓝白圆挂饰可读",
+      "comparisonPage": "closeup/wave-r3-comparison.html"
+    }
+  ]
+}

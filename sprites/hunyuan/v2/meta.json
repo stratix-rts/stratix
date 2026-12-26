@@ -1,0 +1,258 @@
+{
+  "character": "hunyuan",
+  "version": "v2",
+  "artPixels": {
+    "frame": [
+      160,
+      128
+    ],
+    "sheet": [
+      640,
+      128
+    ]
+  },
+  "frames": [
+    {
+      "name": "idle",
+      "file": "frame-idle.png",
+      "x": 0,
+      "y": 0,
+      "w": 160,
+      "h": 128
+    },
+    {
+      "name": "arms",
+      "file": "frame-arms.png",
+      "x": 160,
+      "y": 0,
+      "w": 160,
+      "h": 128
+    },
+    {
+      "name": "walk",
+      "file": "frame-walk.png",
+      "x": 320,
+      "y": 0,
+      "w": 160,
+      "h": 128
+    },
+    {
+      "name": "wave",
+      "file": "frame-wave.png",
+      "x": 480,
+      "y": 0,
+      "w": 160,
+      "h": 128
+    },
+    {
+      "tier": "closeup",
+      "artPixels": [
+        320,
+        256
+      ],
+      "sheet": {
+        "file": "closeup/sheet.png",
+        "w": 1280,
+        "h": 256,
+        "sha256Prefix": "c88a7ca8fa76e15c"
+      },
+      "frames": [
+        {
+          "name": "idle",
+          "file": "closeup/frame-idle.png",
+          "x": 0,
+          "y": 0,
+          "w": 320,
+          "h": 256
+        },
+        {
+          "name": "arms",
+          "file": "closeup/frame-arms.png",
+          "x": 320,
+          "y": 0,
+          "w": 320,
+          "h": 256
+        },
+        {
+          "name": "walk",
+          "file": "closeup/frame-walk.png",
+          "x": 640,
+          "y": 0,
+          "w": 320,
+          "h": 256
+        },
+        {
+          "name": "wave",
+          "file": "closeup/frame-wave.png",
+          "x": 960,
+          "y": 0,
+          "w": 320,
+          "h": 256
+        }
+      ],
+      "palette": {
+        "colors": 32
+      },
+      "waveR2Audit": {
+        "taskId": "task_1798252448173_10",
+        "generationId": "AYHkS8WRbW5o_LfNy78Ckm-zW8oBImy1bu7cjLRpZr4DRaS9M1EtsqoZdL2nXRRFfP17Y4G-",
+        "creditsConsumed": 2,
+        "budgetCredits": 6,
+        "sourceImage": {
+          "width": 3136,
+          "height": 1326,
+          "sha256": "d204e946a27b48915f3993cac6f04eee941a474d924813356b8125af44340c8f",
+          "rawMagickTrimBBox": "3136x1326+0+0",
+          "contentBBoxFuzz8": "858x1236+1129+79",
+          "marginsLTRB": [
+            1129,
+            79,
+            1149,
+            11
+          ],
+          "cornerColors": {
+            "topLeft": "srgba(233,216,197,1)",
+            "topRight": "srgba(231,219,194,1)",
+            "bottomLeft": "srgba(234,217,196,1)",
+            "bottomRight": "srgba(233,218,198,1)"
+          }
+        },
+        "finalFrame": {
+          "sha256": "188c6bd77958c6636ffb653efeb4efa868a7cb478fc8d5c3ab8e1657d30ae430",
+          "contentBBox": "167x240+76+8",
+          "marginsLTRB": [
+            76,
+            8,
+            77,
+            8
+          ]
+        },
+        "visualReview": "原图与最终 32 色帧均实看并放大抽验：角色左手（画面右侧）五指、手掌、手腕完整，右手同样完整；深蓝黑发、红围巾、青色内搭与蓝白圆挂饰可读"
+      },
+      "zoomSwitch": {
+        "mechanism": "Bayer 溶解（同环境 LOD 交接机制）",
+        "threshold": "待引擎侧接线时与 L2 交接点对齐"
+      },
+      "waveR3Audit": {
+        "taskId": "task_1798259313114_37",
+        "missionId": "mission_1798259005997_33",
+        "generationId": "AWHcoN6qWweyoL2Pb6NeeMd5col9XY019TiCa9UoQB7PQCo8enryQDCpCKzIMchMNCegGl2a",
+        "creditsConsumed": 2,
+        "budgetCredits": 6,
+        "accountPreflightCredits": 562,
+        "accountFinalCredits": 560,
+        "sourceImage": {
+          "width": 3136,
+          "height": 1326,
+          "sha256": "ac77798dfdb3282c0dcd2d5f66e7a9a88900516dab3dedff5f04be5f070da329",
+          "rawMagickTrimBBox": "3136x1326+0+0",
+          "contentBBoxFuzz8": "793x1201+1190+79",
+          "marginsLTRB": [
+            1190,
+            79,
+            1153,
+            46
+          ],
+          "cornerColors": {
+            "topLeft": "srgba(208,198,190,1)",
+            "topRight": "srgba(208,201,187,1)",
+            "bottomLeft": "srgba(208,199,186,1)",
+            "bottomRight": "srgba(211,199,187,1)"
+          },
+          "supplementGate": "PASS：四边余量均大于 0，原图可见留白"
+        },
+        "finalFrame": {
+          "sha256": "0426b926a30a9aee6d774a77aae8706e26ed7c000f1aa02a082c59f5d59a0574",
+          "width": 320,
+          "height": 256,
+          "colors": 32,
+          "contentBBox": "158x240+81+8",
+          "marginsLTRB": [
+            81,
+            8,
+            81,
+            8
+          ]
+        },
+        "localPostprocessNote": "首次量化因空调色板填充项计入纯黑得到 33 色；改用既有色填充后同一原图重新量化，最终 32 色，无新增生成消耗",
+        "visualReview": "实看参考、生成原图、原图双手局部、最终 32 色帧及双手局部：角色左手（画面右侧）五指、手掌、手腕完整并连接左臂袖口，右手同样完整；深蓝黑发、青瞳、红围巾、青色内搭、白裙与蓝白圆挂饰可读"
+      }
+    }
+  ],
+  "palette": {
+    "colors": 32,
+    "sheetSha256Prefix": "a810296188ea2613"
+  },
+  "styleLock": {
+    "anchor": "深蓝黑长发、青瞳、红围巾；黑色毛边斗篷、青色内搭与白裙，标准档保留蓝白圆挂饰",
+    "reference": "stratix-world/docs/north-star/agent-mascot-refs/fanart-hunyuan-hy-1.webp",
+    "iterations": [
+      {
+        "note": "标准档：指定同人参考图直接 I2I，四姿态裁帧、120px 人物高、32 色",
+        "generationId": "ASXw9bzVAOW7X52oiHUwKp2K_kVly4NebRbVkWk69hlygKb8wJ--4frjqhGzpe_vlmmkenLa",
+        "status": "COMPLETED",
+        "creditsConsumed": 2,
+        "workUrl": "https://p2-fdl.klingai.com/ksc2/vt2AAhNriL9wL_YXyQ7W2LCsVvhV5q6TrTTL77Uubomjx5UNCyUq8C-DUKTxGlElaHWHUmpEQnjUGCRbwGxXYx0aQBVl5u3d-OwB5rIvokmWGZ3XPkfmqDGWRMZwnmA0jEq2piWulizQ1rJPMKvm-TkCkKqlKGi4eFWkDgKbdZtVt1OfOpjf64tUTCk77tdLlzddj7fiaLUie3O1jU0ykknmwaTef-TY671wr2H1eiJACHIiyQ0T0ZOlrN4isOsa.png?x-kcdn-pid=112344&pkey=AAVys2woofrzjVkld7On9glx0yXSiUyqsCxNOJ_r_8bWA4_7RbYaDURFiwJM65fe9AiNjvxY7qxC-041y2iv2XKVe-S0H7QllrJrVirs8n38HbEdYukkQBG7IwXmGc-9Cgo&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1IzIT3OCgYyiVemVHRdwdK2flfWxPNDFXst60PWfUt42a+QsWFk9jeqXGJkx8CeO52ZqRISoLgJSr9j08GmVnFtSUkGnuvzFIDEvtWO9GxBL1QsqZJ61I5iJ64umIqcj/GhIzd9vvAyXYWPc76yux6anPbcgiIEaVYR6u1APNZpxGJycMDQJa4KwuMq8ysI+lQzWtHbltKAUwAQ=="
+      },
+      {
+        "note": "特写档：指定同人参考图直接 I2I，四姿态裁帧、240px 人物高、32 色",
+        "generationId": "AWAkwpfnBbR0hB4tEEbaiA-WWRKGkR9sl4bj5U684Z9tW5B_j0SoHYsgJwkBpFProNTA5DHJ",
+        "status": "COMPLETED",
+        "creditsConsumed": 2,
+        "workUrl": "https://p2-fdl.klingai.com/ksc2/2Ns1m3PQrfh3-FFiKAnC5jWIabSOPF394Vtr-PLs7XTbr1MyScLnNEuOZGgyJeZNi8drcF3ntksP9dZzfi8SuC1g5lLaNbxzkK2eraWt4nw-z6ySZnY02iVma6djnSJ3R9-V0uWDJXKfg-FFkPeRGcez8dHuR72R4TiHRiWWe8nFyjHH6ug2mcAfSF-dwY3zwPBR5BLbP2kFZ7wlxxhrmzRJSmdhdvgak-unx7vj8uEZO0FyQ0-FHhBFQcNO7d5Z.png?x-kcdn-pid=112344&pkey=AAUsdIGnIo611HBz8zohAGvcGuCKnt8dJx-V9M5UpctcEjrM5U-SEvLirkamrFb1R-T8Q9PxX4IG_EGP-W9EQPhnEzdUbQSwyHOFMJ43YKRZKk9IMBg5YejgggL8i4iPAjw&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1PnctmA8Q4UDDhkKexJJD/zxUvYC5NMsLZ9M1HVf0lTUjQGwVVMAMfML//wEFOXqQLsJ/52PgG7497Jc9RMXVgviK3BdFA/N23QtgaLK/DoHIiQMinCG31f3YNNzbed0CGhIzd9vvAyXYWPc76yux6anPbcgiIPGx5b5kwDEmQCdsk7PJ61fDn4m5cG7Wno63VZfq3SbuKAUwAQ=="
+      },
+      {
+        "generationId": "AbO49OCsoluw7TXn6na4FqxjKE1ybmfVboxMjEHRPlR5iy7LOnToiVyL6QozVNOY6BONQFGf",
+        "status": "COMPLETED",
+        "creditsConsumed": 2,
+        "createTime": 1798175349415,
+        "finishTime": 1798175378744,
+        "workUrl": "https://p4-fdl.klingai.com/ksc2/9mIpebyxnNQLBgCRTgO4aIDpKTZKHD5gnr68-689Y1Jw3Ttzn2qKFPF6cFULZluz74bcNx_fU1XHdjpV3cmR1nqoNozJrA0PYZ6u_WfYCUMWrJGMhoc1BIZRhYCgEY3rKS2BJaXrbSEe-PSQmJ-UIJO1Xl-5yghvj0ZnyDdnPGf8rJYj0YrInZmXQKxV3sP8Get1Zlvhs_TSC8RWXwx68rAPB4UcTy8v8ykEg6lZP2ggQhKkiC_rUbgahjy6pYAn.png?x-kcdn-pid=112344&pkey=AAUtf4LuaKplPZiT36z5CGxfzPLEgyErn9M6DIgFh0VNTa5x2R9Mt7IF8jsXWde9g-lFgdaXrw9GFRDYV2-5I7HVLcxsY1F6uKGLZ2gtDAoFPSQU2iRy9Hsn5BBNzBtkXXs&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1GdQdqUMRyvOc70+jJV6S/2CuFqvVEeQPPn3b0gotj5lN5k3aPPenYRwAgK7hB6sbSgk/Df1jiyjfDCe2KNvphAzrpcY2ykYT9jwkgLVuOZjHI0tYW24rgcUeKkFZLLh4GhIzd9vvAyXYWPc76yux6anPbcgiIEOrzfhGu+iGEW+m/CInnd1KrquELChkwUgIG7sBR5TGKAUwAQ==",
+        "note": "wave 标准帧返修：owner 目验原第 4 帧手部裁断；单角色张手挥手重出，仅替换 wave，120px 人物高，沿用原 sheet 色板；实看通过"
+      },
+      {
+        "generationId": "AUtWt-mt7H_AOKLBpNj8Z8n0QmAgTVBKAEL5I-T0lncU-bOYYfC33y-Z23tGT8_aBHFVx8DN",
+        "status": "COMPLETED",
+        "creditsConsumed": 2,
+        "createTime": 1798175476621,
+        "finishTime": 1798175505835,
+        "workUrl": "https://p2-fdl.klingai.com/ksc2/w6x1hNfOjXktJZHoLmYyiU7guuxQpL6Y0y-QD4BjwpzxAa0OPmRXN0iPwq3jnvEs29OgEEikDEITPuFHb3hJejZUSwHLxvORycX433EAjz0BUY2ONGLGg1bcQwPwswfzysvY66QXoaTaNRZxzjstDG0u6zlSZ0nqf4Do2lzDpmAQEtx8TN-OUhOj3LVIia_NpsWrnDZGsmQ9tq40dxm0bs8kVte_LhrtqI4gyEQQWYZRHMGIwRbf74uSLXh8fdQl.png?x-kcdn-pid=112344&pkey=AAVkjNEX1riSLto4qkCKue9oswZlRxuGkiZaWjliHH3ybPazh7tnAmHI4LMTp22_0Ce37pT1MaqejmHK5wIJGr2MkEdxh5ut5Pq3QqUKDSv0G6e1KO3zeW4_O4o21ymnxYg&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh13OSe5ng+tJhlis8iIfw+7eabScJhRfK06H9IRdkmd9E6ZSiE7i6Ob6OHNLPnwqe65I7z+zeJxRgwi/KebxtWeIM0zgNbWnZqBOoyhpr74tpmXTuOoCmIFSuelEfBnq1BGhIzd9vvAyXYWPc76yux6anPbcgiIOTAq1uoWKsaYAScgWMWmLKy1srLU5l55+k62iyZfAuYKAUwAQ==",
+        "note": "wave 特写帧返修：owner 目验原第 4 帧手部裁断；单角色张手挥手重出，仅替换 wave，240px 人物高，沿用原 sheet 色板；实看通过"
+      },
+      {
+        "generationId": "AYHkS8WRbW5o_LfNy78Ckm-zW8oBImy1bu7cjLRpZr4DRaS9M1EtsqoZdL2nXRRFfP17Y4G-",
+        "status": "COMPLETED",
+        "creditsConsumed": 2,
+        "createTime": 1798252640807,
+        "finishTime": 1798252674309,
+        "note": "wave 特写帧三修 R2：仅重做特写档；角色左手（画面右侧）与右手均五指、手掌、手腕完整；原图四边留白通过 8% 容差补充闸，240px 人物高，沿用原 sheet 32 色板，其余三帧不变"
+      },
+      {
+        "generationId": "AWHcoN6qWweyoL2Pb6NeeMd5col9XY019TiCa9UoQB7PQCo8enryQDCpCKzIMchMNCegGl2a",
+        "status": "COMPLETED",
+        "creditsConsumed": 2,
+        "createTime": 1798259559614,
+        "finishTime": 1798259588966,
+        "workUrl": "https://p4-fdl.klingai.com/ksc2/JYlrkXq8V3aP4OXJd7avHs3Zbrox2cQporS4L0mqLzQIJPdNf8lk98mLCmMf_9OOzojf4onK6n18jGnoWRVX17fG1Pet1_vjTK6LgrR5DAy5cvi6P_mt86WsdxBMjxGAvLD0iV65aCX1DFd1_m5uesTSHbgzWZPdq4tlSmwprOoLVOoQan4JvJEXKSYz1f-dhDARlrDV9tZSlo8EYrqORQ1y0IjsM-3ToIRh6CCNKpB9SpT1IepkEyzgeG-IBG0D.png?x-kcdn-pid=112344&pkey=AAW1BQWtUhqYj4Tj29UEF8k8WwSxDjwcUCwHmD9EynY6Von6FSLxYHLJ04BQ3nWgt7tOzLsFvXYfUfIOQFhfIYB5FDoTihEfufzh051nwlLu8kssOiYt_Sanv-SuyA63Yf4&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1pzv6+/Uo24x6qoGMdgiNeaAAiVmO+X4zB0TszBZEzYNTkwIGrH6Lz+Web7oj5nVKOZg0MA4JyStEi+o2f6SRLxlu1ZLcCOJF6wqVuwDrur16kWU3vVjDGBZ4Ow59JQGyGhIzd9vvAyXYWPc76yux6anPbcgiIC+aZ3c/j6Eq6OPi+mpeAeg0hvKm8yd4Ci8zZk3CDOcgKAUwAQ==",
+        "note": "wave 特写帧三修 R3：仅重做特写档；角色左手（画面右侧）五指、手掌、手腕完整，原图及最终帧四边留白，240px 人物高，沿用原 sheet 32 色板，其余三帧不变"
+      }
+    ]
+  },
+  "densityLock": {
+    "envVoxelScreenPx": 6.5,
+    "characterScreenHeightPx": 120,
+    "characterPixelVsEnvVoxel": "1/2（2 倍细）",
+    "approvedBy": "owner 2026-12-22 10:12（80/120/180 三档合成目验）",
+    "frameBaseline": {
+      "standard": [
+        80,
+        124
+      ],
+      "closeup": [
+        160,
+        248
+      ],
+      "reference": "bottom-center"
+    }
+  }
+}
