@@ -74,7 +74,7 @@ export const MCP_SERVER_NAME = 'stratix';
  * 公布面就会撒谎。发版改 `package.json` 的 `version` 时**必须同 PR 改这里**，
  * `scripts/design/compat-matrix-check.mjs` 会把两者钉死（不一致即红）。
  */
-export const MCP_SERVER_VERSION = '0.1.2';
+export const MCP_SERVER_VERSION = '0.1.3';
 
 /** JSON-RPC 2.0 标准错误码。 */
 export const JSON_RPC_ERRORS = {
