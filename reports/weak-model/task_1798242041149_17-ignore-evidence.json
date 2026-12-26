@@ -1,0 +1,48 @@
+{
+  "generatedAt": "2026-12-25T23:52:43.139Z",
+  "node": "v23.11.1",
+  "cases": [
+    {
+      "id": "sandbox-whitelist",
+      "cmd": "npx jest src/app/__tests__/sandbox-whitelist.test.ts --silent",
+      "note": "被移除的排除项（实测全绿 ⇒ 移除）",
+      "exitCode": 0,
+      "summaryLines": [
+        "Test Suites: 1 passed, 1 total",
+        "Tests:       15 passed, 15 total",
+        "Snapshots:   0 total",
+        "Time:        4.353 s"
+      ],
+      "failureEvidence": []
+    },
+    {
+      "id": "character-edit",
+      "cmd": "npx jest src/stratix-gateway/mcp/__tests__/character-edit.test.ts --silent",
+      "note": "被移除的排除项（实测全绿 ⇒ 移除）",
+      "exitCode": 0,
+      "summaryLines": [
+        "Test Suites: 1 passed, 1 total",
+        "Tests:       18 passed, 18 total",
+        "Snapshots:   0 total",
+        "Time:        4.514 s, estimated 8 s"
+      ],
+      "failureEvidence": []
+    },
+    {
+      "id": "texture-management",
+      "cmd": "npx jest tests/texture-management/ --testPathIgnorePatterns /node_modules/ /dist/ --silent",
+      "note": "保留的排除项（红 ⇒ 保留，须给出复现证据）",
+      "exitCode": 1,
+      "summaryLines": [
+        "Test Suites: 1 failed, 1 total",
+        "Tests:       0 total",
+        "Snapshots:   0 total",
+        "Time:        4.189 s"
+      ],
+      "failureEvidence": [
+        "● Test suite failed to run",
+        "Playwright Test needs to be invoked via 'npx playwright test' and excluded from Jest test runs."
+      ]
+    }
+  ]
+}

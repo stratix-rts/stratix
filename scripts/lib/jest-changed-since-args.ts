@@ -20,13 +20,21 @@
 /** 默认基线 ref：与 SPEC 写的一致（合并前对比 master）。 */
 export const DEFAULT_BASE = 'origin/master';
 
-/** 与仓内标准门禁一致的 5 条 testPathIgnorePatterns（与 scripts/jest-full-logged.mjs 同源）。 */
+/**
+ * 与仓内标准门禁一致的 testPathIgnorePatterns（**3 条，全部是结构性排除**，与红绿无关）。
+ *
+ * why 3 条：仓内 jest.config.js 自身也带同样这 3 条，而 CLI 的 --testPathIgnorePatterns
+ *   会**整体覆盖** config 里的那份 ⇒ 这里必须把 config 那份也带上。
+ * why 不再带 character-edit / sandbox-whitelist：这两条曾以「任务工作区里恒假红」为由排除，
+ *   2026-12-26 在任务 worktree 里实测已全绿（sandbox-whitelist 15/15、character-edit 18/18）
+ *   ⇒ 排除项陈旧，留着会遮住真回归（假阴性）⇒ 移除。
+ *
+ * 与 scripts/jest-full-logged.mjs 同源（两边必须逐字一致）。
+ */
 export const DEFAULT_IGNORE_PATTERNS = [
   '/node_modules/',
   '/dist/',
   '/tests/texture-management/',
-  'mcp/__tests__/character-edit',
-  'sandbox-whitelist',
 ];
 
 /** 快门的命令行选项解析结果。 */
@@ -43,7 +51,7 @@ export interface ChangedSinceOptions {
   jsonPath: string | null;
   /** 是否把 jest 原始输出同时打到 stdout（--stream）。 */
   stream: boolean;
-  /** 是否追加默认的 5 条 ignorePatterns（--no-default-ignores 关掉）。 */
+  /** 是否追加默认的 3 条 ignorePatterns（--no-default-ignores 关掉）。 */
   defaultIgnores: boolean;
   /** jest 入口（--jest-bin）。 */
   jestBin: string | null;
@@ -80,7 +88,7 @@ export function usage(): string {
     '  --stream              同时把 jest 的原始输出打到 stdout',
     '  --jest-bin <路径>     指定 jest 入口',
     '  --heap-mb <MB>        jest worker 堆上限（默认 4096；传 0 = 不加，与全量门禁同策略）',
-    '  --no-default-ignores  不追加默认的 5 条 testPathIgnorePatterns',
+    '  --no-default-ignores  不追加默认的 3 条 testPathIgnorePatterns',
     '  --dry-run             只打印将要执行的 jest 参数与改动文件清单，不跑',
     '  -h, --help            打用法',
   ].join('\n');
@@ -210,8 +218,9 @@ export interface BuildJestArgsOptions {
  *      --findRelatedTests 被忽略（@jest/core SearchSource._getTestPaths）。
  *   ② --passWithNoTests：改动没牵动任何套件 ⇒ 「无事可跑」应判绿，
  *      而不是 jest 默认的「No tests found ⇒ 退出码 1」把快门变成假红。
- *   ③ 默认追加 5 条 ignorePatterns：character-edit / sandbox-whitelist 在任务工作区里恒假红
- *      （环境问题不是回归）⇒ 不带上它们「红 = 真回归」不成立。
+ *   ③ 默认追加 3 条 ignorePatterns：**全是结构性排除**（非测试产物 / 非 jest 用例），与红绿无关
+ *      ⇒ 不影响「红 = 真回归」。曾经以「任务工作区里恒假红」为由排除的 character-edit /
+ *      sandbox-whitelist 已于 2026-12-26 实测全绿 ⇒ 移除（留着会遮住真回归）。
  */
 export function buildJestArgs(opts: BuildJestArgsOptions = {}): string[] {
   const base = opts.base ?? DEFAULT_BASE;

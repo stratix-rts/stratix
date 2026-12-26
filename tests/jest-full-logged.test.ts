@@ -318,7 +318,7 @@ describe('jest 全量跑包装 CLI（scripts/jest-full-logged.mjs）', () => {
     expect(parsed.summary.failedTests[0].name).toContain('probe group');
   }, 60_000);
 
-  it('默认追加 5 条 ignorePatterns；--no-default-ignores 时不追加', () => {
+  it('默认追加 3 条结构性 ignorePatterns；--no-default-ignores 时一条都不追加', () => {
     const fake = writeFakeJest('fake-args.mjs', 0, 'Tests: 1 passed, 1 total\n');
     const logFile = path.join(tmpDir, 'args.log');
     const withDefaults = spawnSync(
@@ -326,13 +326,24 @@ describe('jest 全量跑包装 CLI（scripts/jest-full-logged.mjs）', () => {
       [CLI, '--jest-bin', fake, '--log-file', logFile],
       { cwd: REPO_ROOT, encoding: 'utf8' },
     );
-    expect(withDefaults.stderr).toContain('sandbox-whitelist');
+    // 保留的三条 = 结构性排除（非测试产物 / 非 jest 用例），逐条钉住。
+    expect(withDefaults.stderr).toContain('/node_modules/');
+    expect(withDefaults.stderr).toContain('/dist/');
+    expect(withDefaults.stderr).toContain('/tests/texture-management/');
+    // 已清理的两条（曾因红而排除、2026-12-26 实测已全绿）必须**不在**清单里 ——
+    // 反向钉：防止它们被当成「结构性排除」又加回来（加回来就又遮住真回归）。
+    expect(withDefaults.stderr).not.toContain('sandbox-whitelist');
+    expect(withDefaults.stderr).not.toContain('character-edit');
     const without = spawnSync(
       process.execPath,
       [CLI, '--jest-bin', fake, '--log-file', logFile, '--no-default-ignores'],
       { cwd: REPO_ROOT, encoding: 'utf8' },
     );
+    expect(without.stderr).not.toContain('/node_modules/');
+    expect(without.stderr).not.toContain('/dist/');
+    expect(without.stderr).not.toContain('/tests/texture-management/');
     expect(without.stderr).not.toContain('sandbox-whitelist');
+    expect(without.stderr).not.toContain('character-edit');
   }, 60_000);
 
   it('--help 打用法且退出 0', () => {
