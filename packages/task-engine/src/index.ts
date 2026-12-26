@@ -12,6 +12,9 @@ export * from './mission-deferral';
 export * from './decomposition';
 export * from './mission-queue';
 export * from './delivery-gates';
+// @since task_1798317732446_1：附加仓交付进入统一交付血统事实的纯判据（mission_38：主仓纯报告豁免
+//   不得掩盖附加仓未并回的代码交付）—— 探针 / 台账由服务侧守门闭包注入，本包零 IO。
+export * from './extra-repo-lineage';
 // @since task_1798177939438_15：预置目录（presetPaths）命中的纯判定件——
 //   交付枚举点与集成合并面两层闸门共用的同一把尺（不另造匹配器）。
 export * from './preset-paths';
