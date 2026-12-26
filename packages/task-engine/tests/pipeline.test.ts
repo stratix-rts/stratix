@@ -148,3 +148,22 @@ describe('validatePipelineIssue（议题校验）', () => {
     expect(validatePipelineIssue('i'.repeat(MAX_PIPELINE_ISSUE_LEN + 1)).ok).toBe(false);
   });
 });
+
+describe('validatePipelineSpec · 站仓归属白名单（mission_1798216997307_34 R1）', () => {
+  it('未声明 / 空 repo = 主仓放行（向后兼容：既有规格零迁移）', () => {
+    expect(validatePipelineSpec({ name: 'x', steps: [{ kind: 'kimi', promptTemplate: 'a' }] })).toEqual({ ok: true });
+    expect(validatePipelineSpec({ name: 'x', steps: [{ kind: 'kimi', repo: '', promptTemplate: 'a' }] })).toEqual({ ok: true });
+    expect(validatePipelineSpec({ name: 'x', steps: [{ kind: 'kimi', repo: '   ', promptTemplate: 'a' }] })).toEqual({ ok: true });
+    expect(validatePipelineSpec({ name: 'x', steps: [{ kind: 'kimi', repo: 'stratix', promptTemplate: 'a' }] })).toEqual({ ok: true });
+  });
+
+  it('world 仓放行；非法仓值被拒且 reason 带可选值清单（兼容别名不是段词表值）', () => {
+    expect(validatePipelineSpec({ name: 'x', steps: [{ kind: 'kimi', repo: 'world', promptTemplate: 'a' }] })).toEqual({ ok: true });
+    const rejected = validatePipelineSpec({ name: 'x', steps: [{ kind: 'kimi', repo: 'wsp_world', promptTemplate: 'a' }] });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) {
+      expect(rejected.reason).toContain('wsp_world');
+      expect(rejected.reason).toContain('stratix / world');
+    }
+  });
+});

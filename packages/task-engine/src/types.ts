@@ -75,6 +75,17 @@ export const MAX_PIPELINE_ISSUE_LEN = 2_000;
  */
 export const TASK_PLAN_WAIT_MARKER = 'PLAN_WAIT';
 export const DEFAULT_INSTANCE_ID = 'wsp_sandbox';
+
+/**
+ * @since mission_1798216997307_34（跨仓长链 R1）world 仓在兼容别名层的实例 id。
+ *
+ * why 兼容别名而不是新词表：仓归属的规范名是「项目 id」（owner 2026-12-15 21:43 裁定，
+ *   见 docs/UBIQUITOUS-LANGUAGE.md §7），而任务行的归属维度（character_tasks.instance_id）
+ *   迁移期仍是旧实例 id（数据库行不改写 —— project-data-paths.ts 的口径）。派发路由的
+ *   落点必须是任务真正落库的那个维度 ⇒ 本词表用兼容别名层的实例 id，
+ *   项目 id ↔ 实例 id 的映射单源仍在 src/app/services/project-data-paths.ts（canonicalInstanceId）。
+ */
+export const WORLD_INSTANCE_ID = 'wsp_world';
 export const MIN_DECOMPOSITION_CHILDREN = 2;
 export const MAX_DECOMPOSITION_CHILDREN = 6;
 export const DEFAULT_MISSION_TOKEN_BUDGET_TOKENS = 200_000;

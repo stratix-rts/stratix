@@ -35,11 +35,14 @@
  */
 
 import {
+  DEFAULT_INSTANCE_ID,
   MAX_PIPELINE_ISSUE_LEN,
   MAX_PIPELINE_NAME_LEN,
   MAX_PIPELINE_STEPS,
   MAX_PIPELINE_TEMPLATE_LEN,
   PREV_OUTPUT_MAX,
+  WORLD_INSTANCE_ID,
+  type ProjectInstanceId,
 } from './types';
 
 /**
@@ -52,6 +55,11 @@ import {
 export interface PipelineStepSpecLike {
   readonly kind?: string;
   readonly characterId?: string;
+  /**
+   * 本站目标仓归属（可选；@since mission_1798216997307_34 跨仓长链 R1）。
+   * 词表与缺省裁决见 `resolvePipelineRepo` / `validatePipelineSpec` —— 未声明 = 主仓。
+   */
+  readonly repo?: string;
   readonly promptTemplate: string;
 }
 
@@ -70,6 +78,11 @@ export interface PipelineSpecLike {
 export interface PipelineCharacterLike {
   readonly id: string;
   readonly agentKind?: string | null;
+  /**
+   * 该角色所在的实例（= 兼容别名层的仓归属维度；@since mission_1798216997307_34）。
+   * 缺省 / null = 默认沙盒实例（与任务派发面「未标归属的老角色保持活跃实例口径」同读法）。
+   */
+  readonly instanceId?: ProjectInstanceId | null;
 }
 
 /** 截断注明行（保头截尾后追加在尾部，读 prompt 的 agent 与用户都知道少了东西）。 */
@@ -118,6 +131,120 @@ export function resolvePipelineStepCharacter<T extends PipelineCharacterLike>(
   return null;
 }
 
+// ============================================================================
+// 仓归属（@since mission_1798216997307_34 跨仓长链 R1）—— 词表 / 缺省 / 校验 / 路由单源
+// ============================================================================
+
+/**
+ * 流水线段的目标仓词表（**唯一出处**在包内，上层 @stratix/contracts 原样再导出）：
+ *   - `stratix` = 主仓（默认沙盒实例）；**未声明 repo 的段按主仓裁决**（向后兼容，
+ *     既有规格零迁移）；
+ *   - `world` = world 仓（world 实例）。
+ *
+ * why 这两个词而不是项目 id 字面量：管线段的仓归属是「选哪份检出干活」的编排语义，
+ *   不是注册表行的身份 —— 真正的项目注册由 `stratix_project_register` 管（注册表是
+ *   运行期动态集合，core/包层零 IO 读不了它）。段规格只要一个**封闭小词表**做白名单
+ *   校验与派发路由；词值 → 实例 id 的映射见 `PIPELINE_REPO_INSTANCE_MAP`（同一处单源）。
+ */
+export const DEFAULT_PIPELINE_REPO_ID = 'stratix';
+export const WORLD_PIPELINE_REPO_ID = 'world';
+
+/** 仓词表的运行时可枚举一份（校验与失败提示共用；不许再抄一份字面量清单）。 */
+export const PIPELINE_REPO_IDS: readonly PipelineRepoId[] = [
+  DEFAULT_PIPELINE_REPO_ID,
+  WORLD_PIPELINE_REPO_ID,
+];
+
+/** 流水线段的目标仓标识：主仓（缺省）或 world 仓（词表见 `PIPELINE_REPO_IDS`）。 */
+export type PipelineRepoId = typeof DEFAULT_PIPELINE_REPO_ID | typeof WORLD_PIPELINE_REPO_ID;
+
+/**
+ * 仓 → 派发实例 id 的路由映射（**映射 + 缺省 + 校验一处单源**，编排器派发处调用）：
+ *   主仓段（含未声明）→ `DEFAULT_INSTANCE_ID`；world 段 → `WORLD_INSTANCE_ID`。
+ */
+export const PIPELINE_REPO_INSTANCE_MAP: Readonly<
+  Record<PipelineRepoId, ProjectInstanceId>
+> = Object.freeze({
+  [DEFAULT_PIPELINE_REPO_ID]: DEFAULT_INSTANCE_ID,
+  [WORLD_PIPELINE_REPO_ID]: WORLD_INSTANCE_ID,
+});
+
+/** 仓值是否在词表里（类型收窄 guard；校验与路由共用同一份裁决）。 */
+export function isPipelineRepoId(repo: string): repo is PipelineRepoId {
+  return (PIPELINE_REPO_IDS as readonly string[]).includes(repo);
+}
+
+/**
+ * 读一站的目标仓（纯函数）：声明了合法仓值用声明值，**其余一律主仓**
+ * （未声明 / null / 非法值都缺省 —— 非法值的显式拒绝是 `validatePipelineSpec` 的事，
+ * 本函数只保证路由读数永远可判定，不给调用方第二套缺省口径）。
+ */
+export function resolvePipelineRepo(step: PipelineStepSpecLike | null | undefined): PipelineRepoId {
+  const repo = step?.repo;
+  return typeof repo === 'string' && isPipelineRepoId(repo) ? repo : DEFAULT_PIPELINE_REPO_ID;
+}
+
+/**
+ * 一站的仓归属校验（纯函数，`validatePipelineSpec` 同族裁决的成员）：
+ *   未声明 / 空 = 主仓放行；声明了不在词表里的值 ⇒ 拒绝（reason 带可选值清单）。
+ */
+export function validatePipelineRepo(
+  step: PipelineStepSpecLike,
+  index: number
+): { ok: true } | { ok: false; reason: string } {
+  const repo = step?.repo;
+  if (repo === undefined || repo.trim().length === 0) return { ok: true };
+  if (!isPipelineRepoId(repo.trim())) {
+    return {
+      ok: false,
+      reason: `第 ${index + 1} 站目标仓「${repo}」不在仓词表里（可选值：${PIPELINE_REPO_IDS.join(' / ')}）`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * 一站的派发实例路由（纯函数）：`PIPELINE_REPO_INSTANCE_MAP` 的唯一读口 ——
+ * 主仓段 / 未声明段 → 默认沙盒实例；world 段 → world 实例。
+ */
+export function resolvePipelineStepInstanceId(
+  step: PipelineStepSpecLike | null | undefined
+): ProjectInstanceId {
+  return PIPELINE_REPO_INSTANCE_MAP[resolvePipelineRepo(step)];
+}
+
+/**
+ * 解析一站的承接人并**按仓路由**（纯函数；编排器派发处调用这份，替代裸解析）：
+ *   ① 先按既有口径解析（显式 characterId 优先，再按 kind 取第一个）；
+ *   ② 解析出的角色不在目标仓实例上 ⇒ 该解析结果不作数，改在**目标仓实例的候选**里
+ *      重走同一次序（显式 id 命中 → kind 第一个）；
+ *   ③ 目标仓实例上没有可承接的角色 ⇒ null（编排器记 skipped —— 与「缺人不缺流程」
+ *      同一语义；**不跨实例兜底**，否则跨仓纪律就退回人肉拆段）。
+ *
+ * why 不改 `resolvePipelineStepCharacter` 本体：它是既有单实例路径的逐字行为
+ *   （现有 pipeline/assign 测试钉着），仓过滤是本单新增的编排语义，做成独立函数
+ *   旧行为零回归、新语义可单测。
+ */
+export function resolvePipelineStepCharacterForRepo<T extends PipelineCharacterLike>(
+  step: PipelineStepSpecLike,
+  characters: readonly T[]
+): T | null {
+  const targetInstanceId = resolvePipelineStepInstanceId(step);
+  const inInstance = (character: T): boolean =>
+    (character.instanceId ?? DEFAULT_INSTANCE_ID) === targetInstanceId;
+  const direct = resolvePipelineStepCharacter(step, characters);
+  if (direct && inInstance(direct)) return direct;
+  const candidates = characters.filter(inInstance);
+  if (candidates.length === 0) return null;
+  if (step.characterId) {
+    return candidates.find((character) => character.id === step.characterId) ?? null;
+  }
+  if (step.kind) {
+    return candidates.find((character) => character.agentKind === step.kind) ?? null;
+  }
+  return null;
+}
+
 /**
  * 规格校验（纯函数，编排器与 hud 表单共用同一份裁决）：
  *   名字 trim 非空 ≤ MAX_PIPELINE_NAME_LEN；站数 1..MAX_PIPELINE_STEPS；每站
@@ -144,6 +271,10 @@ export function validatePipelineSpec(
     if (!step?.kind && !step?.characterId?.trim()) {
       return { ok: false, reason: `第 ${index + 1} 站未指定承接人（kind / characterId 至少一个）` };
     }
+    // 仓归属白名单（@since mission_1798216997307_34）：声明了不在词表里的值 ⇒ 拒绝
+    // （未声明 / 空串 = 主仓放行，裁决单源在 validatePipelineRepo —— 不在此处另抄判据）。
+    const repoCheck = validatePipelineRepo(step, index);
+    if (!repoCheck.ok) return repoCheck;
     const template = step?.promptTemplate?.trim() ?? '';
     if (template.length === 0) return { ok: false, reason: `第 ${index + 1} 站指令模板为空` };
     if (template.length > MAX_PIPELINE_TEMPLATE_LEN) {
