@@ -13,7 +13,7 @@
  *   --log-file <路径>       日志完整路径（给了就忽略 --log-dir 与默认命名）
  *   --json <路径>           把解析结果（JSON）写到指定路径
  *   --stream                同时把 jest 的原始输出打到 stdout（默认只落盘、只打摘要）
- *   --no-default-ignores    不追加默认的 5 条 testPathIgnorePatterns（默认追加）
+ *   --no-default-ignores    不追加默认的 3 条 testPathIgnorePatterns（默认追加）
  *   --jest-bin <路径>       指定 jest 入口（默认 <repo>/node_modules/jest/bin/jest.js）
  *   --heap-mb <MB>          jest worker 堆上限（默认 4096；传 0 = 不加）
  *   --no-clear-cache        沿用共享 jest 缓存（调试/迭代用）；**验收门禁不得用此档**，
@@ -38,9 +38,14 @@
  *   · 跑完从日志里抽：全部 FAIL 行、失败用例名（套件名 + 用例名）、Test Suites/Tests 汇总行；
  *   · 摘要打 stdout；**退出码原样透传 jest**（jest 绿=0，红=1，跑不起来=非 0）。
  *
- * 默认追加的 5 条 ignorePatterns 与仓内标准门禁三连（见 docs 与 CLAUDE.md）一致 ——
- * 其中 character-edit / sandbox-whitelist 在任务工作区里恒假红（环境问题，非回归），
- * 带上它们才能让「红 = 真回归」成立；要真·全量（一条不落）用 --no-default-ignores。
+ * 默认追加的 3 条 ignorePatterns 与仓内标准门禁三连（见 docs 与 CLAUDE.md）一致 ——
+ * 这 3 条**全是结构性排除**（与红绿无关）：`/node_modules/`、`/dist/`（非测试产物目录），
+ * `/tests/texture-management/`（那只文件是 Playwright 用例，jest(node env) 跑不了）。
+ *
+ * 曾经还带 `mcp/__tests__/character-edit` 与 `sandbox-whitelist`，注释写「在任务工作区里恒假红」——
+ * 2026-12-26 在任务 worktree 里实测两条**已全绿**（sandbox-whitelist 15/15、character-edit 18/18）
+ * ⇒ 那两条排除项已陈旧，留着会**遮住真回归**（假阴性）⇒ 已移除。
+ * 要真·全量（一条不落）用 --no-default-ignores。
  *
  * 默认给子进程加 `--max-old-space-size=4096`（why：jest worker 用机器默认堆上限跑全量时，
  * 堆打满 → worker abort → jest 报成「worker 被 SIGTERM 杀掉 / Test suite failed to run」，
@@ -65,13 +70,20 @@ import { buildChildEnv, DEFAULT_JEST_HEAP_MB } from './lib/jest-child-env.ts';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-/** 与仓内标准门禁一致的 5 条 testPathIgnorePatterns（不含 `/node_modules/` 与 `/dist/` 之外的额外排除）。 */
+/**
+ * 与仓内标准门禁一致的 testPathIgnorePatterns（**3 条，全部是结构性排除**，与红绿无关）。
+ *
+ * why 这 3 条：仓内 jest.config.js 自身也带同样这 3 条，而 CLI 的 --testPathIgnorePatterns
+ *   会**整体覆盖** config 里的那份 ⇒ 这里必须把 config 那份也带上，否则 dist / texture-management
+ *   会被放回全量门禁。
+ * why 不再带 character-edit / sandbox-whitelist：这两条曾以「任务工作区里恒假红」为由排除，
+ *   2026-12-26 在任务 worktree 里实测已全绿（sandbox-whitelist 15/15、character-edit 18/18）
+ *   ⇒ 排除项陈旧，留着会遮住真回归（假阴性）⇒ 移除。
+ */
 const DEFAULT_IGNORE_PATTERNS = [
   '/node_modules/',
   '/dist/',
   '/tests/texture-management/',
-  'mcp/__tests__/character-edit',
-  'sandbox-whitelist',
 ];
 
 /** 本地时间戳 `20261219-144500`（本地时间比 UTC 更贴近「这轮是几点跑的」）。 */
@@ -92,7 +104,7 @@ function usage() {
     '  --log-file <路径>       日志完整路径（覆盖默认命名）',
     '  --json <路径>           解析结果写 JSON',
     '  --stream                同时把 jest 原始输出打到 stdout',
-    '  --no-default-ignores    不追加默认的 5 条 testPathIgnorePatterns',
+    '  --no-default-ignores    不追加默认的 3 条 testPathIgnorePatterns',
     '  --jest-bin <路径>       指定 jest 入口',
     '  --heap-mb <MB>          jest worker 堆上限（默认 4096；传 0 = 不加）',
     '  --no-clear-cache        沿用共享 jest 缓存（调试用；验收门禁不得用，见文件头「冷缓存门禁」）',

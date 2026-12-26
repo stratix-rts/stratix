@@ -30,7 +30,7 @@
  *   · jest 的完整 stdout/stderr **不截断**落盘到 <时间戳>_jest-changed-since.log；
  *   · 跑完从日志里抽 FAIL 行与汇总行 —— 复用 scripts/lib/jest-log-parse.ts 的**纯函数**
  *     （它已在 master ac0dfe20，与 scripts/jest-full-logged.mjs 同一份实现，不另起炉灶）；
- *   · 默认追加与仓内标准门禁一致的 5 条 ignorePatterns；默认加 --passWithNoTests
+ *   · 默认追加与仓内标准门禁一致的 3 条 ignorePatterns（全是结构性排除）；默认加 --passWithNoTests
  *     （「没牵动任何套件」判绿，而不是 jest 默认的 No tests found ⇒ 退出码 1 假红）。
  *
  * 边界：本脚本**不替代**全量门禁；绿了也不代表全量绿，只是「这次改动牵动的那部分没红」。

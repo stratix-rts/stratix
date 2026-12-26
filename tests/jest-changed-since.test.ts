@@ -4,7 +4,7 @@
  * 背景（SPEC mission_1797665376201_11「测试/类型检查增量基建」第 2 项）：
  *       快门是「提前拦截层」，全量 jest 仍是合并终门 ⇒ 快门自身的契约必须钉死：
  *         ① 参数形状 —— --base 走 --changedSince、--files 走 --findRelatedTests、
- *            默认带 5 条 ignorePatterns 与 --passWithNoTests；
+ *            默认带 3 条 ignorePatterns 与 --passWithNoTests；
  *         ② 退出码原样透传 jest（红=1 ⇒ 打回，绿=0 ⇒ 放行）；
  *         ③ 日志不截断落盘 + 摘要能指出「红了哪个套件、哪条用例」。
  *
@@ -37,8 +37,8 @@ const CLI = path.join(REPO_ROOT, 'scripts', 'jest-changed-since.mjs');
  * 取 stderr 里的「jest 参数」那一行（@since task_1797692444591_47）。
  *
  * why 断言只钉这一行（而不是整段 stderr）：
- *   本条的语义 = 「默认 ignorePatterns 里**含** `sandbox-whitelist`；
- *   `--no-default-ignores` 时**不含**」⇒ 被验对象是**传给 jest 的参数**。
+ *   本条的语义 = 「默认 ignorePatterns 是那 3 条**结构性排除**；
+ *   `--no-default-ignores` 时一条都不带」⇒ 被验对象是**传给 jest 的参数**。
  *   整段 stderr 里还有别的行（基线 / **改动文件清单** / roots / 堆上限 / 日志路径）——
  *   只要有任务改了**路径里含 `sandbox-whitelist` 的文件**（例如
  *   `src/app/__tests__/sandbox-whitelist.test.ts` 本身），
@@ -83,7 +83,7 @@ const GREEN_LOG = [
 ].join('\n');
 
 describe('快门参数契约（scripts/lib/jest-changed-since-args.ts）', () => {
-  it('默认走 --changedSince <基线>，并带上 --passWithNoTests 与 5 条 ignorePatterns', () => {
+  it('默认走 --changedSince <基线>，并带上 --passWithNoTests 与 3 条 ignorePatterns', () => {
     const args = buildJestArgs();
     expect(args[0]).toBe('--changedSince');
     expect(args[1]).toBe(DEFAULT_BASE);
@@ -93,6 +93,17 @@ describe('快门参数契约（scripts/lib/jest-changed-since-args.ts）', () =>
     for (const pattern of DEFAULT_IGNORE_PATTERNS) {
       expect(args).toContain(pattern);
     }
+    // 清单的**内容**本身也要钉死（语义更新后的新事实）：
+    //   保留的三条 = 结构性排除（非测试产物 / 非 jest 用例）；
+    //   已清理的两条（曾因红而排除、2026-12-26 实测已全绿）**不得**回到清单里
+    //   —— 回来就等于又遮住真回归（假阴性）。
+    expect(DEFAULT_IGNORE_PATTERNS).toEqual([
+      '/node_modules/',
+      '/dist/',
+      '/tests/texture-management/',
+    ]);
+    expect(DEFAULT_IGNORE_PATTERNS).not.toContain('sandbox-whitelist');
+    expect(DEFAULT_IGNORE_PATTERNS).not.toContain('character-edit');
     // 基线之后紧跟的那条必须是 --passWithNoTests（顺序也是契约的一部分）。
     expect(args.indexOf('--passWithNoTests')).toBeGreaterThan(args.indexOf('--changedSince'));
   });
@@ -295,7 +306,7 @@ describe('快门 CLI（scripts/jest-changed-since.mjs）', () => {
     expect(parsed.summary.failedTests[0].name).toContain('quick gate demo');
   }, 60_000);
 
-  it('默认带 5 条 ignorePatterns 与 --changedSince；--no-default-ignores 时不带', () => {
+  it('默认带 3 条结构性 ignorePatterns 与 --changedSince；--no-default-ignores 时一条都不带', () => {
     const fake = writeFakeJest('fake-args.mjs', 0, GREEN_LOG);
     const withDefaults = spawnSync(
       process.execPath,
@@ -304,7 +315,13 @@ describe('快门 CLI（scripts/jest-changed-since.mjs）', () => {
     );
     expect(withDefaults.stderr).toContain('--changedSince');
     expect(withDefaults.stderr).toContain('--passWithNoTests');
-    expect(jestArgsLine(withDefaults.stderr)).toContain('sandbox-whitelist');
+    // 保留的三条（结构性排除）逐条钉住。
+    expect(jestArgsLine(withDefaults.stderr)).toContain('/node_modules/');
+    expect(jestArgsLine(withDefaults.stderr)).toContain('/dist/');
+    expect(jestArgsLine(withDefaults.stderr)).toContain('/tests/texture-management/');
+    // 已清理的两条必须在**参数行**里缺席（反向钉）。
+    expect(jestArgsLine(withDefaults.stderr)).not.toContain('sandbox-whitelist');
+    expect(jestArgsLine(withDefaults.stderr)).not.toContain('character-edit');
 
     const without = spawnSync(
       process.execPath,
@@ -318,7 +335,11 @@ describe('快门 CLI（scripts/jest-changed-since.mjs）', () => {
       ],
       { cwd: REPO_ROOT, encoding: 'utf8' },
     );
+    expect(jestArgsLine(without.stderr)).not.toContain('/node_modules/');
+    expect(jestArgsLine(without.stderr)).not.toContain('/dist/');
+    expect(jestArgsLine(without.stderr)).not.toContain('/tests/texture-management/');
     expect(jestArgsLine(without.stderr)).not.toContain('sandbox-whitelist');
+    expect(jestArgsLine(without.stderr)).not.toContain('character-edit');
   }, 60_000);
 
   it('--files 模式改走 --findRelatedTests', () => {

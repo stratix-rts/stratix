@@ -1,0 +1,32 @@
+{
+  "generatedAt": "2026-12-26T00:02:26.628Z",
+  "command": "node scripts/jest-full-logged.mjs --json <this> --stream",
+  "node": "v24.22.1",
+  "exitCode": 0,
+  "durationMs": 511170,
+  "jestArgs": [
+    "--testPathIgnorePatterns",
+    "/node_modules/",
+    "/dist/",
+    "/tests/texture-management/",
+    "--cacheDirectory",
+    "/tmp/jest-gate-cold-20261226-075348-32504"
+  ],
+  "summaryLines": [
+    "Test Suites: 1 skipped, 830 passed, 830 of 831 total",
+    "Tests:       17 skipped, 11984 passed, 12001 total",
+    "Snapshots:   1 passed, 1 total",
+    "Time:        510.67 s"
+  ],
+  "failedSuites": [],
+  "failedTests": [],
+  "suiteErrors": [],
+  "workerWarnings": [
+    "A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them."
+  ],
+  "executedPreviouslyIgnoredSuites": [
+    "PASS src/app/__tests__/sandbox-whitelist.test.ts",
+    "PASS src/stratix-gateway/mcp/__tests__/character-edit.test.ts"
+  ],
+  "note": "最终一轮（全部改动落定后跑）：冷缓存档（脚本默认给全新 --cacheDirectory，跑完即删）；日志原始路径 /tmp/20261226-075348_jest-full.log（仓外，故把汇总与关键行落成本仓证据文件）"
+}
