@@ -40,8 +40,12 @@
 
 import { emitWorldEvent, onWorldEvent, type Unsubscribe } from '../../core/bus';
 import {
+  PIPELINE_REPO_IDS,
   renderPipelineStepPrompt,
-  resolvePipelineStepCharacter,
+  resolvePipelineRepo,
+  resolvePipelineStepCharacterForRepo,
+  resolvePipelineStepInstanceId,
+  validatePipelineRepo,
   validatePipelineIssue,
   validatePipelineSpec,
   type PipelineSpec,
@@ -291,7 +295,13 @@ export function createPipelineService(deps: PipelineServiceDeps): PipelineServic
         continue;
       }
       const characters: readonly CharacterView[] = deps.getState().characters;
-      const target = resolvePipelineStepCharacter(step.spec, characters);
+      // 按仓路由解析承接人（@since mission_1798216997307_34 跨仓长链 R1）：
+      //   段声明了 repo ⇒ 只在目标仓实例上的候选里解析（主仓段/未声明段行为与既有逐字一致
+      //   —— 未标注归属的老角色读作默认沙盒实例）；目标仓上没有可承接的角色 ⇒ null 跳站
+      //   （不跨实例兜底 —— 单仓单事由管线层保证，不退回人肉拆段）。
+      const repo = resolvePipelineRepo(step.spec);
+      const targetInstanceId = resolvePipelineStepInstanceId(step.spec);
+      const target = resolvePipelineStepCharacterForRepo(step.spec, characters);
       if (!target) {
         // 跳站：kind 解析不到在档角色 / 显式 characterId 不在档 —— 记 skipped 继续，
         // 不算断链（缺人不缺流程；读的人从站序里看得见哪站没跑）。
@@ -322,6 +332,8 @@ export function createPipelineService(deps: PipelineServiceDeps): PipelineServic
       step.prompt = task.prompt;
       step.phase = 'queued';
       runsByTaskId.set(task.id, { run, index: run.cursor });
+      // 站任务归属随承接角色落库（core assignTask 的口径）；repo/实例只进日志与 feed 读数，
+      // 不新增落库形状（pipelines 表 steps JSON 列的读人对账词汇不变）。
       // pipeline_id 落列：queued 快照先到（task-service 同步落）也无妨 —— DAO 的 CASE 守卫
       // 保证后续不带 pipelineId 的相位快照不会抹掉它（见文件头「编排态持久化」）。
       if (deps.stampTask) {

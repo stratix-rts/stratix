@@ -20,8 +20,18 @@
  */
 
 import {
+  resolvePipelineRepo as resolvePipelineRepoInEngine,
+  resolvePipelineStepCharacterForRepo as resolvePipelineStepCharacterForRepoInEngine,
+  resolvePipelineStepInstanceId as resolvePipelineStepInstanceIdInEngine,
   resolvePipelineStepCharacter as resolvePipelineStepCharacterInEngine,
   validatePipelineSpec as validatePipelineSpecInEngine,
+} from '@stratix/task-engine';
+
+import {
+  DEFAULT_PIPELINE_REPO_ID,
+  PIPELINE_REPO_IDS,
+  WORLD_PIPELINE_REPO_ID,
+  type PipelineRepoId,
 } from '@stratix/task-engine';
 
 import type { CharacterView, PipelineSpec, PipelineStepSpec } from '../types';
@@ -39,10 +49,17 @@ export {
 // 纯函数再导出（实现见 @stratix/task-engine）。
 export {
   PREV_OUTPUT_TRUNCATION_NOTE,
+  isPipelineRepoId,
   renderPipelineStepPrompt,
   truncatePrevOutput,
   validatePipelineIssue,
+  validatePipelineRepo,
 } from '@stratix/task-engine';
+
+// 仓词表 / 缺省值（@since mission_1798216997307_34）：值域在包内，core 原样再导出
+// （上面 import 进来只为类型引用；再导出取同一份符号 —— 单一事实源不变）。
+export { DEFAULT_PIPELINE_REPO_ID, PIPELINE_REPO_IDS, WORLD_PIPELINE_REPO_ID };
+export type { PipelineRepoId };
 
 /**
  * 规格校验（薄转发）：判定在包内（packages/task-engine/src/pipeline.ts），
@@ -63,6 +80,33 @@ export function resolvePipelineStepCharacter(
   characters: readonly CharacterView[]
 ): CharacterView | null {
   return resolvePipelineStepCharacterInEngine(step, characters);
+}
+
+/**
+ * 读一站的目标仓（薄转发，@since mission_1798216997307_34）：未声明 = 主仓
+ * （判定在包内，本处保留上层的具体契约类型签名）。
+ */
+export function resolvePipelineRepo(step: PipelineStepSpec): PipelineRepoId {
+  return resolvePipelineRepoInEngine(step);
+}
+
+/**
+ * 一站的派发实例路由（薄转发，@since mission_1798216997307_34）：
+ * 主仓段 / 未声明段 → 默认沙盒实例；world 段 → world 实例（映射单源在包内）。
+ */
+export function resolvePipelineStepInstanceId(step: PipelineStepSpec): string {
+  return resolvePipelineStepInstanceIdInEngine(step);
+}
+
+/**
+ * 解析一站的承接人并按仓路由（薄转发，@since mission_1798216997307_34）：
+ * 判定在包内，本处保留上层的具体契约类型签名（PipelineStepSpec / CharacterView）。
+ */
+export function resolvePipelineStepCharacterForRepo(
+  step: PipelineStepSpec,
+  characters: readonly CharacterView[]
+): CharacterView | null {
+  return resolvePipelineStepCharacterForRepoInEngine(step, characters);
 }
 
 /**

@@ -481,6 +481,13 @@ export interface PipelineStepSpec {
   readonly kind?: AgentKind;
   /** 显式指定承接人角色 id（与 kind 二选一）。 */
   readonly characterId?: string;
+  /**
+   * @since mission_1798216997307_34（跨仓长链 R1）本站目标仓归属（可选词表值，
+   *   白名单校验进 validatePipelineSpec；**未声明 = 主仓**，向后兼容既有规格零迁移）。
+   *   派发按段仓路由实例：主仓段 → 默认沙盒实例、world 段 → world 实例
+   *   （路由单源 resolvePipelineStepInstanceId，编排器派发处调用）。
+   */
+  readonly repo?: PipelineRepoId;
   /** 本站指令模板（trim 后非空，长度 ≤ MAX_PIPELINE_TEMPLATE_LEN）。 */
   readonly promptTemplate: string;
 }
@@ -539,6 +546,28 @@ export { MAX_PIPELINE_TEMPLATE_LEN } from '@stratix/task-engine';
  * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix/task-engine（本文件改为原样再导出）。
  */
 export { MAX_PIPELINE_ISSUE_LEN } from '@stratix/task-engine';
+
+// ============================================================================
+// 流水线段仓归属（@since mission_1798216997307_34，跨仓长链 R1）
+// ============================================================================
+
+/**
+ * @since mission_1798216997307_34（跨仓长链 R1）流水线段的目标仓词表与缺省值：
+ *   `stratix` = 主仓（**未声明 repo 的段按主仓裁决**，既有规格零迁移）；`world` = world 仓。
+ *   值由 @stratix/task-engine 持有（校验 / 路由单源在那边的 pipeline.ts），此处原样再导出
+ *   —— hud / gateway / app 各层只认本契约文件，不跨层直引包（与 PREV_OUTPUT_MAX 同一口径）。
+ */
+export {
+  DEFAULT_PIPELINE_REPO_ID,
+  PIPELINE_REPO_IDS,
+  WORLD_PIPELINE_REPO_ID,
+} from '@stratix/task-engine';
+
+/** @since mission_1798216997307_34 流水线段的目标仓标识（词表见 `PIPELINE_REPO_IDS`）。 */
+export type { PipelineRepoId } from '@stratix/task-engine';
+
+// 本文件内字段标注要用这个类型名（再导出不引入本文件作用域，与上面 import 块同一口径）。
+import type { PipelineRepoId } from '@stratix/task-engine';
 
 /**
  * @since v3.16 一条派发给角色的任务（CharacterTask）。
