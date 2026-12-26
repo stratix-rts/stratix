@@ -142,6 +142,7 @@ import {
   supplementTaskAllowedPaths,
   summarizeTaskOutput,
   taskFailureCode,
+  type TaskAssetLanding,
   type TaskDeliveryWriteScopeAudit,
   type TaskNodeModulesDependency,
 } from '@stratix/task-engine';
@@ -1064,6 +1065,44 @@ const NODE_MODULES_DEPENDENCY_VALUES = Object.keys(
   NODE_MODULES_DEPENDENCY_WORD_TABLE,
 ) as TaskNodeModulesDependency[];
 
+
+/**
+ * 读取**素材落点登记**（`assetLanding`；@since mission_1798260743354_41）。
+ *
+ * why 派单面要能登记它：素材类交付按资源落点纪律**不进主仓**（判例 7f1804e5：sprites 树
+ *   不得进主仓），实物落在素材仓 ⇒ 交付 commit 天然不在主仓 master 血统上 ⇒ 血统闸恒判越线
+ *   ⇒ 编组任务关不了单（真机 mission_1798259005997_33：父会话被迫 'git merge -s ours'
+ *   空吸收血统才关单 —— 绕过式 workaround）。派单方在合同上登记落点 ⇒ 血统闸按
+ *   「战报入主仓 + 素材入登记仓」双落点判定放行。
+ *
+ * why 只判**形状**（这层是 args 读取器的职责）：锚点齐不齐 / 提交号合不合法由合同归一
+ *   （@stratix/task-engine 的 normalizeTaskDeliveryContract）判 —— 判据只有一份，
+ *   派单面不另抄一份（抄一份必然漂移）。
+ *
+ * 口径：缺省不传 = 未登记 = 血统闸逐字不变（纯代码交付一点不放宽）。
+ */
+function readAssetLanding(
+  args: Readonly<Record<string, unknown>>
+): TaskAssetLanding | undefined {
+  const raw = optionalObject(args, 'assetLanding');
+  if (!raw) return undefined;
+  const repo = optionalString(raw, 'repo');
+  if (!repo) {
+    throw new McpToolError('invalid_arguments', '参数 assetLanding.repo 必须是非空的素材仓标识', {
+      hint: '素材落点登记的形状是 { repo: \'stratix-sprites\', commit: \'363065a\', paths: [\'sprites\'] }；'
+        + 'repo 必填（素材的归属仓），commit / branch 至少给一个（外部仓里可复算的锚点）。',
+    });
+  }
+  const commit = optionalString(raw, 'commit');
+  const branch = optionalString(raw, 'branch');
+  const paths = optionalStringArray(raw, 'paths');
+  return {
+    repo,
+    ...(commit ? { commit } : {}),
+    ...(branch ? { branch } : {}),
+    ...(paths ? { paths } : {}),
+  };
+}
 function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   const allowedPaths = optionalStringArray(args, 'allowedPaths');
   const forbiddenPaths = optionalStringArray(args, 'forbiddenPaths') ?? [];
@@ -1092,6 +1131,11 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   // 但「排除」语义永远赢——交付枚举与集成合并两层闸门都会把命中条目剔除（永不进交付物）。
   // 缺省不传 = 未登记 = 两层闸门零动作，全链路行为逐字不变。
   const presetPaths = optionalStringArray(args, 'presetPaths');
+  // 素材落点登记（@since mission_1798260743354_41）：素材类交付按资源落点纪律不进主仓
+  //   ⇒ 交付 commit 不在主仓 master 血统上 ⇒ 血统闸按「战报入主仓 + 素材入登记仓」
+  //   双落点判定放行。缺省不传 = 未登记 = 既有血统闸逐字不变（纯代码交付一点不放宽）。
+  //   锚点齐不齐 / 提交号合不合法由合同归一判（判据只有一份，派单面不另抄）。
+  const assetLanding = readAssetLanding(args);
   if (!allowedPaths || allowedPaths.length === 0) {
     throw new McpToolError('invalid_arguments', 'allowedPaths 必须是非空 repo-relative 路径数组', {
       hint: '声明允许写入的精确文件或目录前缀，例如 allowedPaths:["src/app", "scripts/tool.py"]',
@@ -1121,6 +1165,7 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
       ...(args.allowEmptyDelivery !== undefined ? { allowEmptyDelivery } : {}),
       ...(nodeModulesDependency !== undefined ? { nodeModulesDependency } : {}),
       ...(presetPaths !== undefined ? { presetPaths } : {}),
+      ...(assetLanding !== undefined ? { assetLanding } : {}),
     });
     // 豁免登记缺省不出键（未登记 = 无豁免，既有全形状断言不因新键而红）。
     // 贴回必须落在**归一产物**上：normalizeTaskDeliveryContract 是白名单归一，
@@ -2631,6 +2676,18 @@ const taskAssignToolBase: ToolSpec = {
         type: 'array',
         items: { type: 'string', minLength: 1 },
         description: '预置目录登记（缺省不传 = 未登记，两层闸门零动作，行为逐字不变）：父会话在派出任务前预复制进任务 worktree 的运行时依赖（如 .kling-home 凭据目录）。任务期间必然写动 ⇒ 登记后自动并入 allowedPaths（写动不算越界）；但「排除」语义永远赢 —— 交付枚举点把命中条目从交付 changes 剔除（G2 审计留痕 presetPathExclusions），集成合并面把 merge 带入的命中条目在落合并提交前从集成分支剔除（合并记录留痕）：预置目录永不进交付物、永不进 master。条目为 repo-relative 目录前缀；禁止绝对路径、..、反斜杠和 .git（非法条目随合同归一 invalid_arguments 零副作用拒收）。',
+      },
+      assetLanding: {
+        type: 'object',
+        properties: {
+          repo: { type: 'string', minLength: 1, description: '素材的归属仓标识（例：stratix-sprites）。素材按资源落点纪律不进主仓（判例：sprites 树不得进主仓），实物落在这个仓。' },
+          commit: { type: 'string', minLength: 1, description: '素材仓上的归属提交（7..40 位十六进制）—— 外部仓里可复算的锚点。与 branch 至少给一个。' },
+          branch: { type: 'string', minLength: 1, description: '素材仓上的归属分支（commit 缺省时的另一把锚点）。与 commit 至少给一个。' },
+          paths: { type: 'array', items: { type: 'string', minLength: 1 }, description: '素材路径前缀（仓内相对；段前缀匹配）。声明后只有命中它的改动算素材侧；落在声明之外的改动仍算主仓侧代码改动（血统门照旧要求它并回 master）。缺省 = 整条交付都是素材。' },
+        },
+        required: ['repo'],
+        additionalProperties: false,
+        description: '素材落点登记（缺省不传 = 未登记，血统闸逐字不变，纯代码交付一点不放宽）：素材类交付（sprite / 贴图 / 音频等二进制资源）按资源落点纪律**不进主仓**，实物落在素材仓 ⇒ 交付 commit 天然不在主仓 master 血统上 ⇒ 血统闸恒判越线 ⇒ 编组任务关不了单（真机事故：父会话被迫 git merge -s ours 空吸收血统才关单，绕过式 workaround）。登记这份落点后，血统闸按「战报入主仓 + 素材入登记仓」双落点判定：素材侧按登记放行，主仓侧（战报 / 代码）仍按既有血统口径判。repo 必填；commit / branch 至少给一个（只有仓名没有锚点 = 「听说收割过」，不可审计 ⇒ invalid_arguments 零副作用拒收）；paths 可选（素材路径前缀，仓内相对，禁绝对路径 / .. / 反斜杠）。',
       },
       baselinePreflight: {
         type: 'string',

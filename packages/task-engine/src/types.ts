@@ -224,6 +224,41 @@ export type TaskStatus =
  */
 export type TaskNodeModulesDependency = 'symlink' | 'exempt_real';
 
+/**
+ * 素材落点**登记**（@since mission_1798260743354_41）—— 素材类交付的**跨仓落点**声明。
+ *
+ * why 落在合同上：与 allowLargeFiles / nodeModulesDependency 同模式 —— 合同是「谁派、派什么、
+ * 允许什么」的唯一载体，派单方一句话就能登记。
+ *
+ * why 需要这一份登记（事故实证 mission_1798259005997_33 / hunyuan R3）：素材类交付
+ * （sprite / 贴图 / 音频等二进制资源）按**资源落点纪律**不进主仓（判例 7f1804e5：
+ * sprites 树不得进主仓），实物落在**素材仓**（例：stratix-sprites）⇒ 交付 commit 天然
+ * 不在主仓 master 血统上 ⇒ 血统闸恒判越线 ⇒ 编组任务关不了单 —— 父会话被迫
+ * 'git merge -s ours' 空吸收血统（commit 4ec8068a）才关单（**绕过式 workaround**：
+ * 主仓凭空多出一条无内容的血统边，素材实物仍在别处）。
+ *
+ * 派单方在合同上登记这份落点 ⇒ 血统闸按「战报入主仓 + 素材入登记仓」**双落点**判定放行：
+ * 素材侧按本登记放行，主仓侧（战报 / 代码）仍按既有血统口径判 —— 纯代码交付一点不放宽。
+ *
+ * 口径：
+ * - repo 必填：素材的归属仓标识（例：stratix-sprites）；
+ * - commit / branch **至少给一个**：素材仓上可复算的锚点（**只有仓名没有锚点 =
+ *   「听说收割过」，不可审计** ⇒ 归一面当场拒收，与外部归宿读口同一把尺）；
+ * - paths 可选：素材路径前缀（仓内相对）—— 声明后只有命中它的改动算素材侧，
+ *   落在声明之外的改动仍算主仓侧代码改动（血统门照旧要求它并回 master）；
+ * - 缺省不传 = 未登记 = 既有血统闸逐字不变。
+ */
+export interface TaskAssetLanding {
+  /** 素材的归属仓标识（例：stratix-sprites）。 */
+  readonly repo: string;
+  /** 素材仓上的归属提交（7..40 位十六进制）—— 外部仓里可复算的锚点。 */
+  readonly commit?: string;
+  /** 素材仓上的归属分支（commit 缺省时的另一把锚点）。 */
+  readonly branch?: string;
+  /** 素材路径前缀（仓内相对；段前缀匹配）—— 命中它的改动算素材侧。 */
+  readonly paths?: readonly string[];
+}
+
 export interface TaskDeliveryContract {
   readonly allowedPaths: readonly string[];
   readonly forbiddenPaths: readonly string[];
@@ -276,6 +311,15 @@ export interface TaskDeliveryContract {
    * - 缺省不传 = 未登记 = 两层闸门零动作，全链路行为逐字不变。
    */
   readonly presetPaths?: readonly string[];
+  /**
+   * 素材落点**登记**（@since mission_1798260743354_41）—— 素材类交付的跨仓落点声明。
+   *
+   * 口径：
+   * - 缺省 = 未登记 = 血统闸按既有口径逐字不变（纯代码交付一点不放宽）；
+   * - 登记了 ⇒ 血统闸按「战报入主仓 + 素材入登记仓」双落点判定：素材侧按登记放行，
+   *   主仓侧仍按既有血统口径判（落在素材路径声明之外的改动仍要并回 master）。
+   */
+  readonly assetLanding?: TaskAssetLanding;
 }
 
 export interface TaskWorkspaceSpec {

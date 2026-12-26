@@ -22,7 +22,7 @@
  * @since mission_1797356576012_7 · R4
  */
 
-import { isTerminalTaskStatus } from '@stratix/task-engine';
+import { isTerminalTaskStatus, matchesPathPrefix } from '@stratix/task-engine';
 
 import type { CharacterTask } from '../types';
 
@@ -30,6 +30,7 @@ import {
   describeLineageViolation,
   type MissionLineageOnMaster,
   type MissionLineageVerdict,
+  type MissionLineageViolation,
 } from './lineage';
 
 import type { MissionExternalHomeEvidence } from './settlement';
@@ -209,6 +210,13 @@ export interface LineageProbeOutcome {
    *   合在一起就分不清「在 master 上」与「在外部仓上」—— 审计要能一眼分清。
    */
   readonly externalHomes: readonly MissionExternalHomeEvidence[];
+  /**
+   * 素材落点的**落点证据**（@since mission_1798260743354_41）—— 双落点判定里素材侧那半。
+   *
+   * why 与 mergedCommits / externalHomes 并列：三者语义互斥（一条交付只落在一处），
+   *   合在一起就分不清「在 master 上」「在外部归宿仓」「在素材登记仓」—— 审计要能一眼分清。
+   */
+  readonly assetLandings: readonly MissionAssetLandingEvidence[];
 }
 
 /**
@@ -216,7 +224,10 @@ export interface LineageProbeOutcome {
  *
  * @param verdict 血统守门结论；null = 本进程没有守门（判不了就不判）。
  */
-export function decideLineageProbeOutcome(verdict: MissionLineageVerdict | null): LineageProbeOutcome {
+export function decideLineageProbeOutcome(
+  verdict: MissionLineageVerdict | null,
+  assetLandings: readonly MissionAssetLandingEvidence[] = []
+): LineageProbeOutcome {
   if (!verdict) {
     return {
       code: 'no-lineage-guard',
@@ -224,6 +235,7 @@ export function decideLineageProbeOutcome(verdict: MissionLineageVerdict | null)
       detail: '本进程没有交付血统守门（判不了就不判）',
       mergedCommits: [],
       externalHomes: [],
+      assetLandings: [],
     };
   }
   const externalHomes = verdict.onExternalHome ?? [];
@@ -234,6 +246,7 @@ export function decideLineageProbeOutcome(verdict: MissionLineageVerdict | null)
       detail: verdict.violations.map(describeLineageViolation).join('；'),
       mergedCommits: verdict.onMaster,
       externalHomes,
+      assetLandings,
     };
   }
   if (verdict.skipped.length > 0) {
@@ -243,13 +256,17 @@ export function decideLineageProbeOutcome(verdict: MissionLineageVerdict | null)
       detail: verdict.skipped.join('；'),
       mergedCommits: verdict.onMaster,
       externalHomes,
+      assetLandings,
     };
   }
   // 兜底证据门（@since task_1798213226396_23）：三态判「全过」却零并回证据 ⇒ 不许判「已并回」。
   //   onMaster 每条都是一次「merge-base --is-ancestor 成立」的可复算锚点（任务 id ↔ commit）；
   //   一条都没有 ⇒ 这轮守门没有对任何交付证得「在 master 祖先链上」—— 判不了 ≠ 判过了，
-  //   外部归宿放行（externalHomes 非空）不受此门影响（跨仓收割型交付本就不落本仓 master 血统）。
-  if (verdict.onMaster.length === 0 && externalHomes.length === 0) {
+  //   外部归宿放行（externalHomes 非空）不受此门影响（跨仓收割型交付本就不落本仓 master 血统）；
+  //   素材落点放行（assetLandings 非空）同理（@since mission_1798260743354_41：素材类交付
+  //   按资源落点纪律**不进主仓**，它本就不该在 master 血统上 —— 双落点判定里素材侧那半
+  //   由合同登记的落点承担，见 decideAssetLandingRelease）。
+  if (verdict.onMaster.length === 0 && externalHomes.length === 0 && assetLandings.length === 0) {
     return {
       code: 'no-auditable-merge-evidence',
       closable: false,
@@ -259,19 +276,177 @@ export function decideLineageProbeOutcome(verdict: MissionLineageVerdict | null)
         '图可达性正结论必须落到证据上，判不了 ≠ 判过了，不关单',
       mergedCommits: [],
       externalHomes,
+      assetLandings,
     };
   }
   return {
     code: 'auto-closed',
     closable: true,
-    detail: externalHomes.length > 0
-      ? '血统重评通过，已受控关单（awaiting_review → done；交付落在外部仓，按外部归宿放行）'
-      : '血统重评通过，已受控关单（awaiting_review → done）',
+    detail: assetLandings.length > 0
+      ? '血统重评通过，已受控关单（awaiting_review → done；素材侧按合同登记的素材落点放行，双落点判定成立）'
+      : externalHomes.length > 0
+        ? '血统重评通过，已受控关单（awaiting_review → done；交付落在外部仓，按外部归宿放行）'
+        : '血统重评通过，已受控关单（awaiting_review → done）',
     mergedCommits: verdict.onMaster,
     externalHomes,
+    assetLandings,
   };
 }
 
+
+/* ── 素材落点双落点判定（@since mission_1798260743354_41）──────────────────────────────
+ *
+ * 事故（mission_1798259005997_33 / hunyuan R3）：素材类交付按**资源落点纪律**不进主仓
+ *   （判例 7f1804e5：sprites 树不得进主仓），实物落在素材仓 stratix-sprites ⇒ 交付 commit
+ *   天然不在主仓 master 血统上 ⇒ 血统闸恒判越线 ⇒ 关单被拒 ⇒ 父会话被迫
+ *   'git merge -s ours' 空吸收血统才关单（绕过式 workaround）。
+ *
+ * 口径：合同声明了素材落点 ⇒ 血统闸按「**战报入主仓 + 素材入登记仓**」双落点判定：
+ *   - 素材侧：该条交付的改动全部落在合同登记的素材落点范围内 ⇒ 按登记放行（不算越线），
+ *     落点（素材仓 + 提交/分支）进留痕，可审计；
+ *   - 主仓侧：落在素材范围之外的改动**仍**是主仓侧代码改动 ⇒ 照旧要求并回 master
+ *     （纯代码交付的现有闸一点不放宽）；
+ *   - 未声明素材落点 ⇒ 判据逐字不变（既有行为零变更）。
+ *
+ * why 判据落在 core（判据只有一份）：core 只判事实、不碰 IO —— 合同登记是**派单面**写下的
+ *   事实（与血统台账里的 headCommit 同级），血统闸据此判定；core 不自己去素材仓验 commit
+ *   （那是 IO，住在服务侧）。
+ */
+
+/**
+ * 合同声明的**素材落点**（core 侧判据形状 · @since mission_1798260743354_41）。
+ *
+ * why 不是合同类型本身直接进判据：core 的判据面只认「任务 id ↔ 落点」这一层事实，
+ *   合同类型住在 @stratix/task-engine（契约面），判据面住在 core（判定面）——
+ *   两层各守其职，判定不直接吃合同类型。
+ */
+export interface MissionAssetLandingDeclaration {
+  /** 声明这条素材落点的角色任务 id（关单留痕要逐条点名）。 */
+  readonly taskId: string;
+  /** 素材的归属仓标识（例：stratix-sprites）。 */
+  readonly repo: string;
+  /** 素材仓上的归属提交（外部仓里可复算的锚点）。 */
+  readonly commit?: string;
+  /** 素材仓上的归属分支（commit 缺省时的另一把锚点）。 */
+  readonly branch?: string;
+  /** 素材路径前缀（仓内相对；段前缀匹配）—— 缺省 = 整条交付都是素材。 */
+  readonly paths?: readonly string[];
+}
+
+/**
+ * 素材侧的**落点证据**（@since mission_1798260743354_41）—— 双落点判定里素材侧那半。
+ *
+ * why 带 files：落点要能复算「哪些实物算在这次落点上」—— 只有仓名 + 提交没有清单，
+ *   事后对不上账（哪几个文件进了素材仓说不清）。
+ */
+export interface MissionAssetLandingEvidence {
+  /** 交付这条的角色任务 id（留痕要逐条点名）。 */
+  readonly taskId: string;
+  /** 素材的归属仓标识。 */
+  readonly repo: string;
+  /** 素材仓上的归属提交。 */
+  readonly commit?: string;
+  /** 素材仓上的归属分支。 */
+  readonly branch?: string;
+  /** 落在该素材落点上的改动文件（仓内相对）。 */
+  readonly files: readonly string[];
+}
+
+/** 素材落点判定的结论（调整后的守门结论 + 素材侧落点证据）。 */
+export interface MissionAssetLandingDecision {
+  /** 调整后的守门结论（素材侧越线已摘除；其余字段逐字不变）。 */
+  readonly verdict: MissionLineageVerdict;
+  /** 素材侧落点证据（双落点判定的素材那半）。 */
+  readonly landings: readonly MissionAssetLandingEvidence[];
+}
+
+/**
+ * 这份登记**能不能给出口**（纯判据 · @since mission_1798260743354_41）。
+ *
+ * why 要再判一次（合同归一已经判过）：core 的判据面**不假设**入参来自合同归一 ——
+ *   登记不完整（没有仓名 / 没有锚点）时宁可不放行（fail closed）：
+ *   「只有仓名没有锚点」= 「听说收割过」，不可审计。
+ */
+function isUsableAssetLanding(declaration: MissionAssetLandingDeclaration): boolean {
+  if (declaration.repo.trim().length === 0) return false;
+  const commit = declaration.commit?.trim() ?? '';
+  const branch = declaration.branch?.trim() ?? '';
+  return commit.length > 0 || branch.length > 0;
+}
+
+/**
+ * 素材落点的**双落点判定**（纯函数 · @since mission_1798260743354_41）。
+ *
+ * what：把「素材侧已登记落点」的交付从越线清单里摘出来 —— 摘出来的那半进 landings（留痕用），
+ *   留在清单里的**照旧越线**（纯代码交付一点不放宽）。
+ *
+ * @param verdict 血统守门的原始结论（越线清单 = 不在 master 血统且含非报告改动的交付）。
+ * @param declarations 名下角色任务声明的素材落点（派单面写进合同的那一份）。
+ */
+export function decideAssetLandingRelease(input: {
+  readonly verdict: MissionLineageVerdict;
+  readonly declarations: readonly MissionAssetLandingDeclaration[];
+}): MissionAssetLandingDecision {
+  const declarations = new Map<string, MissionAssetLandingDeclaration>();
+  for (const declaration of input.declarations ?? []) {
+    const taskId = declaration.taskId.trim();
+    if (taskId.length === 0) continue;
+    if (!isUsableAssetLanding(declaration)) continue;
+    if (!declarations.has(taskId)) declarations.set(taskId, declaration);
+  }
+  // 没有一份可用的登记 ⇒ 判据逐字不变（未声明 = 未登记 = 既有血统闸行为零变更）。
+  if (declarations.size === 0) return { verdict: input.verdict, landings: [] };
+  const violations: MissionLineageViolation[] = [];
+  const landings: MissionAssetLandingEvidence[] = [];
+  for (const violation of input.verdict.violations) {
+    const declaration = declarations.get(violation.taskId);
+    // 这条交付没有登记素材落点 ⇒ 照旧越线（真未收割的交付不许借这条道过门）。
+    if (!declaration) {
+      violations.push(violation);
+      continue;
+    }
+    // 素材范围（缺省 = 整条交付都是素材）；声明了范围时，落在范围之外的那些仍是主仓侧改动。
+    const scope = declaration.paths ?? [];
+    const outside = scope.length > 0
+      ? violation.changedFiles.filter((file) => !scope.some((prefix) => matchesPathPrefix(file, prefix)))
+      : [];
+    if (outside.length > 0) {
+      violations.push(violation);
+      continue;
+    }
+    landings.push({
+      taskId: violation.taskId,
+      repo: declaration.repo.trim(),
+      ...(declaration.commit ? { commit: declaration.commit.trim() } : {}),
+      ...(declaration.branch ? { branch: declaration.branch.trim() } : {}),
+      files: [...violation.changedFiles],
+    });
+  }
+  if (landings.length === 0) return { verdict: input.verdict, landings: [] };
+  return {
+    verdict: { ...input.verdict, ok: violations.length === 0, violations },
+    landings,
+  };
+}
+
+/**
+ * 素材落点的**审计串**（@since mission_1798260743354_41）——
+ *   「任务 id ↔ 素材仓 ↔ 素材提交」逐条点名，写进关单那次的检查点。
+ *
+ * why 要点名到任务 id 与**素材提交**：素材不在本仓 master 上 ⇒ 事后只能靠「素材仓 + 那个提交」
+ *   去复算（素材仓里 git show <commit> 看得见实物）—— 与外部归宿审计串同一把尺。
+ */
+export function describeAssetLandingEvidence(
+  landings: readonly MissionAssetLandingEvidence[]
+): string {
+  if (landings.length === 0) return '';
+  return landings
+    .map((item) => {
+      const anchor = item.commit ?? (item.branch ? `分支 ${item.branch}` : '未给锚点');
+      return `任务 ${item.taskId} 的素材落在外部仓 ${item.repo}（${anchor}）`;
+    })
+    .join('；');
+}
 /**
  * 已并回 commit 的**审计串**（@since mission_1797356576012_7 · R4）——
  *   「任务 id ↔ commit」逐条点名，写进自动关单那次的检查点。

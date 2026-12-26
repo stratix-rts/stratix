@@ -1,4 +1,4 @@
-import type { TaskDeliveryContract } from './types';
+import type { TaskAssetLanding, TaskDeliveryContract } from './types';
 
 export type TaskDeliveryFailureCode =
   | 'verification_failed'
@@ -229,6 +229,43 @@ function normalizeTaskContractPath(raw: string): string {
   return path;
 }
 
+/**
+ * 素材落点登记的**归一**（@since mission_1798260743354_41）。
+ *
+ * why 当场拒收拼错的登记值（与 nodeModulesDependency 同一纪律）：
+ *   登记值拼错时若「悄悄当成未登记」⇒ 派单方以为素材落点登记生效了（以为关单不会被血统门拦），
+ *   实际交付时照样被拒 —— 那是**静默失效**；若「悄悄当成已登记」⇒ 一条坏登记就把血统门打开。
+ *   两种都错 ⇒ 拼错当场拒收（零副作用），让派单方改对再来。
+ *
+ * 锚点要求（commit 或 branch 至少一个）：**只有仓名没有锚点 = 「听说收割过」**，
+ *   不可审计（与外部归宿读口的 isCommitLike 同一把尺）⇒ 不给出口。
+ */
+function normalizeTaskAssetLanding(raw: TaskAssetLanding): TaskAssetLanding {
+  const repo = typeof raw.repo === 'string' ? raw.repo.trim() : '';
+  if (repo.length === 0) {
+    throw new Error('assetLanding.repo 必须是非空的素材仓标识（例：stratix-sprites）');
+  }
+  const commit = typeof raw.commit === 'string' ? raw.commit.trim() : undefined;
+  const branch = typeof raw.branch === 'string' ? raw.branch.trim() : undefined;
+  if (commit !== undefined && commit.length > 0 && !/^[0-9a-f]{7,40}$/i.test(commit)) {
+    throw new Error(`assetLanding.commit 必须是 7..40 位十六进制提交号：${raw.commit}`);
+  }
+  if (branch !== undefined && branch.length > 0 && !/^[0-9A-Za-z._/-]+$/.test(branch)) {
+    throw new Error(`assetLanding.branch 不是合法的分支名：${raw.branch}`);
+  }
+  if (!commit && !branch) {
+    throw new Error('assetLanding 必须至少给一个落点锚点（commit 或 branch）—— 只有仓名没有锚点不可审计');
+  }
+  const paths = raw.paths === undefined
+    ? undefined
+    : [...new Set(raw.paths.map((entry) => normalizeRepoRelativePath(entry)))];
+  return {
+    repo,
+    ...(commit ? { commit } : {}),
+    ...(branch ? { branch } : {}),
+    ...(paths !== undefined ? { paths } : {}),
+  };
+}
 export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): TaskDeliveryContract {
   if (contract.allowedPaths.length === 0) throw new Error('allowedPaths 必须是非空数组');
   if (contract.verificationCommands.length === 0) {
@@ -251,6 +288,11 @@ export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): T
       `nodeModulesDependency 只允许 'symlink' 或 'exempt_real'：${String(contract.nodeModulesDependency)}`
     );
   }
+  // 素材落点登记（@since mission_1798260743354_41）：拼错的登记值当场拒收（零副作用）。
+  //   缺省 = 未登记 = 既有血统闸逐字不变（纯代码交付一点不放宽）。
+  const assetLanding = contract.assetLanding !== undefined
+    ? normalizeTaskAssetLanding(contract.assetLanding)
+    : undefined;
   return {
     allowedPaths,
     forbiddenPaths,
@@ -267,6 +309,8 @@ export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): T
     ...(contract.presetPaths !== undefined
       ? { presetPaths: contract.presetPaths.map(normalizeRepoRelativePath) }
       : {}),
+    // 素材落点登记只条件保留：不传 ⇒ 不出键（既有全形状 toEqual 断言不因新键而红）。
+    ...(assetLanding !== undefined ? { assetLanding } : {}),
   };
 }
 
