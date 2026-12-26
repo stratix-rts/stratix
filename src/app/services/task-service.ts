@@ -233,6 +233,7 @@ import {
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   IDLE_TIMEOUT_FAILURE_CODE,
   MISSION_DEFERRED_AUDIT_EVENT,
+  missionCancelAuditNote,
   missionHoldNote,
   ORPHAN_SETTLE_GRACE_MS,
   orphanExecutionFailureText,
@@ -2939,6 +2940,23 @@ export interface MissionReassignPort {
     taskId: string,
     options?: { readonly failureCode?: string | null; readonly headCommit?: string | null }
   ) => MissionView | null;
+  /**
+   * **连坐中止**（@since task_1798308183915_58 · mission_32）：任一在办相位 → `cancelled`（墓碑）。
+   *
+   * what：角色任务 failed（普通失败，通道病档 `idle_timeout` 也在内）⇒ 编组任务**连坐中止**
+   *   —— 新口径「角色任务 failed ⇒ 编组任务 cancelled」（返修纪律依赖它：父会话据此另立单
+   *   升档换池；真机实证 mission_11 / task_1798294802113_16：idle_timeout failed 落地后编组
+   *   落 awaiting_review，父会话只能手工 `stratix_mission_cancel` 收场）。
+   *
+   * why 可选（缺省 = 该宿主没接这条写面）：加法行为 —— 缺省不注入 = 服务退回既有口径
+   *   （把这次失败回报给宿主，由宿主按自己的判据落相位），行为与此前逐字一致。
+   *   生产两个组合根都把**整个 core mission manager** 当窄口传进来
+   *   （`main-entry.ts` / `stratix-service.ts`）⇒ 写面恒在位。
+   *
+   * why 走窄口而不是服务自改编组账：编组账的真相源仍只有 core 的 mission manager 一处
+   *   （与 deferMission / settleMissionForDeliveryReview 同一纪律）。
+   */
+  readonly cancelMission?: (missionId: string) => MissionView | null;
 }
 
 export interface TaskServiceDeps {
@@ -9614,10 +9632,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // `awaiting_review` = 受信崩溃标注已核对绿验尸与非空交付（@since task_1797268131392_88）
       //   ⇒ 任务**仍** failed，编组复用 onMissionSettled 的 settle 路径，标注写进检查点，
       //     等父会话复核裁决（不由系统替父会话拍板中止）。
-      // `reassign` = 通道病自动改道（@since task_1797464840163_27）：失败分类码 idle_timeout
-      //   （执行体判死零产出）⇒ 编组**不整单 cancelled**，落 awaiting_review 记一次自动改道
-      //   （计数 +1；上限 3，达限转人工）—— 与 abort / awaiting_review 一样**走 onMissionSettled**
-      //   （组合根分流：main-entry / stratix-service 各接一份），task-service 不自判相位。
+      // `reassign` = 通道病档（失败分类码 idle_timeout，执行体判死零产出）——
+      //   **相位落点：编组任务连坐 cancelled**（@since task_1798308183915_58 · mission_32 新口径：
+      //   「角色任务 failed ⇒ 编组任务 cancelled」；此前这一档落 awaiting_review ⇒ 父会话收不了场，
+      //   只能手工 cancel（真机实证 mission_11 / task_1798294802113_16））。
+      //   写面：编组域窄口（cancelMission）—— task-service **自己**落这条相位迁移，
+      //   不再把这次失败交给宿主（宿主那一侧按「通道病自动改道」判 ⇒ awaiting_review）。
       // 其余失败（worker 干砸了）⇒ mission_1796617843257_126：记检查点并保持 running。
       const failureCode = taskFailureCode({ status: record.status, output: record.output });
       // 编组处置判据（@since task_1797854573942_16）：**分类码维 + 交付状态维**合一的唯一一份
@@ -9792,6 +9812,46 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               `编组任务「${missionId}」**不收尾**（留在原相位，补交非空交付物后重派）`
             : `[task-service] ${missionHoldNote({ code: failureCode ?? 'unknown', taskId: record.id, missionId })}`
         );
+      } else if (disposition === 'reassign') {
+        // —— 通道病档（idle_timeout）⇒ 编组任务**连坐 cancelled**（@since task_1798308183915_58 · mission_32）——
+        //   新口径：「角色任务 failed ⇒ 编组任务 cancelled」（返修纪律依赖它 —— 父会话据此另立单
+        //   升档换池；板上一条 cancelled 墓碑比一条收不了场的 awaiting_review 更可用）。
+        //
+        //   why 不再走 onMissionSettled：宿主那一侧按「通道病自动改道」判
+        //   （task_1797464840163_27）⇒ 编组落 awaiting_review 记一次自动改道 ⇒ 父会话收不了场，
+        //   只能手工 `stratix_mission_cancel` 收场。**真机实证**（mission_11 /
+        //   task_1798294802113_16，2026-12-26 23 时许）：idle_timeout failed 落地后编组
+        //   mission_1798294707955_11 相位是 awaiting_review（检查点「通道病自动改道（idle_timeout）：
+        //   … 第 1/3 次自动改道，编组待复核」），父会话 23:11 手工 cancel 收场。
+        //
+        //   相位写面：编组域窄口（cancelMission）—— 写权仍只有 core 的 mission manager 一处；
+        //   取消审计链**先记后取消**（appendMissionCheckpoint 对终态静默拒 ⇒ 次序不可颠倒），
+        //   正文与 gateway 的 failed 连坐同款（missionCancelAuditNote 是单一出处）。
+        //
+        //   兜底：窄口没接 cancelMission（宿主没给写面）/ 编组不可取消（已终态 / 名册里没了）
+        //   ⇒ 退回既有口径（把这次失败回报给宿主，由宿主按自己的判据落相位），行为逐字不变。
+        let cancelled: MissionView | null = null;
+        if (deps.missionReassign?.cancelMission) {
+          deps.missionReassign.checkpointMission(missionId, missionCancelAuditNote({
+            source: 'task-failed',
+            taskId: record.id,
+            reason: `挂载任务 ${record.id} failed 连坐中止（系统自动裁决，默认标注`
+              + `${failureCode ? `，分类码=${failureCode}` : ''}；回报未携带人类可读原因）`,
+          }));
+          cancelled = deps.missionReassign.cancelMission(missionId) ?? null;
+        }
+        if (cancelled) {
+          logger(
+            `[task-service] 通道病连坐中止：任务 ${record.id} 因 ${failureCode ?? 'unknown'} 落 failed —— ` +
+              `编组任务「${missionId}」落 ${cancelled.phase}（failed ⇒ cancelled；返修请另立编组任务）`
+          );
+        } else if (deps.onMissionSettled) {
+          try {
+            deps.onMissionSettled(record);
+          } catch (error) {
+            logger(`[task-service] mission 回报抛错（${record.id}/${missionId}）：${describe(error)}`);
+          }
+        }
       } else if (deps.onMissionSettled) {
         try {
           deps.onMissionSettled(record);
@@ -9810,7 +9870,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               : crashMarkerDisposition
                 ? 'CLI 崩溃但验尸门禁全绿且交付非空：任务仍 failed，关联 mission 落 awaiting_review，待父会话复核（cli_crash_but_gates_green）'
                 : disposition === 'reassign'
-                  ? '通道病自动改道（空闲超时）：任务执行体判死零产出 —— 关联 mission 落 awaiting_review 等待复核'
+                  ? '通道病（空闲超时）：任务执行体判死零产出 —— 关联 mission 连坐中止（cancelled）：返修请另立编组任务重派'
                   : operationalNoticeText !== null
                     // 运营死因改道（@since mission_1797729295653_32）：车道拉起失败 / 输出预算耗尽 /
                     //   墙钟截断 ⇒ 编组**不连坐 cancelled**，回 pending 可再次确认重派。
