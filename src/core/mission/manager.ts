@@ -177,12 +177,16 @@ import {
   type MissionDeferralResult,
 } from './machine';
 import {
+  decideAssetLandingRelease,
   decideLineageProbeOutcome,
+  describeAssetLandingEvidence,
   describeExternalHomeEvidence,
   describeMergedLineageCommits,
   findMountedMissionTasks,
   findUnsettledMissionTasks,
   isLineageReevaluationThrottled,
+  type MissionAssetLandingDeclaration,
+  type MissionAssetLandingEvidence,
   type MissionLineageReevaluationCode,
   type MissionLineageReevaluationResult,
 } from './reevaluation';
@@ -1298,8 +1302,15 @@ class Manager implements MissionManager {
     }
     // 交付血统守门（mission_1797133068050_9）：关单前问「交付落在 master 血统上了吗」。
     //   越线（且含代码改动）⇒ 拒绝关单并逐条点名；带 allowOffMaster ⇒ 放行但留审计痕迹。
+    //   素材落点双落点判定（@since mission_1798260743354_41）：合同声明了素材落点的交付，
+    //     素材侧按登记放行（主仓侧仍按既有口径判）⇒ 战报入主仓 + 素材入登记仓，双落点成立。
+    let lineageVerdict: MissionLineageVerdict | null = null;
+    let assetLandings: readonly MissionAssetLandingEvidence[] = [];
     if (target && target.phase === 'awaiting_review') {
-      const verdict = this.evaluateDeliveryLineage(target);
+      const judged = this.evaluateDeliveryLineageWithAssetLanding(target);
+      lineageVerdict = judged.verdict;
+      assetLandings = judged.landings;
+      const verdict = judged.verdict;
       if (verdict && !verdict.ok) {
         const escaped = options?.allowOffMaster === true;
         this.noteDeliveryLineage(missionId, target, verdict, escaped);
@@ -1317,6 +1328,11 @@ class Manager implements MissionManager {
     //   不依赖血统台账（它在服务进程里活着、有界）⇒ 落点不会因为台账有界而丢。
     if (target && target.phase === 'awaiting_review') {
       this.noteExternalHomeOnClose(missionId);
+    }
+    // 双落点留痕（@since mission_1798260743354_41）：素材侧落点 + 主仓侧事实，
+    //   why 写在**关单之前**：终态（done / cancelled）拒追加检查点 —— 倒过来就写不上了。
+    if (assetLandings.length > 0) {
+      this.noteAssetLandingOnClose(missionId, assetLandings, lineageVerdict);
     }
     return this.finish(
       this.commit(missionId, [{ type: 'complete' }]),
@@ -1346,6 +1362,78 @@ class Manager implements MissionManager {
       missionId,
       `外部归宿留痕：${describeExternalHomeEvidence(homes)}` +
         '（跨仓收割型交付：不在本仓 master 血统上，已收割进外部仓；废弃台账 + 外部归宿检查点双证在案）'
+    );
+  }
+
+  /**
+   * 名下角色任务**声明的素材落点**（@since mission_1798260743354_41）。
+   *
+   * why 从任务记录读（而不是从守门端口问）：素材落点是**派单面写进合同**的那一份事实，
+   *   与「交付审计的 headCommit」同级 —— 两者都住在任务的 workspace.delivery 上，
+   *   core 只读不解释（判据在 ./reevaluation）。
+   *
+   * why 零 IO：core 不去素材仓验提交（那是 IO，住在服务侧）—— 判据只认合同登记的事实。
+   */
+  private readAssetLandingDeclarations(missionId: string): readonly MissionAssetLandingDeclaration[] {
+    const declarations: MissionAssetLandingDeclaration[] = [];
+    for (const task of this.store.getState().tasks ?? []) {
+      if ((task.missionId ?? null) !== missionId) continue;
+      const landing = task.workspace?.delivery?.assetLanding;
+      if (!landing) continue;
+      declarations.push({
+        taskId: task.id,
+        repo: landing.repo,
+        ...(landing.commit ? { commit: landing.commit } : {}),
+        ...(landing.branch ? { branch: landing.branch } : {}),
+        ...(landing.paths ? { paths: landing.paths } : {}),
+      });
+    }
+    return declarations;
+  }
+
+  /**
+   * 交付血统判定 **+ 素材落点双落点判定**（@since mission_1798260743354_41）。
+   *
+   * why 是**一处**判定（两条路共用）：关单路与重评路必须同口径 ——
+   *   同一件事两条路两种待遇是本仓明确要根除的病症（见 ./reevaluation 的口径纪律）。
+   *
+   * @returns 调整后的守门结论（素材侧越线已摘除）+ 素材侧落点证据（留痕用）。
+   */
+  private evaluateDeliveryLineageWithAssetLanding(mission: MissionView): {
+    readonly verdict: MissionLineageVerdict | null;
+    readonly landings: readonly MissionAssetLandingEvidence[];
+  } {
+    const verdict = this.evaluateDeliveryLineage(mission);
+    if (!verdict) return { verdict: null, landings: [] };
+    const decision = decideAssetLandingRelease({
+      verdict,
+      declarations: this.readAssetLandingDeclarations(mission.id),
+    });
+    return { verdict: decision.verdict, landings: decision.landings };
+  }
+
+  /**
+   * **双落点留痕**（@since mission_1798260743354_41）—— 关单那一刻点名素材侧落点 + 主仓侧事实。
+   *
+   * why 两个半都要写：只写「素材落在外部仓 X」⇒ 事后看不出主仓那半（战报 / 代码）并回没有；
+   *   只写主仓那半 ⇒ 看不出素材实物去了哪儿（判例 7f1804e5 之后素材仓才是归宿）。
+   *
+   * why 只留痕、不改门：放行裁决在 ./reevaluation 的 decideAssetLandingRelease（判据只有一份），
+   *   本方法只负责把落点写进检查点（审计面）。
+   */
+  private noteAssetLandingOnClose(
+    missionId: string,
+    landings: readonly MissionAssetLandingEvidence[],
+    verdict: MissionLineageVerdict | null
+  ): void {
+    if (landings.length === 0) return;
+    const merged = verdict ? describeMergedLineageCommits(verdict.onMaster) : '';
+    const mainSide = merged.length > 0
+      ? '交付已并回 master 血统'
+      : '无待并回的主仓代码改动（战报按既有纯报告豁免口径处理）';
+    this.checkpointMission(
+      missionId,
+      `交付双落点留痕：素材侧 ${describeAssetLandingEvidence(landings)}；主仓侧 ${mainSide}`
     );
   }
 
@@ -1495,7 +1583,20 @@ class Manager implements MissionManager {
    *   关单被守门拒绝（手动路径给结构化错误），父会话合并后重试即通过。
    */
   private noteDeliveryLineageOnSettle(missionId: string, mission: MissionView): void {
-    const verdict = this.evaluateDeliveryLineage(mission);
+    // 素材落点双落点判定（@since mission_1798260743354_41）：素材侧已登记落点的交付**不算越线**
+    //   ⇒ 不写「交付血统检查：」那条血统检查点（那一条的语义是「这条单卡在血统上」，
+    //   素材侧按合同登记落仓 ≠ 卡住）—— 改写一条素材落点留痕（审计面）。
+    //   why 不认成血统检查点：认成 ⇒ 血统重评的 ② 血统门放行 ⇒ 读面惰性重评可能在
+    //   **素材还没收割进素材仓**时就自动关单（登记是派单面写下的事实，收割才是收获）。
+    const judged = this.evaluateDeliveryLineageWithAssetLanding(mission);
+    const verdict = judged.verdict;
+    if (judged.landings.length > 0) {
+      this.checkpointMission(
+        missionId,
+        `交付素材落点：${describeAssetLandingEvidence(judged.landings)}` +
+          '（素材类交付：按合同登记的素材落点落仓，不进主仓；双落点判定的素材侧成立）'
+      );
+    }
     if (!verdict) {
       // 兜底留痕（@since task_1797530939138_3）：守门未注入 / 守门抛错 ⇒ verdict 为 null。
       //   why 原来这里是**静默 return**：判不了 ⇒ 不写血统检查点 ⇒ 血统重评的 ② 血统门判
@@ -1648,10 +1749,13 @@ class Manager implements MissionManager {
     }
     this.rememberLineageReevaluation(missionId, now);
     // ⑤ 探针：重新问一遍血统（探针不缓存「未并回」的结论 ⇒ 每次重评都是新判）。
-    const verdict = this.evaluateDeliveryLineage(current);
+    //   素材落点双落点判定（@since mission_1798260743354_41）与关单路**同口径** ——
+    //   同一件事两条路两种待遇是本仓明确要根除的病症（见 ./reevaluation 的口径纪律）。
+    const judged = this.evaluateDeliveryLineageWithAssetLanding(current);
+    const verdict = judged.verdict;
     // 探针结论 → 终局（判据表里的纯函数）：越线 / 判不了 ⇒ 维持待复核（不猜、不误关）；
     //   没有守门（verdict 为 null）同样落在判据表里 —— 判不了就不判。
-    const outcome = decideLineageProbeOutcome(verdict);
+    const outcome = decideLineageProbeOutcome(verdict, judged.landings);
     if (!outcome.closable) {
       return done(outcome.code, false, true, outcome.detail);
     }
@@ -1663,11 +1767,19 @@ class Manager implements MissionManager {
     // （`git merge-base --is-ancestor <commit> origin/master` 仍成立）。
     const merged = describeMergedLineageCommits(outcome.mergedCommits);
     const homes = describeExternalHomeEvidence(outcome.externalHomes);
+    const assets = describeAssetLandingEvidence(outcome.assetLandings);
+    // 判据口径写进留痕：素材侧按登记放行时，说清「双落点」的两半（素材侧 + 主仓侧）——
+    //   只写一句「复核通过」查不出这次放行到底靠哪一半（审计要能一眼分清）。
+    const basis = assets.length > 0
+      ? `双落点：素材侧 ${assets}；主仓侧 ${merged.length > 0
+        ? '交付已并回 master 血统'
+        : '无待并回的主仓代码改动（战报按既有纯报告豁免口径处理）'}`
+      : homes.length > 0
+        ? `外部归宿：${homes}`
+        : '已并回 master 血统';
     this.checkpointMission(
       missionId,
-      `血统重评自动关单（触发时机：${trigger}）：交付血统复核通过（${
-        homes.length > 0 ? `外部归宿：${homes}` : '已并回 master 血统'
-      }）` +
+      `血统重评自动关单（触发时机：${trigger}）：交付血统复核通过（${basis}）` +
         (merged.length > 0 ? `（${merged}）` : '') +
         '，推进 awaiting_review → done'
     );
