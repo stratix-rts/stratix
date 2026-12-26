@@ -258,6 +258,10 @@ import {
   missionParentCancelNote,
   pipelineAfterSteerAnswer,
   silentExitFailureText,
+  steerDeadLetterFailureText,
+  steerDeadLetterSettlementOf,
+  steerDeadLetterStepDetail,
+  STEER_DEAD_LETTER_STEP_LABEL,
   taskErrorText,
   WALL_CLOCK_TIMEOUT_FAILURE_CODE,
   WALL_CLOCK_TIMEOUT_FAILURE_PREFIX,
@@ -267,6 +271,7 @@ import {
   type MissionDeferralResult,
   type MissionView,
   type SelfAuthoredTaskRecord,
+  type SteerDeadLetterFacts,
   type TaskClaimLock,
 } from '@stratix/task-engine';
 
@@ -8312,6 +8317,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   现场可投 ⇒ 死信：受理表删除 + 会话 step 留痕 + 日志一行）。与结算解耦：结算看
    *   「死亡时刻 + 宽限」，死信只看「无现场可投」这个稳态事实。终态任务挂在受理表里是
    *   settle 收尾的既有清理面 —— 死信循环只动自己台账，不越权动表。
+   *
+   * 死信 ⇒ **任务必须落终态**（@since task_1798300589217_37 · mission_43 R2）：
+   *   事故（2026-12-26，task_1798292976774_8）：steer 遇 busy ⇒ 重投 12 次耗尽 ⇒ 指令退回
+   *   受理表 ⇒ 执行环随轮消失 ⇒ 连 3 拍无现场可投 ⇒ 指令死信 —— 而**任务仍停在 running**：
+   *   既没有执行体（现场没了）、也没有管理出口（cancel 拒 task_not_cancellable）⇒ 僵尸。
+   *   口径：死信判据只有引擎那一份（`steerDeadLetterSettlementOf`）—— running ⇒ 落**既有**
+   *   终态 `failed`（不新增相位），失败原因首句带契约前缀 ⇒ failureCode 反推
+   *   `execution_body_lost`；已终态 ⇒ null（既有清理面管，本巡检不越权改写历史）。
+   *   收尾动作走既有失败收尾链（failTaskWithRescue ⇒ manager.failTask ⇒ task.failed 事件
+   *   ⇒ settle / 落库 / 回流 / 租约回收）—— 与第三趟的孤儿结算同一条链 ⇒ 现场保存口径一致。
    */
   const reapOrphanTasks = (): void => {
     const tasks = deps.getState().tasks ?? [];
@@ -8334,6 +8349,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     // —— 第二趟：steer 死信（先于结算）。只看「无现场可投」这个稳态事实，与结算的
     //   回执 / 宽限闸解耦：grace 再长，挂死的追加指令也按拍数到点即丢，不陪葬。
+    //   死信落定 ⇒ **任务落既有终态**（mission_43 R2）：否则任务永远 running（僵尸）。
+    //   本拍被死信收掉的任务记进 deadLetterSettled ⇒ 第三趟不再二次收尾（同一拍只收一次）。
+    const deadLetterSettled = new Set<string>();
     if (steerRequests.size > 0) {
       const taskById = new Map(tasks.map((task) => [task.id, task]));
       for (const [taskId, steer] of steerRequests) {
@@ -8358,10 +8376,32 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 受理时登记的投递结局（openSteerDeliveryOutcome）一并收口：死信 = 这条指令永远
         //   走不到投递裁决 ⇒ 结局恒未定 ⇒ 按「任务终态清账」同一口径收掉，读口不留悬账。
         dropSteerDeliveryOutcome(taskId);
-        recorder.step(taskId, '追加指令死信', `指令来自 ${steer.by}，连续 ${attempts} 拍无执行现场可投递`);
+        // 死信事实包（引擎判据的入参）：本拍坐实「执行现场没了」⇒ 成因 = 执行现场消失；
+        //   重投次数不在读口里（投递层的尝试数只落会话 step，不进可读台账）⇒ 如实 null。
+        const deadLetterFacts: SteerDeadLetterFacts = {
+          status: task.status,
+          cause: 'execution_site_gone',
+          deliveryAttempts: null,
+          deadLetterTicks: attempts,
+          instruction: steer.instruction,
+          by: steer.by,
+        };
+        // 留证口径单源（引擎那一份）：标签 / 步骤正文都不在宿主另写一句。
+        recorder.step(taskId, STEER_DEAD_LETTER_STEP_LABEL, steerDeadLetterStepDetail(deadLetterFacts));
         logger(
           `[task-service] 追加指令死信（${taskId}）：执行现场已消失，受理表里的追加指令连续 ` +
             `${attempts} 拍无法重投（指令来自 ${steer.by}），按死信处理（丢弃并留痕）`
+        );
+        // —— 死信 ⇒ 任务落终态（引擎判据单源）：running ⇒ failed；已终态 ⇒ null（不越权改写）。
+        //   没有这一步，死信只是「把指令丢掉」，任务仍然是 running 僵尸：没有执行体，也没有
+        //   管理出口（cancel 拒 task_not_cancellable）⇒ 编组挂载闸永远挡着。
+        if (steerDeadLetterSettlementOf(deadLetterFacts) !== 'failed') continue;
+        deadLetterSettled.add(taskId);
+        const cwd = resolveDispatchCwd(cwdProvider, logger, task.characterId, task.instanceId ?? undefined);
+        void failTaskWithRescue(task, steerDeadLetterFailureText(deadLetterFacts), cwd, null).catch(
+          (error: unknown) => {
+            logger(`[task-service] 追加指令死信收尾失败（${taskId}）：${describe(error)}（下一拍重试）`);
+          },
         );
       }
       trimOrphanSteerAttempts();
@@ -8371,6 +8411,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     //   租约回收沿 task.failed 事件环。failTask 幂等 ⇒ 与其它收尾竞态时后到的 no-op；
     //   这拍抛错 ⇒ 任务留在 running，判据是稳态事实 ⇒ 下一拍自然重试。
     for (const { task, settledAt } of candidates) {
+      // 同一拍已被死信面收掉 ⇒ 不二次收尾（现场保存 / 交付证据只做一次）。
+      if (deadLetterSettled.has(task.id)) continue;
       logger(
         `[task-service] 孤儿收尾（${task.id}）：执行现场已消失且回执坐实死亡 ` +
           `（${Math.round((now - settledAt) / 1000)}s 前），宽限已过，按孤儿结算`

@@ -957,6 +957,21 @@ export async function startGatewayService(
     ? (taskId: string, reason: string) => service.taskService!.stopTask(taskId, reason)
     : undefined;
   /**
+   * **执行体在场只读探针**端口（@since task_1798300589217_37 · mission_43 R2）——
+   * 「这条任务此刻还有没有在跑的 worker 进程」（app 层 task-service 的权威语义那一份）。
+   *
+   * why 这条必须接（接线缺口 · mission_43 R2 实证）：`stratix_task_cancel` 的孤儿收尾路径
+   *   （mcp/tools/orphan-settle.ts）靠它判「执行体确定没了」—— 探针缺席 ⇒ 事实恒「判不了」
+   *   ⇒ 收尾整路不生效 ⇒ **执行环消失的 running 任务 cancel 永远拒 `task_not_cancellable`**
+   *   （事故 task_1798292976774_8：任务既没执行体、也没管理出口 ⇒ 长期 running 僵尸）。
+   *   编组级联（settleOrphanMountedTasks）用同一把尺子 ⇒ 公共端点与副驾端点同接。
+   *
+   * why 包一层 async：宿主端口的形状是 Promise（探针允许异步实现），app 层那份是同步读。
+   */
+  const taskExecutionSite = service.taskService?.taskExecutionSite
+    ? (taskId: string) => Promise.resolve(service.taskService!.taskExecutionSite!(taskId))
+    : undefined;
+  /**
    * run 回执读口（@since task_1797970004686_6 · Agent 兼容 S4 读面接线）——
    *   「受理结果未知时查原 run，不能新建一单碰运气」（AGENT-COMPAT §7.6）的**进程内**落点：
    *   app 层 task-service 的那本台账（taskId → 当前这一轮的受理事实：runId / firstRunId /
@@ -1344,6 +1359,9 @@ export async function startGatewayService(
     extraRepoBaseline,
     extraRepoAudit,
     ...(stopTask ? { stopTask } : {}),
+    // 执行体在场只读探针（mission_43 R2）：公共端点挂上 —— 「执行环消失的 running 任务」
+    //   的 cancel 收尾靠它判「执行体确定没了」（探针缺席 ⇒ 永远拒 task_not_cancellable）。
+    ...(taskExecutionSite ? { taskExecutionSite } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
     ...(steerTask ? { steerTask } : {}),
@@ -1453,6 +1471,9 @@ export async function startGatewayService(
     extraRepoBaseline,
     extraRepoAudit,
     ...(stopTask ? { stopTask } : {}),
+    // 执行体在场只读探针（mission_43 R2）：副驾端点一并挂上（与 stopTask 同款）——
+    //   公共端点与副驾端点同一把尺子（判据只有引擎那一份）。
+    ...(taskExecutionSite ? { taskExecutionSite } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。
     ...(steerTask ? { steerTask } : {}),

@@ -7276,7 +7276,7 @@ describe('孤儿收尾巡检（回执判死 + steer 死信 + 同拍序）', () =
     }
   });
 
-  test('⑧ steer 死信：受理表里的追加指令连 3 拍无现场 ⇒ 死信落定、受理表清账、读口归 null', async () => {
+  test('⑧ steer 死信：受理表里的追加指令连 3 拍无现场 ⇒ 死信落定 + 任务落既有终态 failed（execution_body_lost）', async () => {
     jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     let stuck: ReturnType<typeof gated> | null = null;
     try {
@@ -7286,7 +7286,7 @@ describe('孤儿收尾巡检（回执判死 + steer 死信 + 同拍序）', () =
         [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
         [{ type: 'error', code: 'nonzero_exit', message: 'CLI 崩了' }],
       );
-      // 宽限 1h ⇒ 结算闸关着，这一拍只考死信面（结算单独在 ①/⑦ 钉）。
+      // 宽限 1h ⇒ 回执结算闸关着，这一拍只考死信面（回执结算单独在 ①/⑦ 钉）。
       const h = makeOrphanHarness([stuck.script], { orphanSettleGraceMs: 3_600_000 });
       const task = assign(h, '死信全链');
       const fail = spyFailTask(h);
@@ -7316,10 +7316,22 @@ describe('孤儿收尾巡检（回执判死 + steer 死信 + 同拍序）', () =
       expect(deadSteps[0].detail).toContain('无执行现场可投递');
       // 死信即受理表清账 + 读口收口：不再悬账、也不再受理（无现场可投）。
       await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBeNull();
-      expect(await h.service.steerTask(task.id, '再追加', 'xunji')).toMatchObject({ ok: false, code: 'no-active-run' });
-      // 结算闸关着 ⇒ 死信面单独成立，任务仍在 running；死信面绝不重投指令（只 spawn 过首轮）。
-      expect(fail.settleCalls()).toBe(0);
-      expectNotReaped(h, task);
+      // 死信 ⇒ 任务落**既有**终态（mission_43 R2）：不再停在 running 当僵尸
+      //   （没有执行体、也没有管理出口 ⇒ 父会话撤不掉、编组挂载闸永远挡着）。
+      const failedTask = h.store.getState().tasks![0];
+      expect(failedTask.status).toBe('failed');
+      expect(failedTask.output.startsWith(ORPHAN_FAILURE_PREFIX)).toBe(true);
+      expect(taskFailureCode({ status: failedTask.status, output: failedTask.output })).toBe(
+        'execution_body_lost',
+      );
+      // 收尾走既有失败收尾链（failTaskWithRescue ⇒ manager.failTask）：恰好一次。
+      expect(fail.settleCalls()).toBe(1);
+      // 终态 ⇒ 追加指令按既有清理面作废（不再是 already-steering / no-active-run）。
+      expect(await h.service.steerTask(task.id, '再追加', 'xunji')).toMatchObject({
+        ok: false,
+        code: 'not-running',
+      });
+      // 死信面绝不重投指令（只 spawn 过首轮）。
       expect(h.calls).toHaveLength(1);
     } finally {
       jest.useRealTimers();
@@ -7441,6 +7453,128 @@ describe('孤儿收尾巡检（回执判死 + steer 死信 + 同拍序）', () =
         await flush();
       }
       expect(deadLetterSteps(h)).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+      stuck?.release();
+      await flush(50);
+    }
+  });
+
+  // ==========================================================================
+  // mission_43 R2（task_1798300589217_37）：死信 ⇒ 任务落既有终态。
+  //   事故（task_1798292976774_8）：busy 重投 12 次耗尽 ⇒ 指令退回受理表 ⇒ 执行环随轮
+  //   消失 ⇒ 死信 ⇒ **任务长期 running**（既没执行体、也没管理出口 ⇒ 僵尸）。
+  //   本块钉死：死信那一刻任务必须落 failed（execution_body_lost），且不重复收尾。
+  // ==========================================================================
+
+  test('⑬ 事故全链：busy 重投耗尽 → 指令退回受理表 → 执行环消失 → 死信 → 任务落 failed（execution_body_lost）', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    let stuck: ReturnType<typeof gated> | null = null;
+    try {
+      stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'aborted', message: 'aborted' }],
+      );
+      // 巡检周期放大到 60s：让「投递窗口耗尽」与「死信落定」两拍分开看
+      //   （窗口耗尽本身绝不判死 —— 既有口径；死信才是收尾的那一拍）。
+      const h = makeOrphanHarness(
+        [
+          stuck.script,
+          // 工厂脚本用尽后复用最后一个 ⇒ 每次重投都再被 busy 拒 ⇒ 12 次窗口全部耗尽。
+          scripted({
+            type: 'error',
+            code: 'nonzero_exit',
+            message: 'Session already has an active Turn. Use queue send to deliver the message after it.',
+          }),
+        ],
+        { orphanReaperSweepIntervalMs: 60_000, orphanSettleGraceMs: 3_600_000 },
+      );
+      const task = assign(h, 'busy 耗尽');
+      await flush();
+      expect(await h.service.steerTask(task.id, '改成往东', 'xunji')).toMatchObject({
+        ok: true,
+        mode: 'resume',
+      });
+      stuck.release();
+      await flush(100);
+      // 12 次退避（1s→8s 封顶）小步推进：每步 2s + 微任务轮转 ⇒ 每个重试定时器
+      //   注册后才被下一步推到（一次推 77s 会跳过尚未注册的后续定时器）。
+      for (let step = 0; step < 42; step += 1) {
+        jest.advanceTimersByTime(2_000);
+        await flush(50);
+      }
+
+      // ① 投递层窗口耗尽留证（既有口径：重投窗口绝不判死 ⇒ 指令退回受理表等下一拍）。
+      const gaveUp = h
+        .sessionEvents()
+        .filter(
+          (event) => event.type === 'step' && event.payload.label === '追加指令重投窗口耗尽',
+        );
+      expect(gaveUp.length).toBeGreaterThanOrEqual(1);
+      // ② 窗口耗尽这一刻任务仍在 running（还不算死信 ⇒ 绝不判死），指令占着受理表。
+      expect(h.store.getState().tasks![0]).toMatchObject({ id: task.id, status: 'running' });
+      expect(await h.service.steerTask(task.id, '再追加', 'xunji')).toMatchObject({
+        ok: false,
+        code: 'already-steering',
+      });
+      expect(deadLetterSteps(h)).toHaveLength(0);
+
+      // ③ 执行环随轮消失 ⇒ 连 3 拍无现场可投 ⇒ 死信 ⇒ 任务落既有终态 failed。
+      for (let i = 0; i < ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS; i += 1) {
+        jest.advanceTimersByTime(60_000);
+        await flush(50);
+      }
+      const failedTask = h.store.getState().tasks![0];
+      expect(failedTask.status).toBe('failed');
+      expect(failedTask.output.startsWith(ORPHAN_FAILURE_PREFIX)).toBe(true);
+      expect(taskFailureCode({ status: failedTask.status, output: failedTask.output })).toBe(
+        'execution_body_lost',
+      );
+      expect(deadLetterSteps(h)).toHaveLength(1);
+      // ④ 落库链有 failed（既有落库面 ⇒ 父会话 / 编组看得见终态，不再是 running 僵尸）。
+      expect(h.persisted.some((record) => record.id === task.id && record.status === 'failed')).toBe(
+        true,
+      );
+    } finally {
+      jest.useRealTimers();
+      stuck?.release();
+      await flush(50);
+    }
+  });
+
+  test('⑭ 已终态不重复收尾：死信收过尾 ⇒ 后续巡检不再二次收尾（终态一律拒）', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    let stuck: ReturnType<typeof gated> | null = null;
+    try {
+      stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'nonzero_exit', message: 'CLI 崩了' }],
+      );
+      const h = makeOrphanHarness([stuck.script], { orphanSettleGraceMs: 3_600_000 });
+      const task = assign(h, '不重复收尾');
+      const fail = spyFailTask(h);
+      await flush();
+      expect(await h.service.steerTask(task.id, '改成往东', 'xunji')).toMatchObject({ ok: true });
+      stuck.release();
+      await flush(100);
+      await awaitRunTeardown(h, task.id);
+
+      // 死信那一拍收尾一次。
+      for (let i = 0; i < ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS; i += 1) {
+        jest.advanceTimersByTime(ORPHAN_SWEEP_MS);
+        await flush();
+      }
+      expect(fail.settleCalls()).toBe(1);
+      expect(h.store.getState().tasks![0]).toMatchObject({ id: task.id, status: 'failed' });
+
+      // 再巡检 10 拍：已终态 ⇒ 不再死信、不再收尾（终态一律拒 ⇒ 幂等）。
+      for (let i = 0; i < 10; i += 1) {
+        jest.advanceTimersByTime(ORPHAN_SWEEP_MS);
+        await flush();
+      }
+      expect(fail.settleCalls()).toBe(1);
+      expect(deadLetterSteps(h)).toHaveLength(1);
+      expect(h.store.getState().tasks![0]).toMatchObject({ id: task.id, status: 'failed' });
     } finally {
       jest.useRealTimers();
       stuck?.release();
