@@ -327,13 +327,23 @@ export const MISSION_BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables
  *   「CLI/transport 崩溃类 + 验尸真门禁绿 + 交付非空」并写下受信标注 `cli_crash_but_gates_green`
  *   时命中。任务**仍**如实落 failed（failed 取值不动），编组改落既有 `awaiting_review` 相位
  *   等父会话复核裁决 —— 不由系统替父会话拍板中止，也不新增相位。
- * - `reassign` —— **通道病自动改道**（@since task_1797464840163_27）：失败分类码是
+ * - `reassign` —— **通道病档**（@since task_1797464840163_27）：失败分类码是
  *   `idle_timeout`（执行体判死零产出：空闲看门狗到点，执行体半路彻底哑了）⇒ 那不是
- *   「这单做砸了」，是**通道**死了。编组**不整单 cancelled**，改落 `awaiting_review` 并记一次
- *   自动改道（`automaticReassignCount` +1）；达上限转人工（`manualReviewReason`）。与
- *   崩溃改判的 `awaiting_review` 的差别：崩溃改判**不计数**（交付是真的，等复核就行），
- *   通道病改道**计数**（同一通道连死三次就该人来看了）。崩溃改判优先：标注在位且码属崩溃类
- *   时仍判 `awaiting_review`；`idle_timeout` 不在崩溃类枚举里，两者天然不重叠。
+ *   「这单做砸了」，是**通道**死了。与崩溃改判的差别：崩溃改判**不计数**（交付是真的，
+ *   等复核就行），通道病档**计数**（同一通道连死三次就该人来看了）。崩溃改判优先：标注在位
+ *   且码属崩溃类时仍判 `awaiting_review`；`idle_timeout` 不在崩溃类枚举里，两者天然不重叠。
+ *
+ *   @since task_1798308183915_58（mission_32）**相位落点改了**：这一档此前落 `awaiting_review`
+ *   （通道病自动改道 + 计数 / 达限转人工）⇒ 父会话收不了场，只能手工 `stratix_mission_cancel`
+ *   （真机实证 mission_11 / task_1798294802113_16：idle_timeout failed 落地后编组落
+ *   `awaiting_review`，父会话 23:11 手工 cancel 收场）。新口径「角色任务 failed ⇒ 编组任务
+ *   cancelled」（返修纪律依赖它）⇒ 通道病档也**连坐中止**。
+ *   本函数仍只答「这次失败是什么性质」（分类码维，单一出处）；**相位怎么落**由 app 侧的
+ *   终态接线定（`src/app/services/task-service.ts` 的编组处置分流：新接线把这一档直接
+ *   落 `cancelled`，写面走编组域窄口 `cancelMission` ⇒ 取消审计链正文仍取本包的
+ *   `missionCancelAuditNote` 一份）。本包的 `settle-channel-reassign` 机内动作与
+ *   `automaticReassignCount` 账本**保留不动**（改道扫描面仍读它），只是任务终态那一拍
+ *   不再走它 —— 口径变更只落终态接线这一处。
  *
  * why 分类码由 result.ts 的前缀表给出（人话前缀 → 机器码）：本函数**只读分类码**，
  * 不自己认人话、不自己判前缀 —— 判据只有一份（`taskFailureCode`）。
@@ -503,10 +513,11 @@ export function missionDispositionForTaskFailure(
     && failureCode !== null
     && CLI_CRASH_FAILURE_CODES.has(failureCode)) return 'awaiting_review';
   if (failureCode === null) return 'abort';
-  // 通道病自动改道（@since task_1797464840163_27）：`idle_timeout`（执行体判死零产出）
-  //   ⇒ `reassign`（编组不整单 cancelled，落 awaiting_review 记一次自动改道；计数与上限
-  //   由相位机动作 settle-channel-reassign 管，本函数只认码）。放在 null 判据之后、
-  //   hold 名单之前：idle_timeout 不在 hold 名单里，先后顺序只影响可读性。
+  // 通道病档（@since task_1797464840163_27）：`idle_timeout`（执行体判死零产出）
+  //   ⇒ `reassign`（本函数只认码；**相位落点**由 app 侧终态接线定 —— @since
+  //   task_1798308183915_58（mission_32）：这一档落 `cancelled`（连坐中止），不再落
+  //   `awaiting_review`；改道计数与上限仍由相位机动作 settle-channel-reassign 管）。
+  //   放在 null 判据之后、hold 名单之前：idle_timeout 不在 hold 名单里，先后顺序只影响可读性。
   if (failureCode === IDLE_TIMEOUT_FAILURE_CODE) return 'reassign';
   // 任务被撤单（`cancelled`，@since task_1798237110467_6 · mission_1798089710171_23）⇒ **不连坐**：
   //   父会话撤单是「这单不要了」，不是「这单做砸了」⇒ 编组保持原相位（可原地重派）。
