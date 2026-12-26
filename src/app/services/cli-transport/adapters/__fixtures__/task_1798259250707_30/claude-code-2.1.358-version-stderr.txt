@@ -1,0 +1,2 @@
+mise WARN  tracking config: failed to ln -sf /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798259250707_30/worktree/.mise.toml /home/hotjp/.local/state/mise/tracked-configs/350c97ff591235d4: Read-only file system (os error 30)
+mise WARN  tracking config: failed to ln -sf /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798259250707_30/worktree/.mise.toml /home/hotjp/.local/state/mise/tracked-configs/350c97ff591235d4: Read-only file system (os error 30)

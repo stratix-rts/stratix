@@ -1,0 +1,3 @@
+{"meta":{"kind":"dsh","tier":"T1","binary":"dsh","cliVersion":"0.3.0-rc.4","sampleKind":"real-machine","collectedAt":"2026-12-26","eventSample":"src/app/services/cli-transport/adapters/__fixtures__/task-219/dsh-0.2.2-rc.5-openai-gateway.jsonl","note":"本机实测：双通道探测的**本地快路径**命中（which dsh ⇒ 直接 dsh --version，跳过 npx 包探针）。launchPath 落在 mise installs ⇒ 安装来源 mise。"}}
+{"phase":"locate","argv":["which","dsh"],"code":0,"stdout":"/home/hotjp/.local/share/mise/installs/npm-deepseek-ai-dsh/0.3.0-rc.4/node_modules/.bin/dsh\n","stderr":""}
+{"phase":"version","argv":["/home/hotjp/.local/share/mise/installs/npm-deepseek-ai-dsh/0.3.0-rc.4/node_modules/.bin/dsh","--version"],"code":0,"stdout":"0.3.0-rc.4\n","stderr":""}

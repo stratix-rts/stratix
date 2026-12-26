@@ -1,0 +1,3 @@
+{"meta":{"kind":"crush","tier":"T2","binary":"crush","cliVersion":"1.2.1","sampleKind":"real-machine","collectedAt":"2026-12-26","eventSample":null,"note":"本机实测：which crush + crush --version（自报文案是「crush version v1.2.1」⇒ 版本解析取其中的 semver）。T2 只探测注册、未接 adapter ⇒ 无机器事件样例。"}}
+{"phase":"locate","argv":["which","crush"],"code":0,"stdout":"/home/hotjp/.local/share/mise/installs/crush/latest/crush_1.2.1_Linux_x86_64/crush\n","stderr":""}
+{"phase":"version","argv":["/home/hotjp/.local/share/mise/installs/crush/latest/crush_1.2.1_Linux_x86_64/crush","--version"],"code":0,"stdout":"crush version v1.2.1\n","stderr":""}
