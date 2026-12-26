@@ -258,6 +258,10 @@ import {
   missionParentCancelNote,
   pipelineAfterSteerAnswer,
   silentExitFailureText,
+  steerDeadLetterFailureText,
+  steerDeadLetterSettlementOf,
+  steerDeadLetterStepDetail,
+  STEER_DEAD_LETTER_STEP_LABEL,
   taskErrorText,
   WALL_CLOCK_TIMEOUT_FAILURE_CODE,
   WALL_CLOCK_TIMEOUT_FAILURE_PREFIX,
@@ -267,6 +271,7 @@ import {
   type MissionDeferralResult,
   type MissionView,
   type SelfAuthoredTaskRecord,
+  type SteerDeadLetterFacts,
   type TaskClaimLock,
 } from '@stratix/task-engine';
 
@@ -6675,6 +6680,49 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
   };
 
+  /**
+   * 死信**收尾**的在途台账（@since task_1798304567922_52 · mission_61 R3）。
+   *
+   * what：死信 ⇒ 任务落终态的收尾是**异步**的（failTaskWithRescue ⇒ manager.failTask），
+   *   而「死信事实」（受理表里的追加指令 / 投递结局 / 连拍计数）在 R2 里是**收尾之前**就清掉的
+   *   ⇒ 收尾抛错时，catch 只写一行「下一拍重试」，可下一拍已经没有事实可重试 ⇒ 任务永远
+   *   停在 running（僵尸：没有执行体、也没有管理出口 cancel 拒 task_not_cancellable）。
+   *   父会话探针实证：`/tmp/task-37-review-dead-letter-retry.log`（首次收尾抛错 ⇒ 下一拍
+   *   期望 failed、实际 running）。
+   *
+   * 本台账 = 「死信事实仍在、收尾待成功」的**在途标记**：
+   *   - 键 = taskId（一条追加指令至多一条死信）；值 = 冻结的死信事实 + 在途标记；
+   *   - 在途（inFlight）⇒ 同一收尾 Promise 未 settle ⇒ 不再调第二次 failTask（防重入）；
+   *   - 收尾成功 ⇒ 受理表 / 投递结局 / 连拍台账一起清（成功才清账）；
+   *   - 收尾失败 ⇒ 事实原样留着 ⇒ 下一拍**只重试收尾**（不重复留证 / 不重复落库）。
+   *
+   * 有界硬顶 + 淘汰最老（与连拍台账同 idiom，perf 红线：表不无限涨）。淘汰的那条
+   * 连拍计数留着 ⇒ 下一拍会重新挂上收尾（留证只在首次坐实时记一条 ⇒ 不重复 step）。
+   */
+  interface SteerDeadLetterPending {
+    /** 冻结的死信事实（首次坐实的那份）：重试时逐字复用 ⇒ 失败原因 / 留证不漂。 */
+    readonly facts: SteerDeadLetterFacts;
+    /** 收尾 Promise 在途（同一收尾未 settle ⇒ 不重复调 failTask）。 */
+    inFlight: boolean;
+  }
+  const deadLetterPending = new Map<string, SteerDeadLetterPending>();
+  /** 死信收尾台账的容量上限（perf 红线：表不无限涨）。 */
+  const MAX_STEER_DEAD_LETTER_PENDING = 200;
+  /** 登记一条死信收尾（在途台账）；溢出时淘汰最老的一条并留一行日志。 */
+  const registerDeadLetterPending = (taskId: string, pending: SteerDeadLetterPending): void => {
+    if (!deadLetterPending.has(taskId) && deadLetterPending.size >= MAX_STEER_DEAD_LETTER_PENDING) {
+      const oldest = deadLetterPending.keys().next();
+      if (!oldest.done) {
+        deadLetterPending.delete(oldest.value);
+        logger(
+          `[task-service] 死信收尾台账溢出：淘汰最老的一条（${oldest.value}）` +
+            `（它的连拍计数仍在 ⇒ 下一拍重新挂上收尾，留证不重复）`,
+        );
+      }
+    }
+    deadLetterPending.set(taskId, pending);
+  };
+
   /** 清掉一条拉取式任务的认领簿记（任务离开 running：终态 / 租约过期）。按票缓存的结果不动 —— 重放仍回同一份。 */
   const releasePullBookkeeping = (taskId: string): void => {
     pullClaimOutcomes.delete(taskId);
@@ -8312,10 +8360,84 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   现场可投 ⇒ 死信：受理表删除 + 会话 step 留痕 + 日志一行）。与结算解耦：结算看
    *   「死亡时刻 + 宽限」，死信只看「无现场可投」这个稳态事实。终态任务挂在受理表里是
    *   settle 收尾的既有清理面 —— 死信循环只动自己台账，不越权动表。
+   *
+   * 死信 ⇒ **任务必须落终态**（@since task_1798300589217_37 · mission_43 R2）：
+   *   事故（2026-12-26，task_1798292976774_8）：steer 遇 busy ⇒ 重投 12 次耗尽 ⇒ 指令退回
+   *   受理表 ⇒ 执行环随轮消失 ⇒ 连 3 拍无现场可投 ⇒ 指令死信 —— 而**任务仍停在 running**：
+   *   既没有执行体（现场没了）、也没有管理出口（cancel 拒 task_not_cancellable）⇒ 僵尸。
+   *   口径：死信判据只有引擎那一份（`steerDeadLetterSettlementOf`）—— running ⇒ 落**既有**
+   *   终态 `failed`（不新增相位），失败原因首句带契约前缀 ⇒ failureCode 反推
+   *   `execution_body_lost`；已终态 ⇒ null（既有清理面管，本巡检不越权改写历史）。
+   *   收尾动作走既有失败收尾链（failTaskWithRescue ⇒ manager.failTask ⇒ task.failed 事件
+   *   ⇒ settle / 落库 / 回流 / 租约回收）—— 与第三趟的孤儿结算同一条链 ⇒ 现场保存口径一致。
+   *
+   * 死信收尾**失败不许吞掉事实**（@since task_1798304567922_52 · mission_61 R3）：
+   *   收尾是异步的 ⇒ 「死信事实」必须保留到收尾**真正成功**（受理表 / 投递结局 / 连拍
+   *   台账在成功前一律不动）；失败 ⇒ 下一拍只重试收尾（不重复留证、不重复落库）；
+   *   在途 ⇒ 不重复调 failTask（防重入）。详见下面 `settleSteerDeadLetter` 的口径五条。
    */
+  /**
+   * 死信收尾（@since task_1798304567922_52 · mission_61 R3）：把「任务落既有终态」这一下
+   * 异步动作**做完**才算数 —— 成功才算数；失败就把事实原样留着，等下一拍重试。
+   *
+   * what（根因，R2 遗留）：R2 在死信那一拍就把受理表 / 投递结局 / 连拍台账清干净了，
+   *   再去**异步**调收尾链；收尾抛错时 catch 只写一行「下一拍重试」—— 可下一拍已经没有
+   *   死信事实可重试 ⇒ 任务永远停在 running（僵尸：没有执行体，也没有管理出口）。
+   *   父会话探针实证：`/tmp/task-37-review-dead-letter-retry.log`（首次收尾抛错 ⇒ 下一拍
+   *   期望 failed、实际 running）。
+   *
+   * 口径（逐条）：
+   *   1. **事实保留到收尾成功**：受理表 / 投递结局 / 连拍台账在收尾成功前一律不动
+   *      （收尾失败 ⇒ 下一拍还有事实可重试）。
+   *   2. **在途防重入**：同一收尾 Promise 未 settle 时不再调第二次 failTask。
+   *   3. **失败只重试收尾**：不重复留证（死信 step 恰好一条）、不重复落库。
+   *   4. **成功才清账**：受理表 + 投递结局 + 连拍台账一起清。
+   *   5. **终态幂等**：任务已由别的路落终态 ⇒ 收尾目标已达成 ⇒ 清账，不再收尾。
+   */
+  const settleSteerDeadLetter = (
+    taskId: string,
+    task: CharacterTask,
+    pending: SteerDeadLetterPending,
+  ): void => {
+    if (pending.inFlight) return; // 在途防重入：同一收尾 Promise 未 settle ⇒ 不重复调
+    pending.inFlight = true;
+    const cwd = resolveDispatchCwd(cwdProvider, logger, task.characterId, task.instanceId ?? undefined);
+    /** 收尾成功（或任务已由别的路落终态）⇒ 清死信事实：受理表 / 投递结局 / 连拍台账。 */
+    const clearDeadLetter = (): void => {
+      if (deadLetterPending.get(taskId) !== pending) return; // 已被别的路结清 ⇒ 不重复清账
+      deadLetterPending.delete(taskId);
+      steerRequests.delete(taskId);
+      orphanSteerAttempts.delete(taskId);
+      dropSteerDeliveryOutcome(taskId);
+    };
+    void failTaskWithRescue(task, steerDeadLetterFailureText(pending.facts), cwd, null)
+      .then(() => {
+        // 收尾成功 ⇒ 死信事实落实 ⇒ 这才清受理表 / 投递结局 / 连拍台账。
+        clearDeadLetter();
+      })
+      .catch((error: unknown) => {
+        const current = deps.getState().tasks?.find((entry) => entry.id === taskId);
+        if (current !== undefined && current.status !== 'running') {
+          // 收尾链尾部抛错，但任务已落终态 ⇒ 收尾目标已达成 ⇒ 清账，不再重试。
+          logger(
+            `[task-service] 追加指令死信收尾失败（${taskId}）：${describe(error)}（任务已落终态，清账）`,
+          );
+          clearDeadLetter();
+          return;
+        }
+        // 收尾失败 ⇒ 事实原样留着（受理表 / 投递结局 / 连拍台账都不动）⇒ 下一拍只重试收尾。
+        logger(`[task-service] 追加指令死信收尾失败（${taskId}）：${describe(error)}（下一拍重试）`);
+      })
+      .finally(() => {
+        pending.inFlight = false;
+      });
+  };
+
   const reapOrphanTasks = (): void => {
     const tasks = deps.getState().tasks ?? [];
     const now = Date.now();
+    /** 任务 id ⇒ 任务快照（拍首口径；三趟共用，不重复扫全表）。 */
+    const taskById = new Map(tasks.map((task) => [task.id, task]));
     // —— 第一趟：只**收集**结算候选（不动任何状态）。结算动作会让任务翻终态，必须让
     //   steer 死信循环先在同一拍完成计数 / 发信，再执行结算 —— 否则同拍触发时，先翻的
     //   终态会让死信循环把任务当成「不在孤儿观察面」，死信被吃掉、指令悬空。
@@ -8334,8 +8456,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     // —— 第二趟：steer 死信（先于结算）。只看「无现场可投」这个稳态事实，与结算的
     //   回执 / 宽限闸解耦：grace 再长，挂死的追加指令也按拍数到点即丢，不陪葬。
+    //   死信落定 ⇒ **任务落既有终态**（mission_43 R2）：否则任务永远 running（僵尸）。
+    //   收尾是**异步**的（failTaskWithRescue）⇒ 死信事实保留到收尾**真正成功**
+    //   （mission_61 R3）：受理表 / 投递结局 / 连拍台账在收尾成功前一律不动 ⇒
+    //   收尾失败时下一拍还有事实可重试（不再出现「catch 只写日志、下一拍无事实可重」）。
     if (steerRequests.size > 0) {
-      const taskById = new Map(tasks.map((task) => [task.id, task]));
       for (const [taskId, steer] of steerRequests) {
         const task = taskById.get(taskId);
         const live = task === undefined ? null : activeRuns.get(task.characterId);
@@ -8348,29 +8473,71 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (!stranded) {
           // 不在孤儿观察面（现场活着 / 已终态 / 另一类任务）⇒ 台账不欠账（只动台账，不动受理表）。
           orphanSteerAttempts.delete(taskId);
+          // 之前挂着的死信收尾（在途 / 待重试）随本拍结清：任务已终态或现场已回 ⇒
+          //   死信前提消失 ⇒ 不再收尾（受理表由终态清理面收，不越权动）。
+          deadLetterPending.delete(taskId);
           continue;
         }
         const attempts = (orphanSteerAttempts.get(taskId) ?? 0) + 1;
         orphanSteerAttempts.set(taskId, attempts);
         if (attempts < ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS) continue;
-        steerRequests.delete(taskId);
-        orphanSteerAttempts.delete(taskId);
-        // 受理时登记的投递结局（openSteerDeliveryOutcome）一并收口：死信 = 这条指令永远
-        //   走不到投递裁决 ⇒ 结局恒未定 ⇒ 按「任务终态清账」同一口径收掉，读口不留悬账。
-        dropSteerDeliveryOutcome(taskId);
-        recorder.step(taskId, '追加指令死信', `指令来自 ${steer.by}，连续 ${attempts} 拍无执行现场可投递`);
-        logger(
-          `[task-service] 追加指令死信（${taskId}）：执行现场已消失，受理表里的追加指令连续 ` +
-            `${attempts} 拍无法重投（指令来自 ${steer.by}），按死信处理（丢弃并留痕）`
-        );
+        // 死信已坐实过（收尾在途 / 收尾失败待重试）⇒ 不重复留证、不重复发信；
+        //   收尾动作由下面的「死信收尾重试趟」统一驱动（同一收尾未 settle ⇒ 不重复调）。
+        if (deadLetterPending.has(taskId)) continue;
+        // 连拍数越过阈值 ⇒ 死信早已坐实（台账淘汰后重新挂收尾）⇒ 留证不重复记。
+        const alreadyDeadLettered = attempts > ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS;
+        // 死信事实包（引擎判据的入参）：本拍坐实「执行现场没了」⇒ 成因 = 执行现场消失；
+        //   重投次数不在读口里（投递层的尝试数只落会话 step，不进可读台账）⇒ 如实 null。
+        const deadLetterFacts: SteerDeadLetterFacts = {
+          status: task.status,
+          cause: 'execution_site_gone',
+          deliveryAttempts: null,
+          // 连拍数以阈值封顶（与留证口径一致）：重新挂收尾时不许把「连续 N 拍」写飘。
+          deadLetterTicks: Math.min(attempts, ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS),
+          instruction: steer.instruction,
+          by: steer.by,
+        };
+        // 留证口径单源（引擎那一份）：标签 / 步骤正文都不在宿主另写一句。
+        if (!alreadyDeadLettered) {
+          recorder.step(taskId, STEER_DEAD_LETTER_STEP_LABEL, steerDeadLetterStepDetail(deadLetterFacts));
+          logger(
+            `[task-service] 追加指令死信（${taskId}）：执行现场已消失，受理表里的追加指令连续 ` +
+              `${attempts} 拍无法重投（指令来自 ${steer.by}），按死信处理（丢弃并留痕）`,
+          );
+        }
+        // —— 死信 ⇒ 任务落终态（引擎判据单源）：running ⇒ failed；已终态 ⇒ null（不越权改写）。
+        //   没有这一步，死信只是「把指令丢掉」，任务仍然是 running 僵尸：没有执行体，也没有
+        //   管理出口（cancel 拒 task_not_cancellable）⇒ 编组挂载闸永远挡着。
+        if (steerDeadLetterSettlementOf(deadLetterFacts) !== 'failed') continue;
+        const pending: SteerDeadLetterPending = { facts: deadLetterFacts, inFlight: false };
+        registerDeadLetterPending(taskId, pending);
+        settleSteerDeadLetter(taskId, task, pending);
       }
       trimOrphanSteerAttempts();
+    }
+    // —— 第二趟半：死信收尾的重试（mission_61 R3）。收尾失败 ⇒ 事实原样留着 ⇒ 下一拍
+    //   **只重试收尾**（不重复留证 / 不重复落库 / 不重发指令）；收尾在途 ⇒ 本拍不再调
+    //   failTask（同一收尾 Promise 未 settle ⇒ 防重入）。任务已由别的路落终态 ⇒ 收尾
+    //   目标已达成 ⇒ 清死信台账，不再收尾（终态幂等）。
+    for (const [taskId, pending] of deadLetterPending) {
+      if (pending.inFlight) continue; // 在途 ⇒ 不重复调
+      const task = taskById.get(taskId);
+      if (task === undefined || task.status !== 'running') {
+        deadLetterPending.delete(taskId);
+        orphanSteerAttempts.delete(taskId);
+        continue;
+      }
+      settleSteerDeadLetter(taskId, task, pending);
     }
     // —— 第三趟：执行结算（死信已落定）。failTaskWithRescue 终点仍是 manager.failTask ⇒
     //   task.failed 事件 ⇒ settle / 落库 / 回流；failureCode 靠前缀自动落 `execution_body_lost`；
     //   租约回收沿 task.failed 事件环。failTask 幂等 ⇒ 与其它收尾竞态时后到的 no-op；
     //   这拍抛错 ⇒ 任务留在 running，判据是稳态事实 ⇒ 下一拍自然重试。
     for (const { task, settledAt } of candidates) {
+      // 同一拍已被死信面收掉 ⇒ 不二次收尾（现场保存 / 交付证据只做一次）。
+      //   口径：死信收尾**在途或待重试**都算「已被死信面接管」⇒ 这一拍不抢收
+      //   （收尾失败时下一拍由死信趟重试，不走孤儿结算 ⇒ 失败原因口径一致）。
+      if (deadLetterPending.has(task.id)) continue;
       logger(
         `[task-service] 孤儿收尾（${task.id}）：执行现场已消失且回执坐实死亡 ` +
           `（${Math.round((now - settledAt) / 1000)}s 前），宽限已过，按孤儿结算`
