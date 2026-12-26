@@ -23,6 +23,7 @@
  * 边界：只用临时目录 —— **绝不写真检出、绝不写真实附加仓**。
  */
 
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -224,5 +225,54 @@ describe('④ 回归级：不带字段 ⇒ argv 就是规范形态（附加根�
     const adapter = createDshAdapter({ dshModelEndpoint: ENDPOINT, dshPatchDir: patchDir });
     await prepared(adapter);
     expect(adapter.buildArgs('go')).toEqual(expected);
+  });
+});
+
+// ============================================================================
+// ⑤ 链接 worktree 的 git 目录（task_1798293693153_11 · R4 · mission_35）
+// ============================================================================
+
+describe('⑤ 链接 worktree：点名的附加仓本身是 worktree ⇒ --add-dir 连带 gitdir + 公共 gitdir', () => {
+  /** 造一个链接 worktree（`.git` 是文件，gitdir 落在主检出 `.git/worktrees/wt`）。 */
+  function makeLinkedWorktree(prefix: string): { readonly repo: string; readonly worktree: string } {
+    const repo = tempDir(prefix);
+    const git = (args: readonly string[]): void => {
+      const result = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf-8' });
+      if (result.status !== 0) throw new Error(`git ${args.join(' ')} 失败：${result.stderr}`);
+    };
+    git(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'base\n', 'utf8');
+    git(['add', 'README.md']);
+    git(['-c', 'user.email=probe@example.com', '-c', 'user.name=probe', 'commit', '-q', '-m', 'init']);
+    const worktree = path.join(repo, 'worktrees', 'wt');
+    git(['worktree', 'add', '-q', '-b', 'probe', worktree]);
+    return { repo, worktree };
+  }
+
+  test('链接 worktree ⇒ 三对 --add-dir：worktree、gitdir、公共 gitdir（顺序紧跟点名目录）', async () => {
+    const { repo, worktree } = makeLinkedWorktree('dsh-add-dir-wt-');
+    const adapter = createDshAdapter();
+    const effective = await prepared(adapter, { extraWritableDirs: [worktree] });
+    const args = adapter.buildArgs('go', effective);
+    const values: string[] = [];
+    args.forEach((arg, index) => {
+      if (arg === '--add-dir' && index + 1 < args.length) values.push(args[index + 1]);
+    });
+    expect(values).toEqual([
+      worktree,
+      path.join(repo, '.git', 'worktrees', 'wt'),
+      path.join(repo, '.git'),
+    ]);
+  });
+
+  test('普通仓（.git 是目录）⇒ 仍只有一对（零回归）；主检出本身不进 --add-dir', async () => {
+    const repo = tempDir('dsh-add-dir-plain-');
+    spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+    const adapter = createDshAdapter();
+    const effective = await prepared(adapter, { extraWritableDirs: [repo] });
+    const args = adapter.buildArgs('go', effective);
+    expect(args.filter((arg) => arg === '--add-dir')).toHaveLength(1);
+    expect(args).toContain(repo);
+    expect(args).not.toContain(path.join(repo, '.git'));
   });
 });

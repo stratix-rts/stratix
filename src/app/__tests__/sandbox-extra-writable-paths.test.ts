@@ -35,6 +35,7 @@ import {
 import {
   buildSandboxWhitelist,
   checkExtraWritablePath,
+  resolveExtraWritableGitDirs,
 } from '../services/cli-transport/sandbox-whitelist';
 import { detectSandboxAvailability } from '../services/cli-transport/sandbox-availability';
 
@@ -116,6 +117,35 @@ function boundDirs(args: readonly string[]): string[] {
     if (!dirs.includes(dir)) dirs.push(dir);
   });
   return dirs;
+}
+
+/**
+ * 造一个**链接 worktree**（R4 同形）：主检出 + `git worktree add -b probe <主检出>/worktrees/wt`。
+ * `.git` 在 worktree 里是**文件**（`gitdir: <主检出>/.git/worktrees/wt`），objects/refs 在主检出的 `.git/` 里。
+ */
+function makeLinkedWorktree(prefix: string, base: (prefix: string) => string): {
+  readonly repo: string;
+  readonly worktree: string;
+  readonly gitDir: string;
+  readonly commonGitDir: string;
+} {
+  const repo = base(prefix);
+  const git = (args: readonly string[]): void => {
+    const result = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf-8' });
+    if (result.status !== 0) throw new Error(`git ${args.join(' ')} 失败：${result.stderr}`);
+  };
+  git(['init', '-q', '-b', 'main']);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'base\n', 'utf8');
+  git(['add', 'README.md']);
+  git(['-c', 'user.email=probe@example.com', '-c', 'user.name=probe', 'commit', '-q', '-m', 'init']);
+  const worktree = path.join(repo, 'worktrees', 'wt');
+  git(['worktree', 'add', '-q', '-b', 'probe', worktree]);
+  return {
+    repo,
+    worktree,
+    gitDir: path.join(repo, '.git', 'worktrees', 'wt'),
+    commonGitDir: path.join(repo, '.git'),
+  };
 }
 
 // ============================================================================
@@ -241,6 +271,71 @@ describe('附加可写仓路径：校验尺（同一把尺，派单面与沙箱�
 });
 
 // ============================================================================
+// ②' 链接 worktree 的 git 目录（task_1798293693153_11 · R4 事故 · mission_35）
+// ============================================================================
+
+describe('附加可写仓路径：链接 worktree 的 git 目录（R4 事故）', () => {
+  afterEach(() => {
+    for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('点名链接 worktree ⇒ 清单在它之后多两条：gitdir + 公共 gitdir；主检出本身不进清单', () => {
+    const layout = taskWorkspaceLayout('stratix-rw-wt-');
+    const base = baseInput(layout);
+    const linked = makeLinkedWorktree('stratix-rw-wt-repo-', tempDir);
+    // 夹具自证：与 r4-board-m1 同形（`.git` 是文件）。
+    expect(fs.statSync(path.join(linked.worktree, '.git')).isFile()).toBe(true);
+
+    const without = buildSandboxWhitelist(base);
+    const withWt = buildSandboxWhitelist({ ...base, extraWritableDirs: [linked.worktree] });
+
+    expect(withWt).toEqual([...without, linked.worktree, linked.gitDir, linked.commonGitDir]);
+    // 主检出的工作树不放开（只带出 .git 下的目录）。
+    expect(withWt).not.toContain(linked.repo);
+
+    // bwrap argv：三个洞各一对 --bind <dir> <dir>。
+    const invocation = buildPidNamespaceInvocation('/bin/sh', ['-c', 'true'], 'pid:[1]', {
+      roRoot: true,
+      writableDirs: withWt,
+    });
+    expect(boundDirs(invocation.args)).toEqual([...without, linked.worktree, linked.gitDir, linked.commonGitDir]);
+  });
+
+  test('点名普通仓 / 主检出（.git 是目录）⇒ 不另开 .git（父 bind 已覆盖）', () => {
+    const layout = taskWorkspaceLayout('stratix-rw-plain-');
+    const base = baseInput(layout);
+    const repo = tempDir('stratix-rw-plain-repo-');
+    spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+
+    const without = buildSandboxWhitelist(base);
+    expect(buildSandboxWhitelist({ ...base, extraWritableDirs: [repo] })).toEqual([...without, repo]);
+  });
+
+  test('resolveExtraWritableGitDirs 纯向量：无 .git ⇒ 空；同仓两个 worktree ⇒ 公共 gitdir 只出一次；gitdir 目录没了 ⇒ 不给那个洞', () => {
+    const plain = tempDir('stratix-rw-vec-plain-');
+    expect(resolveExtraWritableGitDirs([plain])).toEqual([]);
+
+    const linked = makeLinkedWorktree('stratix-rw-vec-repo-', tempDir);
+    expect(resolveExtraWritableGitDirs([linked.worktree])).toEqual([linked.gitDir, linked.commonGitDir]);
+
+    const second = path.join(linked.repo, 'worktrees', 'wt2');
+    const added = spawnSync('git', ['-C', linked.repo, 'worktree', 'add', '-q', '-b', 'probe2', second], {
+      encoding: 'utf-8',
+    });
+    expect(added.status).toBe(0);
+    expect(resolveExtraWritableGitDirs([linked.worktree, second])).toEqual([
+      linked.gitDir,
+      linked.commonGitDir,
+      path.join(linked.repo, '.git', 'worktrees', 'wt2'),
+    ]);
+
+    // 陈旧 worktree：`.git` 文件还在、gitdir 目录没了 ⇒ 那个洞不给（bwrap 碰到坏 bind 源整体起不来）。
+    fs.rmSync(linked.gitDir, { recursive: true, force: true });
+    expect(resolveExtraWritableGitDirs([linked.worktree])).toEqual([linked.commonGitDir]);
+  });
+});
+
+// ============================================================================
 // ③ 真 bwrap 冒烟（环境探测；m97 事故复现）
 // ============================================================================
 
@@ -327,5 +422,40 @@ describe('附加可写仓路径：真 bwrap 冒烟（m97 事故复现）', () =>
     expect(result.stdout).toContain('outside_rc=1');
     expect(fs.existsSync(path.join(world, 'probe.txt'))).toBe(true);
     expect(fs.existsSync(path.join(outside, 'probe.txt'))).toBe(false);
+  });
+
+  test('链接 worktree（R4 原样）：洞只开 worktree 目录 ⇒ git add/commit 撞 EROFS；点名进白名单 ⇒ commit 成功，主检出工作树仍只读', () => {
+    const layout = taskWorkspaceLayout('stratix-rw-real-wt-');
+    const base = baseInput(layout);
+    // 不在 /tmp 下：/tmp 恒在白名单里 ⇒ 放它下面就测不出只读根那一半。
+    const linked = makeLinkedWorktree('stratix-rw-real-wt-repo-', outsideTmpDir);
+    const script = [
+      `cd ${linked.worktree}`,
+      `echo change > README.md`,
+      `git add README.md >/dev/null 2>&1; echo "rc_add=$?"`,
+      `git -c user.email=probe@example.com -c user.name=probe commit -q -m probe >/dev/null 2>&1; echo "rc_commit=$?"`,
+      // 公共 .git 放开了 ≠ 主检出放开了：主检出的工作树文件必须仍然只读。
+      `echo x > ${linked.repo}/README.md 2>/dev/null; echo "rc_main_write=$?"`,
+    ].join('; ');
+
+    // ① 事故原样：洞只开 worktree 目录（= 修法前的清单形状）⇒ index.lock 撞只读根。
+    const denied = runInSandbox(script, [...buildSandboxWhitelist(base), linked.worktree]);
+    expect(denied.stdout).toContain('rc_add=128');
+    expect(denied.stdout).toContain('rc_commit=128');
+
+    // ② 修法后：点名 worktree 目录进 extraWritableDirs ⇒ 清单自动带出 git 目录 ⇒ commit 落分支。
+    const allowed = runInSandbox(
+      script,
+      buildSandboxWhitelist({ ...base, extraWritableDirs: [linked.worktree] }),
+    );
+    expect(allowed.stdout).toContain('rc_add=0');
+    expect(allowed.stdout).toContain('rc_commit=0');
+    expect(allowed.stdout).toContain('rc_main_write=1');
+    // 提交真的落在 worktree 的分支上；主检出的 main 与工作树文件都没被动。
+    const log = spawnSync('git', ['-C', linked.worktree, 'log', '--oneline', '-1'], { encoding: 'utf-8' });
+    expect(log.stdout).toContain('probe');
+    const mainLog = spawnSync('git', ['-C', linked.repo, 'log', '--oneline', '-1', 'main'], { encoding: 'utf-8' });
+    expect(mainLog.stdout).toContain('init');
+    expect(fs.readFileSync(path.join(linked.repo, 'README.md'), 'utf8')).toBe('base\n');
   });
 });

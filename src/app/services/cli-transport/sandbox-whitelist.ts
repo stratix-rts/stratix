@@ -19,6 +19,10 @@
  *   ⑥ **附加可写仓路径**（@since task_1797877158370_79）—— 任务合同
  *      （`workspace.extra_rw_paths`）点名的、任务 worktree **之外**的那些仓
  *      （world 仓 / LPC 素材仓）。不带这个键 ⇒ 清单逐字不变；带了 ⇒ 末尾多一条可写洞。
+ *   ⑥' **附加可写仓里的链接 worktree 的 git 目录**（@since task_1798297993019_29）—— 点名的
+ *      目录若本身是链接 worktree（`.git` 是文件 ⇒ gitdir 落在主检出 `.git/worktrees/<名字>`），
+ *      再带出 gitdir 与公共 gitdir（见 {@link resolveExtraWritableGitDirs}）；普通仓 / 主检出
+ *      的 `.git` 已在点名目录之内 ⇒ 不另开。
  * 其余一律只读：其它任务工作区、主检出、owner dev 检出、HOME 非白名单部分。
  *
  * 边界（本文件只做「算清单」；落地是 node-process.ts 的 bwrap 参数）：
@@ -131,6 +135,57 @@ function isInside(root: string, target: string): boolean {
   if (relative.length === 0) return false;
   if (path.isAbsolute(relative)) return false;
   return !relative.split(path.sep).includes('..');
+}
+
+/** bind 源存在且是目录（附加根必须是目录：dsh 的 additionalWritableRoots 对非目录根整单起不来）。 */
+function isDirectoryForBind(target: string): boolean {
+  try {
+    return statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 附加可写路径里的**链接 worktree**要额外带出的 git 目录（@since task_1798297993019_29 · mission_35）。
+ *
+ * 事故（task_1798293693153_11 · R4）：派单合同把 world 的**链接 worktree**
+ *   `/home/hotjp/Work/stratix-world/worktrees/r4-board-m1` 点进 `extra_rw_paths`。白名单只给这个
+ *   目录开了洞，而它的 `.git` 是一个**文件**（`gitdir: <主检出>/.git/worktrees/r4-board-m1`）——
+ *   `git add` / `git commit` 真正要写的 `index.lock`、objects、refs 都落在 `<主检出>/.git/` 里，
+ *   仍在只读根 ⇒ EROFS，改动滞留工作树，父会话只能手工收割（world master d308461）。
+ *   对照组（task_1798295586100_18）点的是**仓根** `/home/hotjp/Work/stratix-world` ⇒ `.git/` 整个
+ *   在洞里 ⇒ 同样是派单前预建的链接 worktree，commit 可行（3911498）。
+ *   ⇒ 变量不是时序（两单的 worktree 都在派单基线里有账），是**点名粒度**。
+ *
+ * 口径（与 ② 对任务工作区做的那条**同一逻辑**，搬到附加仓上）:
+ *   - 点名目录的 `.git` 是文件（链接 worktree）⇒ 读 `gitdir:` 行，带出 gitdir **与**公共 gitdir
+ *     （objects / refs 在公共目录里 —— 只放开 worktrees/<名字> 仍然提交不了）；
+ *   - `.git` 是目录（普通仓 / 主检出）⇒ 已在点名目录之内 ⇒ **不另开**（父 bind 已覆盖）；
+ *   - 只给**存在且是目录**的（bwrap 碰到坏 bind 源整体起不来；dsh 的 additionalWritableRoots
+ *     对坏根抛 SandboxInvalidRootError 整单起不来 —— 宁可少给一个洞）；
+ *   - 只带出 `.git` 下的目录，**不放开主检出的工作树**（主检出文件仍只读）。
+ *
+ * why 不过 {@link checkExtraWritablePath}：那把尺拒 `.git` 段是防**派单面**把 git 目录当仓根点名；
+ *   这里是从 worktree 自己的 `.git` 文件读出来的**派生**路径（与 ② 同源），不是用户输入。
+ * why 一处实现、三处消费：bwrap 白名单（{@link buildSandboxWhitelist} ⑥'）、dsh `--add-dir`、
+ *   claude `--add-dir` —— 两层沙箱（node-process → bwrap / CLI 自带沙箱）各有一份只读根，
+ *   少放行一层就还是 EROFS。
+ *
+ * @param extraDirs 已经过 {@link checkExtraWritablePath} 归一的附加可写目录。
+ * @returns 要**追加**的可写洞（不含入参；读不到 / 不存在 ⇒ 空数组，不猜）。
+ */
+export function resolveExtraWritableGitDirs(extraDirs: readonly string[]): string[] {
+  const result: string[] = [];
+  for (const dir of extraDirs) {
+    for (const gitDir of resolveWorktreeGitDirs(dir)) {
+      if (isInside(dir, gitDir)) continue;
+      if (result.includes(gitDir)) continue;
+      if (!isDirectoryForBind(gitDir)) continue;
+      result.push(gitDir);
+    }
+  }
+  return result;
 }
 
 /**
@@ -258,11 +313,16 @@ export function buildSandboxWhitelist(input: SandboxWhitelistInput): readonly st
   //   带了这个键 ⇒ 清单末尾**多一条**可写洞（bwrap --bind <仓> <仓>）——
   //   worker 在那个仓里 git switch / commit 写 refs 不再撞只读根。
   //   非法路径**不给洞**（派单面已零副作用拒收；这里是纵深防御 —— 清单里绝不出现非法路径）。
+  const extraDirs: string[] = [];
   for (const dir of input.extraWritableDirs ?? []) {
     const checked = checkExtraWritablePath(dir);
-    if (!checked.ok) continue;
-    candidates.push(checked.path);
+    if (checked.ok) extraDirs.push(checked.path);
   }
+  candidates.push(...extraDirs);
+  // ⑥' 附加可写仓里的链接 worktree ⇒ 带出它的 git 目录（@since task_1798297993019_29）——
+  //   点名的是 worktree 目录而 `.git` 落在主检出里时，不开这两个洞 commit 就撞只读根（EROFS）。
+  //   紧跟在点名目录之后；普通仓 / 主检出 ⇒ 空数组 ⇒ 清单与之前逐字相同（零回归）。
+  candidates.push(...resolveExtraWritableGitDirs(extraDirs));
   return sanitizeWritableDirs(candidates.filter((candidate) => existsForBind(candidate)));
 }
 

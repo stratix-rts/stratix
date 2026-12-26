@@ -49,7 +49,7 @@ import {
   classifyRateLimitKind,
   hasQuotaStructuredEvidence,
 } from '../rate-limit-breaker';
-import { checkExtraWritablePath } from '../sandbox-whitelist';
+import { checkExtraWritablePath, resolveExtraWritableGitDirs } from '../sandbox-whitelist';
 import {
   asArray,
   asRecord,
@@ -758,6 +758,11 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
           return [];
         }
       });
+      // —— 链接 worktree 的 git 目录也要进 CC 的许可面（@since task_1798297993019_29）——
+      //   外层 bwrap 给了洞，CC 自己的许可门没拿到 `--add-dir` 就照样拦（与 task_1798285010139_126
+      //   同一类断链，只是这次落在 git 目录上）。派生路径追加在滤网**之后**（那把尺拒 `.git` 段）；
+      //   普通仓 / 主检出 ⇒ 空数组 ⇒ argv 逐字不变（零回归）。
+      extraDirsForArgs = [...extraDirsForArgs, ...resolveExtraWritableGitDirs(extraDirsForArgs)];
       // 覆盖层落盘放在 prepare（adapter 契约：拼参是纯函数，IO 只走 prepare 钩子）；
       //   写失败 ⇒ 抛 ⇒ runtime 报 error{code:'spawn_failed'}（绝不吞错、绝不假成功）。
       const mcpClient = options.claudeMcpClient;
