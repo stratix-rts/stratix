@@ -8,6 +8,10 @@ import {
 } from '@stratix/task-engine';
 
 import { createNodeTaskDeliveryReviewer } from '../../app/services/task-delivery-node';
+import {
+  mergeAcceptedAllowedPaths,
+  readAcceptedPathAuthorizations,
+} from '../../app/services/task-path-authorization-ledger';
 import { MAX_TASK_TIMEOUT_REASON_LEN } from '../../app/services/task-service';
 import {
   resolveTaskTimeoutRenewalPort,
@@ -339,10 +343,22 @@ export function createTaskPathAuthorizationService(
       };
     }
 
+    // 受理事实的单一出处是**审计账**（path-authorizations.jsonl）：任务记录里那份合同是
+    //   「派单合同的投影」，可能没跟上运行中的前几笔补授权（实证 task_1798285067365_129：
+    //   账上两笔补授权、任务记录那份合同只跟上一笔）⇒ 这里把账上已受理的增量并进来。
+    //   why 在受理这一层就并：受理后的交付复核（delivery-recheck）与本笔的审计行都吃
+    //   同一份合同 —— 合同不完整 ⇒ 复核照样误判 write_scope_violation（补授权白批）。
+    //   合并口径见 task-path-authorization-ledger.ts：只加不减、forbidden 仍优先。
+    const accepted = await readAcceptedPathAuthorizations({
+      dataDir: options.dataDir,
+      taskId: task.id,
+    });
+    const contract = mergeAcceptedAllowedPaths(supplemented.contract, accepted.addedPaths);
+
     const at = now();
     const nextTask: CharacterTask = {
       ...task,
-      workspace: { ...task.workspace, delivery: supplemented.contract },
+      workspace: { ...task.workspace, delivery: contract },
     };
     options.store.setState((current) => ({
       ...current,
@@ -350,7 +366,6 @@ export function createTaskPathAuthorizationService(
     }));
     options.persistTask(nextTask);
 
-    const contract = supplemented.contract;
     let nextEntry: TaskWorkspaceRegistryEntry = { ...entry, delivery: contract };
     await writeRegistry(
       options.dataDir,
