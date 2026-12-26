@@ -217,15 +217,22 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
                           权威裁决留在 MCP）。
                           不传 ⇒ 请求体**不出现** whitespaceExemptPaths 键
                           （既有请求形状逐字不变）。
-  空白豁免证据目录提示（@since task_1798315719212_72；仅 assign 生效；警告级）：
-                          验收命令含 `git diff --check` 词形 ∧ 写范围条目（allowedPaths /
-                          extra_rw_paths）或编组 brief 四段里出现证据型落点形态
-                          （`reports/**/data` 目录、`*.tsv` / `*.csv` 转储、`proc-tree`
-                          捕获）∧ 已给豁免条目未前缀覆盖 ⇒ stderr 打一行提示 + 逐条
-                          「落点 → 建议 --whitespace-exempt-path <目录>/」。**warn-and-continue**：
-                          exit 0、不拦派单、不改写合同、不进差集；零命中不打印（既有派单
-                          输出零回归）；形态判不出 ⇒ 放行不猜（fail-open）。实证：
-                          task_1798308370278_60 的 85 份 proc-tree / ps 转储撞 G2 空白检查。
+  空白豁免证据目录提示（@since task_1798315719212_72；判据扩宽 @since
+                          task_1798317765372_3；仅 assign 生效；警告级）：判据 a：
+                          验收命令含 `git diff --check` 词形，**或** MCP 内置空白检查
+                          恒在（恒在按恒真处理）；判据 b：写范围条目（allowedPaths /
+                          extra_rw_paths）或编组 brief 四段里出现证据型落点形态任一
+                          （`reports/**/data` 目录、`reports/<任一层级>/` 目录、
+                          `*.tsv` / `*.csv` 转储、`proc-tree` 捕获）∧ 判据 c：已给豁免
+                          条目未前缀覆盖 ⇒ stderr 打一行提示 + 逐条「落点 → 建议
+                          --whitespace-exempt-path <目录>/」（词形命中引用命令，否则
+                          注明「含内置检查」触发原因）。**warn-and-continue**：exit 0、
+                          不拦派单、不改写合同、不进差集；证据型落点零命中不打印（既有
+                          派单输出零回归）；形态判不出 ⇒ 放行不猜（fail-open）。误报取舍
+                          已裁决：warn-only 容忍噪声，不为降误报收窄判据。实证：
+                          task_1798308370278_60 的 85 份 proc-tree / ps 转储撞 G2 空白
+                          检查（其合同只写 reports/perf、验收链无 --check 词形 —— 旧判据
+                          不触发，扩宽后才覆盖）。
 
 预置目录登记（仅 assign 生效；缺省不发送，保持公开默认）：
   --preset-path PATH             可重复：每出现一次，就把 PATH 按序追加进发给
@@ -3261,18 +3268,23 @@ def compile_config_warning_message(hints: list[dict]) -> str:
 # verification_failed，只能死后返修 R2 补豁免。本段是**警告级确定性提示**
 # （warn-and-continue：stderr 打印、exit 0、零命中不打印、不改写合同、不进差集）。
 #
-# 判据（三条同时成立才打印）：
-#   a. 验收命令链里任一条含 `git diff --check` 词形 —— 同一命令段内连续三个
-#      word token 逐字相等（`git` `diff` `--check`）。逐字相等即词边界：
-#      `--checksum` 这类同前缀旗标不命中；`git diff --cached --check` 这类
-#      中间夹旗标的写法也不命中 —— 本提示只认 G2 内置检查的同形写法
-#      `git diff --check <range>`，不替调用方猜别的写法是不是同一件事；
+# 判据（a ∧ b ∧ c 才打印；2026-12-27 判据扩宽 task_1798317765372_3，
+# warn-and-continue 口径不变）：
+#   a. 验收命令链里任一条含 `git diff --check` 词形（同一命令段内连续三个 word
+#      token 逐字相等，`--checksum` / 中间夹旗标这类同前缀写法不命中）—— **或**
+#      MCP 内置空白检查恒在：脚本侧窥不见 gateway 侧的内置检查登记，按**恒真**
+#      处理（依据文件与行号见 _BUILTIN_WHITESPACE_ALWAYS_PRESENT 注释）。判据 a
+#      实际恒成立；词形命中时提示引用那条命令，否则注明「含内置检查」触发原因；
 #   b. 写范围条目（allowedPaths / extra_rw_paths）或编组 brief 四段文本里出现
-#      证据型落点形态（`reports/**/data` 目录、`*.tsv` / `*.csv` 转储、`proc-tree`
-#      捕获）；形态判不出 ⇒ 放行不猜（fail-open，与预检 A / B「识别不出 ⇒ 放行」
-#      同口径）；
+#      证据型落点形态任一：`reports/**/data` 目录、`reports/<任一层级>/` 目录
+#      （新扩 —— task_60 真实合同只写 reports/perf，worker 自选把证据落进其下
+#      reports/perf/data，合同层面看不到 data 子目录）、`*.tsv` / `*.csv` 转储、
+#      `proc-tree` 捕获；形态判不出 ⇒ 放行不猜（fail-open，与预检 A / B
+#      「识别不出 ⇒ 放行」同口径）；
 #   c. 已给的 --whitespace-exempt-path 条目**未前缀覆盖**全部证据型落点目录
 #      （完全没给旗标也算未覆盖）；全部已覆盖 ⇒ 不打印。
+# 误报取舍（父会话已裁决）：扩宽后合同写了 reports/ 但实际不落证据的单也会被
+# 提醒一次 —— warn-only 容忍噪声，不为降误报收窄判据。
 # 判据全部是纯函数、零副作用。挂点两段（与预检 A 扫 brief 的两段式同形）：
 #   ① 本地预检段（discover 之前，与编译配置面提示同位置）扫 allowedPaths /
 #      extra_rw_paths；
@@ -3285,8 +3297,12 @@ _EVIDENCE_CAPTURE_MARKER = "proc-tree"
 # 从写范围条目 / brief 自由文本里抠「路径形」token：至少两段，段内只认路径字符
 # 与通配符；首段可带前导 `/`（extra_rw_paths 是仓根绝对路径）。其余字符（空白、
 # 引号、冒号、`$`、反斜杠、全角标点）天然截断 token —— 判据函数再按形态筛。
+# R4（task_1798317765372_3 新扩）：`reports/<任一层级>/` 目录形态 —— task_60 真实
+# 合同只写 `reports/perf`（无 data 子目录、无转储文件名），证据落在 worker 自选的
+# 其下子目录；判据 b 因此把 reports/ 树整棵当证据型落点候选。
 _PATH_LIKE_TOKEN_RE = re.compile(r"/?[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-*?]+)+")
 MISSION_BRIEF_FIELDS = ("requirements", "acceptance", "deliverables", "constraints")
+_EVIDENCE_REPORTS_MARKER = "reports"
 
 
 def _words_contain_git_diff_check(words: list[str]) -> bool:
@@ -3340,10 +3356,14 @@ def _strip_trailing_glob_segments(segments: list[str]) -> tuple[list[str], bool]
 def evidence_dump_directory(path_like: str) -> str | None:
     """一条写范围 / 交付路径若是证据型落点 ⇒ 返回其目录前缀；判不出 ⇒ None（fail-open）。
 
-    证据型落点形态（三条任一，按序判）：
+    证据型落点形态（四条任一，按序判）：
       R1 `reports/**/data`：`reports` 段之后出现 `data` 段 ⇒ 目录取到第一个 `data` 段；
       R2 转储文件：末段是 `*.tsv` / `*.csv`（含通配剥掉后的后缀）⇒ 目录取其父目录；
-      R3 捕获文件：任一段含 `proc-tree` ⇒ 文件取父目录、目录取自身。
+      R3 捕获文件：任一段含 `proc-tree` ⇒ 文件取父目录、目录取自身；
+      R4 `reports/<任一层级>/`（task_1798317765372_3 新扩）：含 `reports` 段 ⇒
+         目录取**条目自身**（剥通配后的整段路径）—— 合同只写 reports/ 子目录
+         （如 reports/perf）也是候选，`--whitespace-exempt-path reports/perf`
+         恰好压住它；误报取舍已裁决：warn-only 容忍噪声。
     判不出的形态（`..` / `.git` 段、冒号、`$`、反斜杠、空白、引号、中间通配、空段）
     一律 None —— 放行不猜。
     """
@@ -3385,6 +3405,11 @@ def evidence_dump_directory(path_like: str) -> str | None:
             is_file = index == len(segments) - 1 and _looks_like_file_entry(segment)
             directory = segments[:index] if is_file else segments[:index + 1]
             break
+    # R4：`reports/<任一层级>/` 目录形态 —— 含 reports 段即命中，目录即条目自身
+    # （剥通配后的整段路径；task_1798317765372_3 新扩；task_60 形状：合同只写
+    # reports/perf ⇒ 提醒 reports/perf/，豁免 reports/perf 恰好压住）。
+    if directory is None and _EVIDENCE_REPORTS_MARKER in segments:
+        directory = list(segments)
     if not directory:
         return None
     return ("/" if absolute else "") + "/".join(directory)
@@ -3433,24 +3458,59 @@ def mission_brief_texts(brief) -> list[str]:
             if isinstance(brief.get(field), str)]
 
 
+# 判据 a 的「MCP 内置空白检查恒在」按恒真处理的依据（task_1798317765372_3 扩宽；
+# 2026-12-27 对本仓源码逐行核实；gateway / app 侧本单只读取证，不改）：
+#   - src/app/services/task-delivery-node.ts:1714 —— 交付审计主流程**无条件**调用
+#     runCommittedWhitespaceCheck(...)（不在任何 if / 合同开关之下），:1715 把产出
+#     record push 进 verification；
+#   - src/app/services/task-delivery-node.ts:1455/1468/1546 —— 该函数构造的命令就是
+#     `git diff --check <range>`，并以 kind: BUILTIN_WHITESPACE_KIND 落审计记录；
+#   - src/app/services/task-delivery-whitespace.ts:37 —— BUILTIN_WHITESPACE_KIND =
+#     'builtin-whitespace'（task_1798308370278_60 死因案卷 verification[2].kind 同值：
+#     该单 --verification-command 只两条、都不含 --check，判罚它的是这条内置检查）。
+# ⇒ 每条派单的交付审计恒跑一次内置空白检查，与验收命令写没写 `git diff --check`
+#   无关；脚本侧窥不见 gateway 登记 ⇒ 判据 a 按恒真处理。
+_BUILTIN_WHITESPACE_ALWAYS_PRESENT = True
+
+
 def find_whitespace_evidence_hints(commands, scope_entries, exempt_paths) -> list[dict]:
     """G2 空白豁免证据目录提示的判据（纯函数，无副作用）：a ∧ b ∧ c。
 
-    返回 [{"command": 命中词形的验收命令, "directory": 未覆盖的证据目录}]；
-    任一条件不成立 ⇒ []（⇒ 调用点不打印，既有派单输出零回归）。
+    a（task_1798317765372_3 扩宽）：验收命令链含 `git diff --check` 词形，**或**
+    MCP 内置空白检查恒在（恒在按恒真处理，依据见
+    _BUILTIN_WHITESPACE_ALWAYS_PRESENT 注释）⇒ 判据 a 实际恒成立。
+    b：写范围条目 / brief 文本出现证据型落点形态任一（evidence_dump_directory 四形态）。
+    c：已给豁免条目未前缀覆盖全部落点（完全没给也算未覆盖）。
+    词形命中 ⇒ [{"command": 命中词形的验收命令, "directory": …}]；
+    仅内置检查触发 ⇒ [{"builtin": True, "directory": …}]（文案注明「含内置检查」）；
+    b 或 c 不成立 ⇒ []（⇒ 调用点不打印，既有派单输出零回归）。
     """
-    command = find_git_diff_check_command(commands)
-    if command is None:
+    hints = find_uncovered_evidence_directories(scope_entries, exempt_paths)
+    if not hints:
         return []
-    return [{"command": command, **hint}
-            for hint in find_uncovered_evidence_directories(scope_entries, exempt_paths)]
+    command = find_git_diff_check_command(commands)
+    if command is not None:
+        return [{"command": command, **hint} for hint in hints]
+    # 恒真臂：内置空白检查对每条派单恒在（见上方常量注释）⇒ 无词形也提示。
+    assert _BUILTIN_WHITESPACE_ALWAYS_PRESENT
+    return [dict(hint, builtin=True) for hint in hints]
 
 
 def whitespace_evidence_warning_message(hints: list[dict]) -> str:
-    """空白豁免证据目录提示的警告文案 —— 格式对齐 compile_config_warning_message。"""
+    """空白豁免证据目录提示的警告文案 —— 格式对齐 compile_config_warning_message。
+
+    触发原因两态（task_1798317765372_3 扩宽，文案沿用既有格式）：词形命中引用那条
+    验收命令；仅内置检查触发注明「含内置检查」。
+    """
+    first = hints[0]
+    if first.get("builtin"):
+        trigger = ("MCP 内置空白检查恒在（验收命令链未写 git diff --check 词形，"
+                   "含内置检查）")
+    else:
+        trigger = f"验收命令「{first['command']}」含 git diff --check 词形"
     lines = [
         f"空白豁免提示（**不进差集**，共 {len(hints)} 条）："
-        f"验收命令「{hints[0]['command']}」含 git diff --check 词形 —— "
+        f"{trigger} —— "
         "证据型落点（真机捕获 / proc-tree / tsv·csv 转储）天然带行尾空白，"
         "未配 --whitespace-exempt-path ⇒ G2 内置空白检查照判 ⇒ 交付 verification_failed；"
         "派单前请按落点补 --whitespace-exempt-path <目录>/（目录前缀条目带尾斜杠；"
@@ -4165,11 +4225,13 @@ def main(argv: list[str] | None = None) -> int:
         compile_config_hints = find_compile_config_hints(list(a.verification_command))
         if compile_config_hints:
             print(compile_config_warning_message(compile_config_hints), file=sys.stderr)
-        # G2 空白豁免证据目录提示 · 本地段（task_1798315719212_72）：验收命令含
-        # git diff --check 词形 ∧ 写范围里有证据型落点 ∧ 豁免条目未前缀覆盖 ⇒ stderr
-        # 警告（**warn-and-continue**，exit 0，零命中不打印，不改写合同）。与编译配置面
-        # 提示同位置（discover 之前、零 MCP 调用）；编组 brief 四段在 brief 读到之后
-        # 补扫（见 --mission-id 预检段）—— 两段式与预检 A 扫 brief 同形。
+        # G2 空白豁免证据目录提示 · 本地段（task_1798315719212_72；判据扩宽
+        # task_1798317765372_3）：判据 a 恒真（内置空白检查恒在；验收链含
+        # git diff --check 词形时提示引用该命令）∧ 写范围里有证据型落点 ∧ 豁免
+        # 条目未前缀覆盖 ⇒ stderr 警告（**warn-and-continue**，exit 0，证据型落点
+        # 零命中不打印，不改写合同）。与编译配置面提示同位置（discover 之前、
+        # 零 MCP 调用）；编组 brief 四段在 brief 读到之后补扫（见 --mission-id
+        # 预检段）—— 两段式与预检 A 扫 brief 同形。
         whitespace_evidence_hints = find_whitespace_evidence_hints(
             list(a.verification_command),
             list(explicit_allowed_paths) + list(a.extra_rw_path),
@@ -4250,10 +4312,11 @@ def main(argv: list[str] | None = None) -> int:
             # 预检 B 从拒派降级为警告放行（fail-open 留痕，不静默）—— allowed 段是
             # 历史授权，不强制继承进本单写范围；G2 交付门禁仍按同一份合同判越界。
             print(constraint_scope_exemption_message(constraint_violations), file=sys.stderr)
-        # G2 空白豁免证据目录提示 · brief 补扫段（task_1798315719212_72）：编组 brief
-        # 四段（requirements / acceptance / deliverables / constraints）也扫一遍证据型
-        # 落点，只报本地段没报过的目录。位置在硬拒之后（拒派的单不必再提醒）；这次
-        # 只读 status 调用本就发生 —— 本提示零新增 MCP 调用，仍在 driver_claim 之前。
+        # G2 空白豁免证据目录提示 · brief 补扫段（task_1798315719212_72；判据扩宽
+        # task_1798317765372_3）：编组 brief 四段（requirements / acceptance /
+        # deliverables / constraints）也扫一遍证据型落点，只报本地段没报过的目录。
+        # 位置在硬拒之后（拒派的单不必再提醒）；这次只读 status 调用本就发生 ——
+        # 本提示零新增 MCP 调用，仍在 driver_claim 之前。
         brief_whitespace_hints = [
             hint for hint in find_whitespace_evidence_hints(
                 list(a.verification_command), mission_brief_texts(brief),
