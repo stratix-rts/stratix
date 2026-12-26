@@ -2366,3 +2366,21 @@ git 只认**共用 git 目录**里的 `info/exclude`（本机实测：写 per-wo
 **幂等级联补齐**：段 mission 已过确认点（confirmed / running / awaiting_review）⇒ 段直接对齐
 active、**不重复 confirm**；cancelled / 不在名册 ⇒ 段如实卡住 + note（不自动跳段不自动报失败，
 处置权在人）；归约实质无变化 ⇒ 零写入（`updatedAt` 不动），重复 advance 幂等。
+
+## 管线段的目标仓归属与跨仓段路由（task_1798252230126_6）
+
+管线段可声明 `repo`（词表单源 = task-engine 的 `PIPELINE_REPO_IDS`：`stratix` 主仓 /
+`world` world 仓；缺省 / null = 主仓；词表外整体拒绝 `pipeline-repo-invalid`，issues
+逐条点名「第 N 段」，零部分推进）。路由单源 = `PIPELINE_REPO_INSTANCE_MAP`：
+主仓段 → `wsp_sandbox`、world 段 → `wsp_world`（`missionPipelineSegmentInstanceId`）。
+
+**WIP 预读按段路由**：管线激活逐段读**该段自己的仓**的 WIP 闸（主仓满载不顶 world 段
+的门，反之亦然）；真闸单源仍在 `decideMission(accept)`（读 mission.instanceId）——
+管线只改预读读口，不发明第二道闸、不发明新相位、不旁路 confirm。激活被拒不改归约
+（段保持 active 待重试、占用零溢出），与既有 WIP 守恒同一口径。
+
+**随档与工具面**：段 repo 随世界态快照落档（老档缺键 = 主仓，纯加键不升版本；脏值
+降级主仓不整条丢）；推进归约重建段对象必须**整段浅拷贝**（只给 missionId+status 会把
+world 段的仓抹掉——推进一轮路由失忆，已修并钉）。MCP `stratix_pipeline_create` 的
+`repos` 入参逐段对齐，回执 / query 摊平 `repo`；词表外值在入参 schema 门即
+`invalid_arguments`（core 的建档裁决是直调面兜底）。

@@ -31,7 +31,15 @@
  * @since task_1798220727984_47（mission_1798216997307_33 · 有序任务管线）
  */
 
+import {
+  DEFAULT_PIPELINE_REPO_ID,
+  PIPELINE_REPO_IDS as ENGINE_PIPELINE_REPO_IDS,
+  PIPELINE_REPO_INSTANCE_MAP,
+  type PipelineRepoId,
+} from '@stratix/task-engine';
+
 import type { MissionView } from '../types';
+
 import type { MissionWipLimitReader } from './wip-gate';
 
 /* ── 模块级登记处（wip-gate / settlement 同款：跨实例读口的单一事实源） ────────── */
@@ -84,11 +92,50 @@ export function getPipelineChangeListener(): (() => void) | null {
 /** 段状态词表（三值，无失败态 —— 文件头有说明）。 */
 export type MissionPipelineSegmentStatus = 'pending' | 'active' | 'done';
 
+/**
+ * 管线段的目标仓词表 —— **不另立词表**，原样再导出 task-engine 的 `PipelineRepoId`
+ * （`stratix` = 主仓 / `world` = world 仓；@since mission_1798216997307_34 跨仓长链 R1）。
+ * why 再导出而不是散抄：段仓归属的校验、路由与失败提示全走 task-engine 单源
+ * （`PIPELINE_REPO_IDS` / `resolvePipelineStepInstanceId`），core 侧只借用不改写。
+ */
+type MissionPipelineRepo = PipelineRepoId;
+export type { MissionPipelineRepo };
+
+/** 未声明 repo 的段按主仓裁决（与 task-engine 缺省词同一处单源，不抄字面量）。 */
+export const DEFAULT_MISSION_PIPELINE_REPO: MissionPipelineRepo = DEFAULT_PIPELINE_REPO_ID;
+
+/** 段仓词表的运行时可枚举一份（快照侧随档解析与失败提示共用；不抄字面量清单）。 */
+export const MISSION_PIPELINE_REPO_IDS: readonly MissionPipelineRepo[] = ENGINE_PIPELINE_REPO_IDS;
+
 /** 管线的一段：一个编组任务 + 它在管线里的位置状态。 */
 export interface MissionPipelineSegment {
   /** 这一段挂的编组任务 id（真单，不是占位 —— 建管线时逐条校验在册）。 */
   readonly missionId: string;
+  /**
+   * 这一段的目标仓（@since task_1798252230126_6）—— `'stratix'` 主仓 / `'world'` world 仓。
+   * 缺省 = 主仓（老档 / 旧调用零迁移，读侧一律 `segmentRepo` 归一）。
+   */
+  readonly repo?: MissionPipelineRepo;
   readonly status: MissionPipelineSegmentStatus;
+}
+
+/**
+ * 段仓归属归一（读侧单点）：缺省即主仓，非法值 fail-closed 也落主仓
+ * （落盘宽进纪律 —— 世界态的段不再二次拒绝，派发路由由 task-engine 单源兜住）。
+ */
+export function segmentRepo(segment: Pick<MissionPipelineSegment, 'repo'>): MissionPipelineRepo {
+  return segment.repo ?? DEFAULT_MISSION_PIPELINE_REPO;
+}
+
+/**
+ * 段仓 → 派发实例 id（路由单源 = task-engine 的 `PIPELINE_REPO_INSTANCE_MAP`：
+ *   主仓段 → `wsp_sandbox`，world 段 → `wsp_world`）。mission 管线与 task 流水线
+ *   共用同一份映射，WIP 预读与派发不各说各话。
+ */
+export function missionPipelineSegmentInstanceId(
+  segment: Pick<MissionPipelineSegment, 'repo'>
+): string {
+  return PIPELINE_REPO_INSTANCE_MAP[segmentRepo(segment)];
 }
 
 /** 一条有序任务管线：管线 id + 有序段列表。 */
@@ -103,7 +150,7 @@ export interface MissionPipeline {
 }
 
 /**
- * 建管线的入参（manager.createPipeline 的形状 —— 序列 missionId 列表 + 可选标题）。
+ * 建管线的入参（manager.createPipeline 的形状 —— 序列 missionId 列表 + 可选标题 + 逐段仓）。
  * why 入参是 id 列表而不是段列表：段的 status 是管线自己的事实（一律从 pending 起步），
  *   调用方不该（也不能）指定。
  */
@@ -111,6 +158,12 @@ export interface MissionPipelineCreateInput {
   readonly title?: string;
   /** 有序 missionId 列表（顺序即执行顺序；逐条必须真在册，缺一即整体拒绝）。 */
   readonly missionIds: readonly string[];
+  /**
+   * 逐段目标仓（@since task_1798252230126_6）：与 missionIds 按下标对齐，
+   *   未声明 / null / undefined 的下标按主仓裁决。长度超 missionIds 的尾项忽略
+   *   （对齐以 missionIds 为准），词表外的仓值整体拒绝（fail-closed，零部分推进）。
+   */
+  readonly repos?: readonly (MissionPipelineRepo | null | undefined)[];
 }
 
 /**
@@ -121,8 +174,12 @@ export type MissionPipelineCreateDecision =
   | { readonly ok: true; readonly segments: readonly MissionPipelineSegment[] }
   | {
       readonly ok: false;
-      readonly code: 'pipeline-empty' | 'pipeline-too-long' | 'pipeline-mission-not-found';
-      /** 逐条结构化事实（仅拒绝时非空）：越界的下标 / 不在册的 missionId。 */
+      readonly code:
+        | 'pipeline-empty'
+        | 'pipeline-too-long'
+        | 'pipeline-mission-not-found'
+        | 'pipeline-repo-invalid';
+      /** 逐条结构化事实（仅拒绝时非空）：越界的下标 / 不在册的 missionId / 仓值越界的下标。 */
       readonly issues: readonly string[];
     };
 
@@ -182,7 +239,8 @@ export const MAX_PIPELINES = 32;
  * 校验（fail-closed，零部分推进）：
  *   - 空列表 ⇒ pipeline-empty（排一条空管线没有意义）；
  *   - 超过 MAX_PIPELINE_SEGMENTS ⇒ pipeline-too-long；
- *   - 任一 missionId 不在册（knownMissionIds 里没有）⇒ pipeline-mission-not-found。
+ *   - 任一 missionId 不在册（knownMissionIds 里没有）⇒ pipeline-mission-not-found；
+ *   - 任一段仓值不在词表（PIPELINE_REPO_IDS）⇒ pipeline-repo-invalid（@since task_1798252230126_6）。
  *
  * why 整体拒绝：管线是「一段断全链断」的计划 —— 半条管线比没有更误导。
  */
@@ -190,6 +248,8 @@ export function missionPipelineCreateDecision(input: {
   readonly missionIds: readonly string[];
   /** 在册 missionId 集合（manager 从世界态取；判据表不做查找）。 */
   readonly knownMissionIds: ReadonlySet<string>;
+  /** 逐段目标仓（与 missionIds 按下标对齐；缺项 = 主仓，词表外整体拒绝）。 */
+  readonly repos?: readonly (MissionPipelineRepo | null | undefined)[];
 }): MissionPipelineCreateDecision {
   const issues: string[] = [];
   const missionIds = input.missionIds;
@@ -212,8 +272,35 @@ export function missionPipelineCreateDecision(input: {
     }
     return { ok: false, code: 'pipeline-mission-not-found', issues };
   }
-  const segments: MissionPipelineSegment[] = missionIds.map((missionId) => ({
+  // 逐段仓校验（@since task_1798252230126_6）：词表封闭（PIPELINE_REPO_IDS 单源），
+  //   越界值逐条点名下标，整体拒绝（管线是「一段断全链断」的计划，零部分推进）。
+  //   对齐以 missionIds 为准：超长尾项忽略；null / undefined = 主仓缺省。
+  const declaredRepos = input.repos ?? [];
+  const repoIssues: string[] = [];
+  const normalizedRepos: MissionPipelineRepo[] = [];
+  for (let index = 0; index < missionIds.length; index += 1) {
+    const requested = declaredRepos[index];
+    if (requested === undefined || requested === null) {
+      normalizedRepos.push(DEFAULT_MISSION_PIPELINE_REPO);
+      continue;
+    }
+    if (!(ENGINE_PIPELINE_REPO_IDS as readonly string[]).includes(requested)) {
+      repoIssues.push(
+        `第 ${index + 1} 段的仓「${String(requested)}」不在词表里（可选：${ENGINE_PIPELINE_REPO_IDS.join(' / ')}）`
+      );
+      continue;
+    }
+    normalizedRepos.push(requested);
+  }
+  if (repoIssues.length > 0) {
+    return { ok: false, code: 'pipeline-repo-invalid', issues: repoIssues };
+  }
+  const segments: MissionPipelineSegment[] = missionIds.map((missionId, index) => ({
     missionId,
+    // 主仓段不写 repo 键：老档 / 主仓管线形状零变化（读侧 segmentRepo 归一）。
+    ...(normalizedRepos[index] !== DEFAULT_MISSION_PIPELINE_REPO
+      ? { repo: normalizedRepos[index] }
+      : {}),
     status: 'pending',
   }));
   return { ok: true, segments };
@@ -269,9 +356,11 @@ export function missionPipelineAdvance(
     const phase = readPhase(segment.missionId);
 
     // ① / ② 段收尾（done 覆盖一切旧状态）——收尾后继续级联下一段。
+    // why 整段浅拷贝不重建：段带 repo（@since task_1798252230126_6），重建只给
+    //   missionId+status 会把 world 段的仓抹掉 —— 推进一轮路由就失忆（钉 ⑦ 抓的回归）。
     if (isPipelineSegmentDone(phase)) {
       if (segment.status !== 'done') changed = true;
-      segments.push({ missionId: segment.missionId, status: 'done' });
+      segments.push({ ...segment, status: 'done' });
       continue;
     }
 
@@ -281,7 +370,7 @@ export function missionPipelineAdvance(
         notes.push(
           `第 ${ordinal} 段（${segment.missionId}）的编组任务已在确认后相位（${phase}），段直接对齐 active，不重复确认`
         );
-        segments.push({ missionId: segment.missionId, status: 'active' });
+        segments.push({ ...segment, status: 'active' });
         changed = true;
       } else if (phase === 'cancelled' || phase === undefined) {
         notes.push(
@@ -294,7 +383,7 @@ export function missionPipelineAdvance(
         segments.push(segment);
       } else {
         // pending / draft：轮到它了 —— 激活。
-        segments.push({ missionId: segment.missionId, status: 'active' });
+        segments.push({ ...segment, status: 'active' });
         toActivate.push(segment.missionId);
         changed = true;
       }

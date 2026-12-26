@@ -4,7 +4,8 @@
  *   `stratix_pipeline_query`（只读：现存清单或单条详情）/ `stratix_pipeline_advance`（推进：
  *   done 段收尾 + 下一段激活 —— 激活走 decideMission(accept) 正常 confirm 路径，
  *   WIP 闸 / 依赖门 / 超预算停显确认一道不少）。
- * 输入：create = mission_ids（有序字符串数组，1..16 条）+ 可选 title；
+ * 输入：create = mission_ids（有序字符串数组，1..16 条）+ 可选 title + 可选 repos（逐段目标仓，
+ *        与 mission_ids 按下标对齐，缺项 = 主仓 —— @since task_1798252230126_6）；
  *      query = pipeline_id（可选：给 = 单条详情，不给 = 全量清单）；
  *      advance = pipeline_id。
  * 输出：各自回执（管线快照，snake_case 面向 MCP 客户端）。
@@ -21,7 +22,10 @@
 import {
   MAX_PIPELINES,
   MAX_PIPELINE_SEGMENTS,
+  MISSION_PIPELINE_REPO_IDS,
+  segmentRepo,
   type MissionPipeline,
+  type MissionPipelineRepo,
 } from '../../../core/mission';
 import { optionalString, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
@@ -44,6 +48,8 @@ function pipelineViewOf(pipeline: MissionPipeline): Record<string, unknown> {
     ...(pipeline.title !== undefined ? { title: pipeline.title } : {}),
     segments: pipeline.segments.map((segment) => ({
       mission_id: segment.missionId,
+      // repo（@since task_1798252230126_6）：段的目标仓，缺省段摊平成 "stratix"（主仓）。
+      repo: segmentRepo(segment),
       status: segment.status,
     })),
     created_at: pipeline.createdAt,
@@ -64,8 +70,11 @@ export const pipelineCreateTool: ToolSpec = {
     '何时用：一族任务要严格按序执行（先搭骨架再填肉 / 先实现再评审），想自动化「收尾即接续」。',
     '何时不用：只是并行派一批活（直接 stratix_task_create）；单个依赖关系（用 depends_on 就够）。',
     `边界：mission_ids 1..${MAX_PIPELINE_SEGMENTS} 条且逐条必须在册（缺一整体拒绝）；管线总数上限 ${MAX_PIPELINES} 条；`,
+    'repos 可选（逐段目标仓：stratix 主仓 / world world 仓；与 mission_ids 按下标对齐，缺项 = 主仓）——',
+    'WIP 预读与派发按每段自己的仓路由实例（主仓段读主仓闸、world 段读 world 闸）。',
     'title 可选（给人看的名字）。建档只是排计划，第一段等第一次推进（终态扫描或显式 advance）才激活。',
-    '错误：invalid_arguments / pipeline_rejected（mission_ids 空 / 超长 / 含不在册任务，details.issues 逐条）/ internal_error。',
+    '错误：invalid_arguments（mission_ids 空 / 超长 / 未知字段 / repos 词表外的值——schema 门拦下）',
+    '　　　/ pipeline_rejected（mission_ids 含不在册任务，details.issues 逐条）/ internal_error。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -81,6 +90,12 @@ export const pipelineCreateTool: ToolSpec = {
         type: 'string',
         minLength: 1,
         description: '管线名字（可选，给人看的；如「先骨架后填肉」）。',
+      },
+      repos: {
+        type: 'array',
+        items: { type: ['string', 'null'], enum: [...MISSION_PIPELINE_REPO_IDS, null] },
+        description:
+          '逐段目标仓（可选，与 mission_ids 按下标对齐）：stratix = 主仓（缺省），world = world 仓；null / 缺项 = 主仓。',
       },
     },
     required: ['mission_ids'],
@@ -103,10 +118,19 @@ export const pipelineCreateTool: ToolSpec = {
         );
       }
     }
+    // 逐段目标仓（@since task_1798252230126_6）：可选；给了就必须是数组，且词表校验
+    //   统一在 core 的建管线裁决里（工具不另写一份词表 —— 失败提示同源）。
+    const rawRepos = (args['repos'] as unknown) ?? undefined;
+    if (rawRepos !== undefined && !Array.isArray(rawRepos)) {
+      throw new McpToolError('invalid_arguments', '参数 repos 必须是数组（与 mission_ids 对齐）', {
+        hint: '逐段目标仓：stratix = 主仓（缺省），world = world 仓；null / 缺项 = 主仓',
+      });
+    }
     const title = optionalString(args, 'title');
     const port = requirePipelinePort(host);
     const outcome = port.createPipeline({
       missionIds: missionIds.map((item) => (item as string).trim()),
+      ...(Array.isArray(rawRepos) ? { repos: rawRepos as (MissionPipelineRepo | null)[] } : {}),
       ...(title !== undefined ? { title } : {}),
     });
     if (!outcome.ok) {
@@ -178,6 +202,8 @@ export const pipelineQueryTool: ToolSpec = {
           ...(pipeline.title !== undefined ? { title: pipeline.title } : {}),
           segments: pipeline.segments.map((segment) => ({
             mission_id: segment.missionId,
+            // repo（@since task_1798252230126_6）：缺省段摊平成 "stratix"。
+            repo: segmentRepo(segment),
             status: segment.status,
           })),
           created_at: pipeline.createdAt,

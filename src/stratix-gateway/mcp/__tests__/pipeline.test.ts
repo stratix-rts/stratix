@@ -79,7 +79,11 @@ interface PipelineData {
   readonly pipeline?: {
     readonly id: string;
     readonly title?: string;
-    readonly segments: ReadonlyArray<{ readonly mission_id: string; readonly status: string }>;
+    readonly segments: ReadonlyArray<{
+      readonly mission_id: string;
+      readonly status: string;
+      readonly repo?: string;
+    }>;
     readonly created_at: number;
     readonly updated_at: number;
   };
@@ -90,7 +94,6 @@ interface PipelineData {
   readonly total?: number;
   readonly stalled?: boolean;
 }
-
 /** 信封剥壳：ToolCallResult → structuredContent（成功信封的 data 层）。 */
 function dataOf(result: ToolCallResult): PipelineData {
   const structured = result.structuredContent as { readonly ok: boolean; readonly data: PipelineData };
@@ -136,9 +139,10 @@ describe('有序管线 · MCP 工具面（task_1798220727984_47）', () => {
     }));
     const pipeline = dataOf(created).pipeline!;
     expect(pipeline.title).toBe('先骨架后填肉');
+    // 回执摊平 repo（@since task_1798252230126_6）：主仓段显式 'stratix'。
     expect(pipeline.segments).toEqual([
-      { mission_id: m1.id, status: 'pending' },
-      { mission_id: m2.id, status: 'pending' },
+      { mission_id: m1.id, status: 'pending', repo: 'stratix' },
+      { mission_id: m2.id, status: 'pending', repo: 'stratix' },
     ]);
     expect(typeof pipeline.created_at).toBe('number');
 
@@ -189,7 +193,7 @@ describe('有序管线 · MCP 工具面（task_1798220727984_47）', () => {
       pipelineId,
     }));
     const advancedData = dataOf(advanced);
-    expect(advancedData.pipeline!.segments[0]).toEqual({ mission_id: m1.id, status: 'active' });
+    expect(advancedData.pipeline!.segments[0]).toMatchObject({ mission_id: m1.id, status: 'active', repo: 'stratix' });
     expect(advancedData.stalled).toBe(false);
     expect(
       store.getState().missions.find((mission) => mission.id === m1.id)?.phase
@@ -233,5 +237,42 @@ describe('有序管线 · MCP 工具面（task_1798220727984_47）', () => {
     ]);
     expect(PIPELINE_MCP_TOOLS.map((tool) => tool.order)).toEqual([30.4, 30.5, 30.6]);
     expect(PIPELINE_MCP_TOOLS.map((tool) => tool.readOnly)).toEqual([false, true, false]);
+  });
+
+  // @since task_1798252230126_6：段仓归属上工具面 —— repos 逐段入参、回执摊平 repo、词表外拒。
+  it('⑧ repos 入参：逐段落仓、回执摊平 repo、词表外 pipeline_rejected（蛇/驼两拼写同值）', async () => {
+    const m1 = newMission('主仓段');
+    const m2 = newMission('world 段');
+    const created = await call('stratix_pipeline_create', {
+      missionIds: [m1.id, m2.id],
+      repos: [null, 'world'],
+      title: '跨仓两段',
+    });
+    const pipeline = dataOf(created).pipeline!;
+    expect(pipeline.segments[0]).toMatchObject({ mission_id: m1.id, status: 'pending', repo: 'stratix' });
+    expect(pipeline.segments[1]).toMatchObject({ mission_id: m2.id, status: 'pending', repo: 'world' });
+
+    // 蛇形拼写同值（方言层归一）。
+    const snake = await call('stratix_pipeline_create', {
+      mission_ids: [m1.id],
+      repos: [null],
+    });
+    expect(dataOf(snake).pipeline!.segments[0]).toMatchObject({ repo: 'stratix' });
+
+    // 单条 query 同样摊平 repo。
+    const queried = await call('stratix_pipeline_query', { pipelineId: pipeline.id });
+    expect(dataOf(queried).pipeline!.segments.map((segment) => segment.repo)).toEqual([
+      'stratix',
+      'world',
+    ]);
+
+    // 词表外：入参 schema 门先行拦下（invalid_arguments）——core 建档侧的
+    //   pipeline-repo-invalid 裁决是直调面的兜底，工具面到不了（见 core 钉 ③）。
+    await expect(
+      call('stratix_pipeline_create', { missionIds: [m1.id], repos: ['nope'] })
+    ).rejects.toMatchObject({ code: 'invalid_arguments' });
+
+    // 零副作用核对：本轮只建出上面两条管线。
+    expect(manager.listPipelines()).toHaveLength(2);
   });
 });

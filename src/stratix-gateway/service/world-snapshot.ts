@@ -33,10 +33,14 @@
 import { MISSION_PHASES as MISSION_PHASES_FROM_ENGINE } from '@stratix/task-engine';
 
 // @since task_1798220727984_47：有序管线随档（类型与上限常量单源 = core/mission/mission-pipeline.ts）。
+// @since task_1798252230126_6：段 repo 随档解析（词表 / 缺省单源 = core 的再导出）。
 import {
+  DEFAULT_MISSION_PIPELINE_REPO,
   MAX_PIPELINES,
   MAX_PIPELINE_SEGMENTS,
+  MISSION_PIPELINE_REPO_IDS,
   type MissionPipeline,
+  type MissionPipelineRepo,
   type MissionPipelineSegmentStatus,
 } from '../../core/mission';
 import {
@@ -255,7 +259,7 @@ function parsePipelineRecord(raw: unknown): MissionPipeline | null {
   if (!Array.isArray(obj.segments)) return null;
   const statuses: readonly MissionPipelineSegmentStatus[] = ['pending', 'active', 'done'];
   const segments = obj.segments
-    .map((entry): { missionId: string; status: MissionPipelineSegmentStatus } | null => {
+    .map((entry): { missionId: string; repo?: MissionPipelineRepo; status: MissionPipelineSegmentStatus } | null => {
       if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
       const seg = entry as Record<string, unknown>;
       const missionId = typeof seg.missionId === 'string' ? seg.missionId.trim() : '';
@@ -263,9 +267,23 @@ function parsePipelineRecord(raw: unknown): MissionPipeline | null {
         ? (seg.status as MissionPipelineSegmentStatus)
         : null;
       if (missionId.length === 0 || !status) return null;
-      return { missionId, status };
+      // 段的目标仓（@since task_1798252230126_6）：键缺席 / 旧档无键 = 主仓缺省（词表
+      //   外的值不整条丢弃 —— 落档宽进，按主仓落，读侧 segmentRepo 归一兜底）。
+      const repo =
+        typeof seg.repo === 'string' && MISSION_PIPELINE_REPO_IDS.includes(seg.repo as MissionPipelineRepo)
+          ? (seg.repo as MissionPipelineRepo)
+          : DEFAULT_MISSION_PIPELINE_REPO;
+      return {
+        missionId,
+        // 主仓段不落 repo 键：与建档侧同款（老档形状零变化）。
+        ...(repo !== DEFAULT_MISSION_PIPELINE_REPO ? { repo } : {}),
+        status,
+      };
     })
-    .filter((s): s is { missionId: string; status: MissionPipelineSegmentStatus } => s !== null)
+    .filter(
+      (s): s is { missionId: string; repo?: MissionPipelineRepo; status: MissionPipelineSegmentStatus } =>
+        s !== null
+    )
     .slice(0, MAX_PIPELINE_SEGMENTS);
   if (segments.length === 0) return null;
   return {

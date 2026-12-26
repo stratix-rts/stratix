@@ -116,6 +116,8 @@ import {
   MAX_PIPELINE_SEGMENTS,
   missionPipelineAdvance,
   missionPipelineCreateDecision,
+  // @since task_1798252230126_6：段仓 → 派发实例的路由单源（WIP 预读按段路由实例用）。
+  missionPipelineSegmentInstanceId,
   type MissionPipeline,
   type MissionPipelineCreateOutcome,
   type MissionPipelineCreateInput,
@@ -2473,6 +2475,8 @@ class Manager implements MissionManager {
     const decision = missionPipelineCreateDecision({
       missionIds: input.missionIds,
       knownMissionIds: known,
+      // 逐段目标仓（@since task_1798252230126_6）：缺省段按主仓裁决，词表外整体拒绝。
+      ...(input.repos !== undefined ? { repos: input.repos } : {}),
     });
     if (!decision.ok) {
       this.reportRejection('mission.pipeline-create', 'pipeline-rejected', null);
@@ -2547,13 +2551,14 @@ class Manager implements MissionManager {
    *
    * @param runActivation 激活动作的执行点；缺省 = this.decideMission(accept) ——
    *   依赖门 / WIP 闸 / 超预算停显确认全在那条路上（管线永不绕闸）。
-   * @param pipelineWip 段激活**之前**的在制闸预读范围（null = 不预读，照常激活）——
-   *   只用于拒绝 Notice 里点名管线身份（「管线 X 的第 N 段」），判据零重复。
+   * 段激活前的在制闸**预读**（Notice 点名用，判定零重复 —— 真闸在 decideMission 里）按
+   *   **每段自己的目标仓**路由实例（missionPipelineSegmentInstanceId，@since task_1798252230126_6）：
+   *   主仓段读主仓（wsp_sandbox）闸、world 段读 world（wsp_world）闸 —— 混仓管线两段各守各的，
+   *   不再取「当时活跃实例」。
    */
   private runPipelineAdvance(
     pipeline: MissionPipeline,
-    runActivation?: (missionId: string) => MissionView | null,
-    pipelineWip: { readonly scope: string } | null = null
+    runActivation?: (missionId: string) => MissionView | null
   ): MissionPipeline {
     const missions = this.store.getState().missions;
     const phaseOf = (missionId: string): MissionView['phase'] | undefined =>
@@ -2565,17 +2570,20 @@ class Manager implements MissionManager {
       runActivation ?? ((missionId: string) => this.decideMission(missionId, 'accept'));
 
     for (const missionId of outcome.toActivate) {
-      // 闸预读只在「闸在位」时算一次（Notice 点名用；判定本身零重复 —— 真闸在 decideMission 里）。
+      const segment = pipeline.segments.find((item) => item.missionId === missionId);
+      const segmentIndex = segment
+        ? pipeline.segments.indexOf(segment)
+        : pipeline.segments.findIndex((item) => item.missionId === missionId);
+      // 闸预读按**该段自己的目标仓**路由实例（@since task_1798252230126_6）：主仓段读主仓闸、
+      //   world 段读 world 闸 —— Notice 点名用（判定本身零重复，真闸在 decideMission 里）。
       let wipNote = '';
-      if (pipelineWip) {
-        const resolved = this.pipelineWipLimitReader?.(pipelineWip.scope) ?? null;
+      if (segment) {
+        const resolved =
+          this.pipelineWipLimitReader?.(missionPipelineSegmentInstanceId(segment)) ?? null;
         if (typeof resolved === 'number' && Number.isFinite(resolved) && resolved >= 0) {
           wipNote = `（在制上限 ${resolved}）`;
         }
       }
-      const segmentIndex = pipeline.segments.findIndex(
-        (segment) => segment.missionId === missionId
-      );
       const accepted = activation(missionId);
       if (!accepted) {
         // 激活被拒（WIP 满 / 依赖未满足等）：**不改归约结果** —— 段保持 active（轮到它了），
@@ -2623,18 +2631,17 @@ class Manager implements MissionManager {
    * why 挂在 commit 的 enteringTerminal 之后（同步、同拍）：管线激活的语义就是
    *   「前段收尾的那一拍接续」，异步队列会丢拍（连续两段瞬间完成时）；
    *   推进本身幂等可重入，读路径再兜底也不冲突。
-   * why 传 scope：管线不挂实例（段跨实例合法 —— 排计划的人自己负责），
-   *   在制上限按**当时活跃实例**取（与 confirm 闸同一读口口径）。
+   * why 不传实例：管线不挂实例（段跨仓合法 —— 排计划的人自己负责），在制闸的预读
+   *   在 runPipelineAdvance 里按**每段自己的目标仓**路由实例取（@since task_1798252230126_6）。
    */
   private onMissionTerminal(missionId: string): void {
     if (this.pipelines.length === 0) return;
-    const scope = scopeOf(this.store.getState().activeInstanceId);
     for (const pipeline of this.pipelines) {
       // 只碰与这条终态单相关的管线（段里挂着它）—— 其余管线零打扰
       // （幂等归约本就无事可做，但省掉无关管线的归约开销是热路径上的实打实的节约）。
       const touches = pipeline.segments.some((segment) => segment.missionId === missionId);
       if (!touches) continue;
-      this.runPipelineAdvance(pipeline, undefined, { scope });
+      this.runPipelineAdvance(pipeline);
     }
   }
 
