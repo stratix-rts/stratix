@@ -661,6 +661,21 @@ node 实现 `src/app/services/task-derived-scope-node.ts`（读改动集内的 i
 不动（判不了 ≠ 判没了）；判据落点 `detectSnapshotBaselineDrift`
 （`src/app/services/task-delivery-node.ts`），审计 `baselineDrift.anchorCommit` 留痕。
 
+## 交付门禁的继承内容豁免（task_1798247770109_6 · 冤案 task_1798245784271_1）
+
+**冤案**：基座分支领先 master（= master + 上一轮已验证的 R2 交付 cherry-pick）⇒ 方向一闸放行、
+有效基点前移到共同祖先 ⇒ 三眼差量 ③ 腿把基座分支里**继承自上一轮**的路径整批混进写范围
+审计 ⇒ worker 零触碰的路径被判 `write_scope_violation` ⇒ 任务 failed ⇒ 编组连坐 cancelled。
+
+**规则（只剔「继承」，不放宽任何判定）**：送审并集里凡「内容与登记基点树内容**逐字节相同**
+（worker 从未写它）＋ 与分支 HEAD 也相同 ＋ 非未跟踪 ＋ **登记基点是集成分支头的真后代**
+（基座分支领先 ⇒ 交付带着基座分支的内容往前走 = 继承，不是回退）」的路径 ⇒ 从写范围审计
+输入剔除；留痕 `baselineDrift.inheritedPaths`（确有剔除才写键，形状不变纪律）。
+
+**零放宽声明**：worker 重写过的路径照旧判死；② 腿的整树回退信号不豁免；基座分支**落后**集
+成分支头时不豁免；untracked 腿重分类 / protectedPathHits 重分类 / violation 词表 /
+failureCode 判定顺序 / 方向一·二闸判据 / scratch 豁免 —— 一字不动。落点 `task-delivery-node.ts`；守卫 `src/app/__tests__/task-delivery-inherited-base.test.ts`。
+
 ## 验收命令可用环境变量（m18 SPEC · task_1797895777786_15）
 
 **事故**（真机 2026-12-22，task_1797894311128_5 / mission_1797894045032_5）：

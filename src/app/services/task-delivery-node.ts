@@ -614,6 +614,14 @@ export interface SnapshotBaselineDrift {
   readonly hiddenPaths: readonly string[];
   /** 共同祖先相对差异盖住、只有「交付树 vs 共同祖先」才看得见的路径（已排序）。 */
   readonly mergeBasePaths: readonly string[];
+  /**
+   * 继承内容豁免（@since task_1798247770109_6 · 冤案 task_1798245784271_1）：
+   * 在「**登记基点是集成分支头的真后代**」（基座分支领先 master）的前提下，与登记基点树
+   * 内容**逐字节相同**、且与分支 HEAD 也相同（本单零触碰）的路径 —— 典型是「基座分支继承自
+   * 上一轮」的交付路径（随 ③ 腿整批混进审计）。这批路径已从写范围审计输入剔除
+   * （不是本单的写面 ⇒ 不判越界）。仅在确有剔除时出现（形状不变纪律：空则不写）。
+   */
+  readonly inheritedPaths?: readonly string[];
   /** 上面两批路径里落在合同外的（= 快照整树覆盖 / 回退的合同外路径）。 */
   readonly rolledBackPaths: readonly string[];
 }
@@ -623,6 +631,12 @@ interface SnapshotBaselineProbe {
   readonly drift: SnapshotBaselineDrift;
   /** 写范围审计采用的差量路径集（有效基点口径的已跟踪差异 + 未跟踪文件；已排序）。 */
   readonly effectivePaths: readonly string[];
+  /**
+   * 继承内容豁免名单（@since task_1798247770109_6 · 冤案 task_1798245784271_1）：
+   * 与登记基点树内容**逐字节相同**、且与分支 HEAD 也相同（本单零触碰）的路径 ——
+   * 从写范围审计的送审并集里剔除（不是本单的写面 ⇒ 不判越界）。已排序；空 = 无剔除。
+   */
+  readonly inheritedPaths: readonly string[];
 }
 
 /**
@@ -793,6 +807,23 @@ async function detectSnapshotBaselineDrift(input: {
   const baseSet = new Set(input.baseRelativePaths);
   const hiddenPaths = [...new Set(pending.filter((file) => !baseSet.has(file)))].sort();
 
+  // ── 继承内容豁免的两张「内容差」底表（@since task_1798247770109_6 · 冤案 task_1798245784271_1）──
+  // ① 工作树相对**登记基点**的当前内容差（`git diff --name-only --no-renames -z <baseCommit> --`）：
+  //    差集之外 ⇒ 工作树内容与登记基点树内容**逐字节相同** ⇒ 该路径不是本单写面。
+  // ② ② 腿的落差集合（`git diff HEAD --`，即上面那条 pending）：命中 ⇒ 工作树内容与分支
+  //    HEAD 不同 ⇒ 那是「工作树停在过期基线、分支 HEAD 已挪走」的**整树回退**信号
+  //    （快照交付静默回退案的老看门狗）⇒ **不豁免**（豁免它等于把回退放回去，零放宽不变量）。
+  // ③ 未跟踪文件：git 的两条 diff 都不列未跟踪文件 ⇒ 必须显式排除（未跟踪永远算本单改动）。
+  // 零放宽不变量：本修复只剔「内容与登记基点相同 **且** 与分支 HEAD 也相同」的路径；
+  //   worker 真正重写过的路径（内容 ≠ 基点内容）照旧进审计判死。
+  const baseContentDiff = new Set(nulLines(await git(
+    input.cwd,
+    ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'],
+    input.maxBuffer,
+  )).filter(keepNodeModules));
+  const pendingSet = new Set(pending);
+  const untrackedSet = new Set(input.untrackedPaths);
+
   // ③ 交付树相对共同祖先的落差 ＋ 有效基点（两向语义）。
   const integrationHead = await resolveIntegrationHead(input.cwd, input.maxBuffer);
   let mergeBase: string | null = null;
@@ -910,6 +941,38 @@ async function detectSnapshotBaselineDrift(input: {
   }
 
   const driftedPaths = [...new Set([...hiddenPaths, ...mergeBasePaths])].sort();
+  // ── 继承内容豁免（@since task_1798247770109_6 · 冤案 task_1798245784271_1）──────────
+  // 三眼差量**并集**里混进来的「继承自登记基点」的路径（基座分支领先 master 时，基座分支
+  // 里上一轮已验证的交付路径随 ③ 腿整批进审计）—— 它们的**当前内容与登记基点树内容
+  // 逐字节相同**（worker 从未写它）⇒ 不是本单的写面 ⇒ 从送审并集剔除。
+  //
+  // 形态前提（零放宽的关键闸）：**登记基点是集成分支头的真后代**（基座分支领先 master）——
+  //   此时「内容与基点相同」意味着交付**带着基座分支自己的内容往前走**（继承上一轮的交付），
+  //   不是回退 ⇒ 豁免。
+  //   反过来（基座分支**落后**集成分支头 / 无祖先关系）时，同样的「内容与基点相同」意味着
+  //   交付**回退**了集成分支的内容（快照交付静默回退案 task_1797381283775_12 的老看门狗）
+  //   ⇒ 绝不豁免。方向二（③ 腿跳过）时 mergeBase 为空 ⇒ 同样不豁免（保守）。
+  // 判据（四条全中才算继承，见上面的两张底表注释）：
+  //   ⓪ 登记基点是共同祖先的**真后代**（`merge-base --is-ancestor <共同祖先> <登记基点>`；
+  //      方向一闸下共同祖先恒等于集成分支头 ⇒ 即「基座分支领先集成分支」）；
+  //   ① 不在「工作树相对登记基点的内容差」里 ⇒ 内容与基点逐字节相同；
+  //   ② 不在「工作树相对分支 HEAD 的落差」里 ⇒ 内容与 HEAD 也相同（② 腿的回退信号不豁免）；
+  //   ③ 不是未跟踪文件（未跟踪永远算本单改动）。
+  // 留痕：inheritedPaths 挂 baselineDrift 键下（确有剔除才写，形状不变纪律）。
+  const baseAheadOfMergeBase = mergeBase !== null
+    && mergeBase !== input.baseCommit
+    && await gitSucceeds(
+      input.cwd,
+      ['merge-base', '--is-ancestor', mergeBase, input.baseCommit],
+      input.maxBuffer,
+    );
+  const unionPaths = [...new Set([...effectivePaths, ...hiddenPaths, ...mergeBasePaths])].sort();
+  const inheritedPaths = baseAheadOfMergeBase
+    ? unionPaths.filter((candidate) =>
+      !baseContentDiff.has(candidate)
+      && !pendingSet.has(candidate)
+      && !untrackedSet.has(candidate))
+    : [];
   return {
     drift: {
       baseCommit: input.baseCommit,
@@ -922,8 +985,10 @@ async function detectSnapshotBaselineDrift(input: {
       hiddenPaths,
       mergeBasePaths,
       rolledBackPaths: auditTaskWriteScope(driftedPaths, input.contract).violations,
+      ...(inheritedPaths.length > 0 ? { inheritedPaths } : {}),
     },
     effectivePaths,
+    inheritedPaths,
   };
 }
 
@@ -1711,6 +1776,20 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         writeScopePaths = [
           ...new Set([...probe.effectivePaths, ...probe.drift.hiddenPaths, ...probe.drift.mergeBasePaths]),
         ].sort();
+        // ── 继承内容豁免（@since task_1798247770109_6 · 冤案 task_1798245784271_1）────
+        // 冤案形态：基座分支领先 master（基座分支 = master + 上一轮已验证的交付 cherry-pick）
+        //   ⇒ 方向一闸（wip_snapshot 血统放行）把有效基点前移到共同祖先（= master）⇒
+        //   ③ 腿（mergeBasePaths）把基座分支里「继承自上一轮」的路径整批混进审计 ——
+        //   那些路径的**当前内容与登记基点树内容逐字节相同**（worker 从未写它）
+        //   ⇒ 不是本单的写面 ⇒ 从送审并集剔除（留痕：baselineDrift.inheritedPaths）。
+        // 零放宽不变量：worker 重写过的路径（内容 ≠ 基点内容）照旧进审计判死；
+        //   ② 腿的整树回退信号不豁免；基座分支**落后**集成分支头时不豁免（那是回退不是继承）；
+        //   untracked 腿重分类 / protectedPathHits 重分类 / violation 词表 /
+        //   failureCode 判定顺序 / 方向一·二闸判据 / scratch 豁免 —— 全部一字不动。
+        if (probe.inheritedPaths.length > 0) {
+          const inheritedSet = new Set(probe.inheritedPaths);
+          writeScopePaths = writeScopePaths.filter((candidate) => !inheritedSet.has(candidate));
+        }
         if (probe.drift.hiddenPaths.length > 0 || probe.drift.mergeBasePaths.length > 0) {
           baselineDrift = probe.drift;
         }

@@ -1,0 +1,72 @@
+{
+  "generatedAt": "2026-12-26T01:51:21.493350Z",
+  "command": "npx jest --silent --maxWorkers=4",
+  "note": "四次全量 jest 的读数（中间版本 / 最终版本第 1 跑 / 基线对照 / 最终版本复跑）。唯一红项是 gateway-boot-health-sequence 的启动时序预算钉（5s 墙钟预算，负载敏感）：最终版本 2 跑 = 1 红 1 绿，基线 1 跑 = 绿。",
+  "runs": [
+    {
+      "label": "带本单改动（实现过程中的中间版本：尚未补 ⓪ 闸）",
+      "state": "with-change-intermediate",
+      "exitCode": 1,
+      "summaryLines": [
+        "Test Suites: 1 failed, 1 skipped, 832 passed, 833 of 834 total",
+        "Tests:       1 failed, 17 skipped, 12012 passed, 12030 total",
+        "Snapshots:   1 passed, 1 total",
+        "Time:        356.581 s"
+      ],
+      "failedSuites": [
+        "src/app/__tests__/gateway-boot-health-sequence.test.ts"
+      ],
+      "failureDetail": {
+        "assertion": "expect(medianMs).toBeLessThan(BOOT_BUDGET_MS) (BOOT_BUDGET_MS = 5000)",
+        "measuredMedianMs": 5061,
+        "suite": "src/app/__tests__/gateway-boot-health-sequence.test.ts",
+        "isolatedRun": "PASS（3/3 用例通过，单独跑 maxWorkers=1）",
+        "note": "该中间版本另有 1 条**真回归**（snapshot-baseline-drift 的回退看门狗用例变红），由交付门禁邻域套件当场抓住 ⇒ 促成 ⓪ 闸；最终版本已全绿。"
+      }
+    },
+    {
+      "label": "带本单改动的第 1 次全量跑",
+      "state": "with-change-run1",
+      "exitCode": 1,
+      "summaryLines": [
+        "Test Suites: 1 failed, 1 skipped, 832 passed, 833 of 834 total",
+        "Tests:       1 failed, 17 skipped, 12012 passed, 12030 total",
+        "Snapshots:   1 passed, 1 total",
+        "Time:        243.936 s, estimated 348 s"
+      ],
+      "failedSuites": [
+        "src/app/__tests__/gateway-boot-health-sequence.test.ts"
+      ],
+      "failureDetail": {
+        "assertion": "expect(medianMs).toBeLessThan(BOOT_BUDGET_MS) (BOOT_BUDGET_MS = 5000)",
+        "measuredMedianMs": 5385,
+        "suite": "src/app/__tests__/gateway-boot-health-sequence.test.ts",
+        "isolatedRun": "PASS（3/3 用例通过，单独跑 maxWorkers=1）"
+      }
+    },
+    {
+      "label": "基线对照（本单改动撤下、钉文件移出）",
+      "state": "baseline-no-change",
+      "exitCode": 0,
+      "summaryLines": [
+        "Test Suites: 1 skipped, 832 passed, 832 of 833 total",
+        "Tests:       17 skipped, 12010 passed, 12027 total",
+        "Snapshots:   1 passed, 1 total",
+        "Time:        211.128 s, estimated 236 s"
+      ],
+      "failedSuites": []
+    },
+    {
+      "label": "带本单改动的第 2 次全量跑",
+      "state": "with-change-run2",
+      "exitCode": 0,
+      "summaryLines": [
+        "Test Suites: 1 skipped, 833 passed, 833 of 834 total",
+        "Tests:       17 skipped, 12013 passed, 12030 total",
+        "Snapshots:   1 passed, 1 total",
+        "Time:        222.451 s"
+      ],
+      "failedSuites": []
+    }
+  ]
+}
