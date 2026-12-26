@@ -116,6 +116,11 @@ import {
   modelRequestTimeoutAppliesTo,
   wrapModelRequestTimeoutTransport,
 } from './model-request-timeout';
+import {
+  createProcessTreeRegistry,
+  wrapProcessFactoryWithTreeWatch,
+  wrapTransportWithProcessDeathWatchdog,
+} from './process-death-watchdog';
 // ============================================================================
 // 端口
 // ============================================================================
@@ -250,8 +255,18 @@ export function createNodeCliTransportFactory(
   let openclawGatewayFormNoted = false;
   return (kind: AgentKind): TaskTransportPort => {
     if (isCustomAgentKind(kind)) return unsupportedTransport(kind);
+    // —— 进程树死亡检测的绑定登记处（@since task_1798271535531_83）——
+    //   轮 ↔ 进程的一一对应凭据：工厂包装层把 `handle.pid` 绑到本轮的 token 上，
+    //   护栏包装层凭 token 找到「这一轮拉起的那个进程」⇒ 并发多轮也不串。
+    //   **每个 kind 一份**（transport 按 kind 缓存 ⇒ 同一 kind 的轮次共用这一份登记处）。
+    const treeRegistry = createProcessTreeRegistry();
     const transport = createTransportFor(kind, options.adapterOptions ?? {}, {
-      factory: createNodeProcessFactory({ pidNamespace: true }),
+      // 工厂包一层：拉起成功后登记 pid（**只认本轮 token** ⇒ 死亡取证用的探针命令
+      //   （journalctl / dmesg，走同一个工厂但不带 token）不会被登记进来）。
+      factory: wrapProcessFactoryWithTreeWatch(
+        createNodeProcessFactory({ pidNamespace: true }),
+        treeRegistry
+      ),
       logger: options.logger,
       // 车道画像（@since task_1797497568569_1）：缺省按 LANE_TABLE 查本 kind 的豁免预算
       //   （显式注入可覆盖）。表里没有的 kind（含全部流式通道与自定义段）laneOf 给不出
@@ -313,9 +328,18 @@ export function createNodeCliTransportFactory(
     //   现在的口径：**cgroup 限额只在最终 spawn 组装层介入** ⇒
     //   `kind` / `binary` / `buildArgs` 从原 transport 原样透传（同一个函数引用），
     //   **adapter options 与 argv 合同逐字不变**。
-    return wrapTransportWithWorkerCgroupLimit(guarded, {
+    const cgroupLimited = wrapTransportWithWorkerCgroupLimit(guarded, {
       logger: options.logger,
       ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
+    });
+    // —— 进程树死亡检测（@since task_1798271535531_83 · mission_67）——
+    //   装在**最外层**：它是最后一道兜底 —— 传输层自己都卡住（进程没了、终局事件不来）时，
+    //   由它判死并把这一轮落 failed（死因分类 process_died），走既有失败收尾
+    //   （角色立即空闲 / WIP 名额当场归还 / 排队任务可接力）。
+    //   健康路径逐字不变（事件流原样上送）；判不了（没绑上 pid / 探针读不到）⇒ 一律不判。
+    return wrapTransportWithProcessDeathWatchdog(cgroupLimited, {
+      registry: treeRegistry,
+      ...(options.logger ? { logger: options.logger } : {}),
     });
   };
 }
