@@ -26,6 +26,7 @@ import type { TaskDeliveryContract } from '../../core/types';
 import {
   excludePresetPaths,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
+  selectSideEffectExemptPaths,
 } from '@stratix/task-engine';
 
 import {
@@ -184,6 +185,19 @@ type TaskDeliveryAuditWithScratchExclusions = TaskDeliveryAudit & {
  */
 type TaskDeliveryAuditWithPresetPathExclusions = TaskDeliveryAudit & {
   readonly presetPathExclusions?: readonly string[];
+};
+
+/**
+ * 已知副产物豁免在审计里的留痕字段（@since task_1798322048567_1）。
+ * 仅在**确有排除**时出现，空则不写键 —— 形状不变纪律，同 presetPathExclusions。
+ *
+ * why 必须留痕：收尾恢复面（task-workspace-lifecycle-node）已把命中条目恢复登记基点，
+ * 但 G2 与收尾之间存在窗口（G2 自己跑验收命令 / worker 完成后未立即收尾）⇒ 枚举点仍可能
+ * 看见命中条目。此刻出现 = 副产物改写未恢复或恢复后又写动 —— 审计得看得见剔除了什么，
+ * 否则排除就成了静默吞证据。
+ */
+type TaskDeliveryAuditWithSideEffectExclusions = TaskDeliveryAudit & {
+  readonly sideEffectExclusions?: readonly string[];
 };
 
 /**
@@ -1666,6 +1680,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let toolArtifactExclusions: readonly string[] = [];
     let scratchExclusions: readonly string[] = [];
     let presetPathExclusions: readonly string[] = [];
+    let sideEffectExclusions: readonly string[] = [];
     let nodeModulesSymlink = false;
     try {
       const [tracked, untracked, head, symlink, realNodeModulesDirectory] = await Promise.all([
@@ -1702,6 +1717,22 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         logger(
           `[task-delivery] 预置目录在任务期间被写动——WIP 快照卷入证据，已从交付剔除`
           + `（${input.taskId}）：${presetPathExclusions.join('、')}`,
+        );
+      }
+      // 已知副产物豁免排除（@since task_1798322048567_1）落在枚举点本体：合同登记了
+      // sideEffectExemptPaths（如 pretypecheck→sync:dev-fallback 自动改写的
+      // dev-fallback-manifest.json）⇒ 命中条目从交付 changes 剔除 —— 收尾恢复面已把
+      // 它恢复基点（零动作 ⇒ 零命中），但 G2 自己跑验收命令会再次改写、恢复与枚举之间
+      // 也有窗口 ⇒ 枚举点兜底排除同一批条目，diff 清单不卷副产物。未登记 ⇒ 纯判定件
+      // 原样返回 ⇒ 全链路行为逐字不变（零回归腿）。合同读原始 `input.contract`（不读
+      // 归一产物）：与上一行 presetPaths 同口径。
+      const sideEffectScan = selectSideEffectExemptPaths(changes, input.contract.sideEffectExemptPaths);
+      if (sideEffectScan.hits.length > 0) {
+        changes = [...sideEffectScan.others];
+        sideEffectExclusions = sideEffectScan.hits;
+        logger(
+          `[task-delivery] 已知副产物命中豁免登记——从交付 diff 剔除（${input.taskId}）：`
+            + `${sideEffectExclusions.join('、')}`,
         );
       }
       if (!baseCommit || !headCommit) throw new Error('base/head commit 缺失');
@@ -1796,6 +1827,16 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       } catch (error) {
         logger(`[task-delivery] 落基线探测失败，按无漂移证据继续（${input.taskId}）：${describe(error)}`);
       }
+    }
+
+    // 已知副产物豁免的**差量并集腿**（@since task_1798322048567_1）：枚举点已把命中条目
+    // 剔出 changes，但 G2 自己跑验收命令会再次改写副产物（恢复面不在 G2 链上）⇒
+    // 落基线探测按 diff 重算送审并集时又把它们带回 —— 与 inheritedPaths 同形剔除。
+    // 只从写范围送审剔除、不另写留痕键（sideEffectExclusions 已在枚举点留痕）；
+    // 未登记豁免 ⇒ 集合为空 ⇒ 过滤器零动作 ⇒ 判罚行为逐字不变（零回归腿）。
+    if (sideEffectExclusions.length > 0) {
+      const sideEffectSet = new Set(sideEffectExclusions);
+      writeScopePaths = writeScopePaths.filter((candidate) => !sideEffectSet.has(candidate));
     }
 
     // 脚手架临时目录豁免的**差量并集腿**（@since task_1797609965342_7）：未跟踪腿已在枚举点
@@ -2110,7 +2151,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck
       & TaskDeliveryAuditWithExtraRwChanges & TaskDeliveryAuditWithDerivedScope
       & TaskDeliveryAuditWithWriteScopeAttribution & TaskDeliveryAuditWithPresetPathExclusions
-      & TaskDeliveryAuditWithScopeDecisions & TaskDeliveryAuditWithVerificationEnvironment = {
+      & TaskDeliveryAuditWithSideEffectExclusions & TaskDeliveryAuditWithScopeDecisions & TaskDeliveryAuditWithVerificationEnvironment = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -2137,6 +2178,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(observedUntracked.length > 0 ? { observed_untracked: observedUntracked } : {}),
       ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
       ...(presetPathExclusions.length > 0 ? { presetPathExclusions } : {}),
+      ...(sideEffectExclusions.length > 0 ? { sideEffectExclusions } : {}),
       ...(whitespaceCheck ? { whitespaceCheck } : {}),
       ...(baseStale ? { baseStale } : {}),
       // 验收环境自持（单 A · @since task_1798239073346_14）：**仅在补不齐时**写键
