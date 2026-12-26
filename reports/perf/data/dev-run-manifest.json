@@ -1,0 +1,34 @@
+{
+  "mode": "dev",
+  "run_id": "stratix-perf-dev-20261226-163520-105393",
+  "node_binary": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node",
+  "node_version": "v23.11.1",
+  "repo_root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree",
+  "ports": {
+    "gateway": 7601,
+    "ws": 7602,
+    "vite": 7603
+  },
+  "data_dir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/tmp/perf-runtime/stratix-perf-dev-20261226-163520-105393/data",
+  "log_dir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/tmp/perf-runtime/stratix-perf-dev-20261226-163520-105393/logs",
+  "world_root": "/home/hotjp/Work/stratix-world",
+  "prod_root": null,
+  "start_commands": [
+    "node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/node_modules/tsx/dist/cli.mjs src/stratix-gateway/index.ts (PORT=7601 WS_PORT=7602 DATA_DIR=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/tmp/perf-runtime/stratix-perf-dev-20261226-163520-105393/data)",
+    "node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/scripts/perf/vite-server.mjs (PERF_VITE_PORT=7603 PERF_VITE_CACHE_DIR=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/tmp/perf-runtime/stratix-perf-dev-20261226-163520-105393/vite-cache STRATIX_WORLD_PATH=/home/hotjp/Work/stratix-world)"
+  ],
+  "started_at": "2026-12-26T16:35:20+08:00",
+  "health_ok_at": "2026-12-26T16:35:25+08:00",
+  "health_body": "{\"status\":\"ok\",\"booted\":true,\"version\":\"0.1.3\",\"commit\":\"df795be5ae264f6ee971bd7f852e284ffc760a58\",\"timestamp\":1798274125793,\"adapters\":{\"dsh\":{\"endpoint\":{\"status\":\"ok\"}}}}",
+  "settle_s": 20,
+  "sampled_at": "2026-12-26T16:37:18+08:00",
+  "duration_s": 90,
+  "interval_s": 4,
+  "sample_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/reports/perf/data/dev-rss-cpu.csv",
+  "tree_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/reports/perf/data/dev-tree.csv",
+  "summary_json": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/reports/perf/data/dev-summary.json",
+  "proc_sample_tsv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/reports/perf/data/dev-proc-sample.tsv",
+  "ps_crosscheck_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/reports/perf/data/dev-ps-crosscheck.csv",
+  "proc_tree_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/reports/perf/data/dev-proc-tree.txt",
+  "teardown_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/reports/perf/data/dev-teardown.txt"
+}
