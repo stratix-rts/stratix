@@ -1,0 +1,19 @@
+# 进程树证据 @ 2026-12-26T16:35:50+08:00（仓库既有只读工具 scripts/perf/proc-tree.sh --root <pid> --cmd）
+--- root 105426 ---
+105426 (ppid=1) MainThread :: /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/node_modules
+  105455 (ppid=105426) MainThread :: /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node --require /home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/preflight.cjs --import file:///h
+    105489 (ppid=105455) esbuild :: /home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping 
+    105503 (ppid=105455) esbuild :: /home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping 
+--- root 105427 ---
+105427 (ppid=1) MainThread :: /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798271554008_85/worktree/scripts/perf
+  105467 (ppid=105427) esbuild :: /home/hotjp/Work/stratix-autopilot/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.28.2 --ping 
+--- root 105455 ---
+105455 (ppid=105426) MainThread :: /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node --require /home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/preflight.cjs --import file:///h
+  105489 (ppid=105455) esbuild :: /home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping 
+  105503 (ppid=105455) esbuild :: /home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping 
+--- root 105467 ---
+105467 (ppid=105427) esbuild :: /home/hotjp/Work/stratix-autopilot/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.28.2 --ping 
+--- root 105489 ---
+105489 (ppid=105455) esbuild :: /home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping 
+--- root 105503 ---
+105503 (ppid=105455) esbuild :: /home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping 

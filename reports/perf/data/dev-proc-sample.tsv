@@ -1,0 +1,337 @@
+# tick 2026-12-26T16:12:15+08:00 | scripts/perf/proc-sample.sh --pid 4637 --pid 4639 --pid 4668 --pid 4675 --pid 4982 --pid 4991 --pid 5014 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	4637	1	MainThread	68520	20533	16560	51960	16560	16576	11	0.0
+dev	4639	1	MainThread	178272	123685	116776	61496	116776	116792	11	0.0
+dev	4668	4637	MainThread	250376	197585	192140	58236	192140	192164	12	1.2
+dev	4675	4639	esbuild	250484	245702	240660	9824	240660	240660	25	0.2
+dev	5014	4616	MainThread	54968	13934	10412	44556	10412	10428	11	0.2
+# tick 2026-12-26T16:12:21+08:00 | scripts/perf/proc-sample.sh --pid 4637 --pid 4639 --pid 4668 --pid 4675 --pid 5014 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	4637	1	MainThread	68520	20778	16560	51960	16560	16576	11	0.0
+dev	4639	1	MainThread	155568	100982	94072	61496	94072	94088	11	3.0
+dev	4668	4637	MainThread	232100	179377	173864	58236	173864	173888	12	7.5
+dev	4675	4639	esbuild	250484	245702	240660	9824	240660	240660	25	0.0
+dev	5014	4616	MainThread	55076	14042	10520	44556	10520	10536	11	0.2
+# tick 2026-12-26T16:12:27+08:00 | scripts/perf/proc-sample.sh --pid 4637 --pid 4639 --pid 4668 --pid 4675 --pid 5014 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	4637	1	MainThread	68520	20476	16560	51960	16560	16576	11	0.0
+dev	4639	1	MainThread	155588	100685	94092	61496	94092	94108	11	0.0
+dev	4668	4637	MainThread	232160	179085	173924	58236	173924	173948	12	0.0
+dev	4675	4639	esbuild	250484	245702	240660	9824	240660	240660	25	0.0
+dev	5014	4616	MainThread	55176	13670	10620	44556	10620	10636	11	0.0
+# tick 2026-12-26T16:12:32+08:00 | scripts/perf/proc-sample.sh --pid 4637 --pid 4639 --pid 4668 --pid 4675 --pid 5014 --interval 4 --label dev
+# tick 2026-12-26T16:33:21+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26606	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	196828	142766	135660	61168	135660	135676	11	0.0
+dev	100387	100357	MainThread	213984	161213	155684	58300	155684	155724	14	0.0
+dev	100399	100358	esbuild	41676	34419	31980	9696	31980	31980	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.2
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:33:27+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26605	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	196856	142793	135688	61168	135688	135704	11	0.0
+dev	100387	100357	MainThread	214068	161296	155768	58300	155768	155808	14	0.0
+dev	100399	100358	esbuild	41676	34419	31980	9696	31980	31980	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:33:33+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26605	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	196880	142815	135712	61168	135712	135728	11	0.2
+dev	100387	100357	MainThread	214128	161355	155828	58300	155828	155868	14	0.2
+dev	100399	100358	esbuild	41680	34423	31984	9696	31984	31984	24	0.2
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:33:38+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26606	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	196900	142838	135732	61168	135732	135748	11	0.0
+dev	100387	100357	MainThread	214188	161416	155888	58300	155888	155928	14	0.0
+dev	100399	100358	esbuild	41680	34423	31984	9696	31984	31984	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:33:44+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26604	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	196924	142859	135756	61168	135760	135776	11	0.0
+dev	100387	100357	MainThread	214228	161455	155932	58300	155932	155972	14	0.0
+dev	100399	100358	esbuild	41680	34423	31984	9696	31984	31984	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:33:49+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26606	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	196948	142886	135780	61168	135780	135796	11	0.0
+dev	100387	100357	MainThread	214308	161536	156008	58300	156008	156048	14	0.2
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.2
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:33:54+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	28647	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	196972	145842	135804	61168	135804	135820	11	0.0
+dev	100387	100357	MainThread	214352	164401	156052	58300	156052	156092	14	0.0
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:00+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	28647	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	196996	145866	135828	61168	135828	135844	11	0.2
+dev	100387	100357	MainThread	214444	164493	156144	58300	156144	156184	14	0.2
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:05+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	28647	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	197016	145886	135848	61168	135848	135864	11	0.0
+dev	100387	100357	MainThread	214500	164549	156200	58300	156200	156240	14	0.0
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:10+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	28650	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	197036	145910	135868	61168	135868	135884	11	0.0
+dev	100387	100357	MainThread	214572	164624	156272	58300	156272	156312	14	0.2
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:16+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	28646	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	197056	145926	135892	61168	135892	135908	11	0.0
+dev	100387	100357	MainThread	214620	164673	156324	58300	156324	156364	14	0.0
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:21+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	28646	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	197084	145919	135916	61168	135916	135932	11	0.0
+dev	100387	100357	MainThread	214692	164740	156392	58300	156392	156432	14	0.2
+dev	100399	100358	esbuild	41684	33939	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:26+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26624	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	197104	143522	135936	61168	135936	135952	11	0.0
+dev	100387	100357	MainThread	214732	162393	156432	58300	156432	156472	14	0.0
+dev	100399	100358	esbuild	41684	33939	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:32+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	28646	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	197132	146001	135964	61168	135964	135980	11	0.2
+dev	100387	100357	MainThread	214920	164968	156620	58300	156620	156660	14	0.0
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.2
+dev	100422	100387	esbuild	19368	12434	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	13390	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:37+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26644	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	197152	143664	135984	61168	135984	136000	11	0.0
+dev	100387	100357	MainThread	215008	162714	156708	58300	156708	156748	14	0.2
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:42+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26629	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	197176	143628	136008	61168	136008	136024	11	0.0
+dev	100387	100357	MainThread	215052	162637	156752	58300	156752	156792	14	0.0
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.2
+# tick 2026-12-26T16:34:48+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	100357	1	MainThread	72648	26631	22504	50144	22504	22520	11	0.0
+dev	100358	1	MainThread	197200	143571	136032	61168	136032	136048	11	0.0
+dev	100387	100357	MainThread	215132	162636	156832	58300	156832	156872	14	0.0
+dev	100399	100358	esbuild	41684	34427	31988	9696	31988	31988	24	0.0
+dev	100422	100387	esbuild	19368	14738	10120	9248	10120	10120	11	0.0
+dev	100434	100387	esbuild	20452	15822	10948	9504	10948	10948	23	0.0
+# tick 2026-12-26T16:34:53+08:00 | scripts/perf/proc-sample.sh --pid 100357 --pid 100358 --pid 100387 --pid 100399 --pid 100422 --pid 100434 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+# tick 2026-12-26T16:35:46+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	24954	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198724	143960	136728	61996	136728	136744	11	0.0
+dev	105455	105426	MainThread	224680	171994	166380	58300	166380	166420	14	0.0
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17488	12954	8432	9056	8432	8432	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:35:52+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	24952	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198752	143983	136756	61996	136756	136776	11	0.2
+dev	105455	105426	MainThread	224732	172031	166432	58300	166432	166472	14	0.2
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17488	12954	8432	9056	8432	8432	13	0.2
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:35:57+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	24950	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198776	143983	136780	61996	136780	136796	11	0.0
+dev	105455	105426	MainThread	224800	172069	166500	58300	166500	166540	14	0.0
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17488	12954	8432	9056	8432	8432	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:02+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	24948	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198796	144000	136800	61996	136800	136816	11	0.0
+dev	105455	105426	MainThread	224844	172112	166544	58300	166544	166584	14	0.2
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17488	12954	8432	9056	8432	8432	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:08+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	24950	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198824	144029	136828	61996	136828	136844	11	0.0
+dev	105455	105426	MainThread	224884	172152	166584	58300	166584	166624	14	0.0
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17488	12954	8432	9056	8432	8432	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:13+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	24948	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198844	144047	136848	61996	136848	136864	11	0.2
+dev	105455	105426	MainThread	224932	172199	166632	58300	166632	166672	14	0.0
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.2
+dev	105489	105455	esbuild	17496	12962	8440	9056	8440	8440	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.2
+# tick 2026-12-26T16:36:19+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	24946	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198868	143587	136872	61996	136872	136888	11	0.0
+dev	105455	105426	MainThread	224976	172236	166676	58300	166676	166716	14	0.2
+dev	105467	105427	esbuild	39356	31606	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17496	12962	8440	9056	8440	8440	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:24+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	24947	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198892	143612	136896	61996	136896	136912	11	0.2
+dev	105455	105426	MainThread	225036	172290	166736	58300	166736	166776	14	0.0
+dev	105467	105427	esbuild	39356	31606	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17496	12962	8440	9056	8440	8440	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:29+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	24947	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198912	144081	136916	61996	136916	136932	11	0.0
+dev	105455	105426	MainThread	225088	172344	166788	58300	166788	166828	14	0.0
+dev	105467	105427	esbuild	39356	31617	29660	9696	29660	29660	24	0.2
+dev	105489	105455	esbuild	17496	12962	8440	9056	8440	8440	13	0.2
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:35+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	26945	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198932	147080	136936	61996	136936	136952	11	0.0
+dev	105455	105426	MainThread	225152	175193	166852	58300	166852	166892	14	0.0
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17496	12962	8440	9056	8440	8440	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:40+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	26945	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198956	147104	136960	61996	136960	136976	11	0.0
+dev	105455	105426	MainThread	225204	175245	166904	58300	166904	166944	14	0.0
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17500	12966	8444	9056	8444	8444	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:45+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	26945	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	198980	147128	136984	61996	136984	137000	11	0.0
+dev	105455	105426	MainThread	225272	175313	166972	58300	166972	167012	14	0.0
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17500	12966	8444	9056	8444	8444	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:51+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	26945	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	199000	147148	137004	61996	137004	137020	11	0.2
+dev	105455	105426	MainThread	225452	175492	167152	58300	167152	167192	14	0.2
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17500	12966	8444	9056	8444	8444	13	0.2
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:36:56+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	26944	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	199028	147176	137032	61996	137032	137048	11	0.0
+dev	105455	105426	MainThread	225492	175536	167196	58300	167196	167236	14	0.2
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17512	12978	8456	9056	8456	8456	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:37:01+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	26944	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	199048	147196	137052	61996	137052	137068	11	0.0
+dev	105455	105426	MainThread	225568	175608	167268	58300	167268	167308	14	0.0
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17520	12986	8464	9056	8464	8464	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:37:07+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	26943	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	199072	147219	137076	61996	137076	137092	11	0.0
+dev	105455	105426	MainThread	225612	175652	167312	58300	167312	167352	14	0.2
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17520	12986	8464	9056	8464	8464	13	0.0
+dev	105503	105455	esbuild	20964	16430	11460	9504	11460	11460	23	0.0
+# tick 2026-12-26T16:37:12+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dev	105426	1	MainThread	70696	26946	20880	49816	20880	20896	11	0.0
+dev	105427	1	MainThread	199096	147245	137100	61996	137100	137116	11	0.0
+dev	105455	105426	MainThread	225668	175709	167368	58300	167368	167408	14	0.0
+dev	105467	105427	esbuild	39356	32099	29660	9696	29660	29660	24	0.0
+dev	105489	105455	esbuild	17520	12986	8464	9056	8464	8464	13	0.0
+dev	105503	105455	esbuild	20968	16434	11464	9504	11464	11464	23	0.0
+# tick 2026-12-26T16:37:17+08:00 | scripts/perf/proc-sample.sh --pid 105426 --pid 105427 --pid 105455 --pid 105467 --pid 105489 --pid 105503 --interval 4 --label dev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
