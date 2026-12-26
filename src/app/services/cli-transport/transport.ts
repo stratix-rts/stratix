@@ -602,6 +602,34 @@ export interface SpawnOptions {
    */
   readonly sessionId?: string | null;
   /**
+   * **本轮实际用的独占会话 id 回执**（@since task_1798275970352_96）——
+   *   runtime 在 `prepare` **之后**把**生效的那份**独占会话 id 交给这个钩子。
+   *
+   * ============ 为什么需要这个钩子（真机事故实证）============
+   *   「本轮实际用的会话 id」常常**不是调用方给的那个**：
+   *   openclaw adapter 的 `prepare` 在「无 sessionId 且无 agentId」时**自己种一个 uuid**
+   *   （task_055 的会话隔离策略：避免裸 `agent` 命令落到 gateway 主会话）⇒
+   *   调用方手里的 `sessionId` 是 `null`，而真正跑起来的那条会话是
+   *   `--session-id <prepare 种的那个 uuid>`。
+   *   谁站在传输层**之上**看（请求级超时护栏这类包装层），手里只有调用方给的那份
+   *   ⇒ 拿到 `null` ⇒ 「本轮独占会话 id」这条活性证据**整条断链**：
+   *   护栏在传输层之上拿不到 id ⇒ 会话事件流那一级**整级缺席**（连 unknown 都不是）
+   *   ⇒ 一个正在读文件、事件流持续推进的健康 openclaw worker 被判死
+   *   （真机事故 task_1798268852485_80：两轮尝试各被 180s 零产出误杀）。
+   *   ⇒ 回执是这条链的**唯一补法**：生效的那份 id 只有 runtime（prepare 之后）知道。
+   *
+   * ============ 口径 ============
+   *   - runtime 在 `prepare` 之后、拉起进程之前调用**一次**；
+   *   - 参数 = **生效的**独占会话 id；**没有**独占会话（按 agent 路由的形态 /
+   *     openclaw 的 exec 形态）⇒ `null`
+   *     （`null` 是「本轮确定没有独占会话」的答复，**不是**「还没知道」——
+   *      两者要分得开：前者是「这一级无流可查」，后者是「等一会儿再说」）；
+   *   - 钩子抛错 ⇒ runtime 吞掉（只记日志）—— 钩子坏了不许把 spawn 链带崩；
+   *   - 钩子缺席 ⇒ 调用方拿不到这个事实（**增强缺席 = 零行为变更**，
+   *     与 `workspace` / `onIdleCheck` 同一条既有先例）。
+   */
+  readonly onLaunchSessionId?: (sessionId: string | null) => void;
+  /**
    * 本轮运行 id（@since task_1797448002479_1，Agent 兼容 P0-4 / AGENT-COMPAT §7.4）——
    *   调用方注入的本轮标识，贯穿该轮全部事件（`runId` 字段）与受理回执。
    *

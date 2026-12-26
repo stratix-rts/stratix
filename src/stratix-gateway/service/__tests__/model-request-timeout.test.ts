@@ -45,7 +45,21 @@ type SpawnScript =
   /** 挂住不动，直到被 abort（模拟模型请求挂起）。 */
   | { readonly kind: 'hang' }
   /** 等一会儿再吐这批事件（模拟「慢但在产出」）。 */
-  | { readonly kind: 'delay'; readonly ms: number; readonly events: readonly TransportEvent[] };
+  | { readonly kind: 'delay'; readonly ms: number; readonly events: readonly TransportEvent[] }
+  /**
+   * **会话在推进、但桥不转发**（真机事故形态 @since task_1798275970352_96）：
+   *   传输层回执一个「本轮生效的独占会话 id」（模拟 adapter 的 `prepare` 种出 uuid），
+   *   全程**不吐任何输出事件**（openclaw 是缓冲通道：stdout 到进程退出才吐），
+   *   挂到 `hangMs` 或被 abort 为止。
+   *
+   * `reportLaunchSessionId` = false ⇒ 模拟「传输层没回执」（回执缺席 ⇒ 增强缺席 = 零行为变更）。
+   */
+  | {
+      readonly kind: 'session-advancing';
+      readonly launchSessionId: string;
+      readonly hangMs: number;
+      readonly reportLaunchSessionId?: boolean;
+    };
 
 interface Call {
   readonly prompt: string;
@@ -76,6 +90,31 @@ function fakeTransport(scripts: readonly SpawnScript[]): {
               setTimeout(resolve, script.ms);
             });
             for (const event of script.events) yield event;
+            return;
+          }
+          if (script.kind === 'session-advancing') {
+            // 传输层回执「本轮生效的独占会话 id」（= adapter 的 prepare 之后的那份）。
+            if (script.reportLaunchSessionId !== false) {
+              options?.onLaunchSessionId?.(script.launchSessionId);
+            }
+            const signal = options?.signal;
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, script.hangMs);
+              signal?.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+            if (signal?.aborted === true) {
+              // 收尸后的终局：runtime 走的是「被人取消」口径（护栏会把它改写成超时终局）。
+              yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+              return;
+            }
+            yield { type: 'done', exitCode: 0, text: '干完了', sessionId: script.launchSessionId };
             return;
           }
           // 挂起：等 abort（护栏到点会 abort）。
@@ -119,6 +158,36 @@ const NEW_COMMIT_PROBE: WorkspaceGitActivityProbe = () => ({
 
 /** 会话事件流探针：读不到（= 没有独占会话 id 时的常态）。 */
 const NO_SESSION_PROBE: SessionEventLivenessProbe = () => null;
+
+/**
+ * 记录护栏问过哪个会话 id 的探针（@since task_1798275970352_96）。
+ *
+ * `alive` = true  ⇒ 会话事件流**在推进**（最近事件就是此刻）⇒ ②级判活；
+ * `alive` = false ⇒ 会话事件流**陈旧**（最近事件在十分钟前）⇒ ②级判死（真死路径）。
+ */
+function recordingSessionProbe(input: {
+  readonly alive: boolean;
+  readonly seen: string[];
+}): SessionEventLivenessProbe {
+  return (query) => {
+    input.seen.push(query.launchSessionId ?? '');
+    return {
+      lastEventAtMs: input.alive ? Date.now() : Date.now() - 10 * 60 * 1000,
+      source: 'openclaw-audit:/fake/openclaw.sqlite#' + (query.launchSessionId ?? ''),
+    };
+  };
+}
+
+/**
+ * 断言「④号信号问的**只有**那一个会话 id」。
+ *
+ * why 不是「恰好问了一次」：护栏每拍（deadline）都重判一次（产出是可恢复的 ⇒ 不能一判死）
+ *   ⇒ 探针会被问多次；钉的是「问的**是谁**」，不是「问了几次」。
+ */
+function expectOnlySession(seen: readonly string[], sessionId: string): void {
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.every((asked) => asked === sessionId)).toBe(true);
+}
 
 describe('模型请求级超时护栏：适用范围', () => {
   it('只管 openclaw 型执行体（别的 kind 逐字不变）', () => {
@@ -271,8 +340,7 @@ describe('模型请求级超时护栏：挂起 ⇒ 重试一次 ⇒ 主动 fail-
   });
 });
 
-describe('模型请求级超时护栏：预热降级信号（合同验收③）', () => {
-  it('预热 ping 没拿到回复 ⇒ 后续请求超时不重试（不进第二次执行）且明确记因', async () => {
+describe('模型请求级超时护栏：预热降级信号（合同验收③）', () => {  it('预热 ping 没拿到回复 ⇒ 后续请求超时不重试（不进第二次执行）且明确记因', async () => {
     const { transport, calls } = fakeTransport([
       // 预热探针：报败（没有 message 事件 ⇒ 降级信号置位）。
       { kind: 'events', events: [{ type: 'error', message: '预热 ping 失败：端点不可达', code: 'cli_error' }] },
@@ -304,5 +372,141 @@ describe('模型请求级超时护栏：预热降级信号（合同验收③）'
     expect(failure.message).toContain('模型请求超时');
     expect(failure.message).toContain('预热');
     expect(failure.message).toContain('不再重试');
+  });
+});
+
+// ============================================================================
+// ④号信号「会话事件推进」必须接的是**真实执行会话**
+// （@since task_1798275970352_96 · 真机事故 task_1798268852485_80 的修复单）
+// ============================================================================
+
+describe('模型请求级超时护栏：会话事件推进必须来自真实执行会话', () => {
+  it('子会话持续推进但桥不转发 ⇒ 不得判超时（本轮照常收场）', async () => {
+    // 真机事故形态：openclaw 是缓冲通道 ⇒ stdout 一个字节都不吐；
+    //   而子会话在 openclaw 状态库里持续写活动事件（实测每 4–13s 一条）⇒
+    //   修复前的护栏拿不到「本轮生效的会话 id」⇒ ④号信号整级缺席 ⇒
+    //   180s 零产出 ⇒ 把一个正在读文件的健康 worker 判死。
+    const seen: string[] = [];
+    const { transport } = fakeTransport([
+      { kind: 'session-advancing', launchSessionId: 'sess_planted_1', hangMs: 150 },
+    ]);
+    const wrapped = wrapModelRequestTimeoutTransport(transport, {
+      timeoutMs: 30,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: recordingSessionProbe({ alive: true, seen }),
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE })) out.push(event);
+
+    // 不得出现超时终局；本轮照常收场。
+    expect(out.map((event) => event.type)).toEqual(['done']);
+    // 且 ④号信号问的必须是**传输层回执的那份**会话 id（不是调用方给的 null）。
+    expectOnlySession(seen, 'sess_planted_1');
+  });
+
+  it('确无会话推进 ⇒ 仍按现行超时 fail-fast（真死路径零放宽）', async () => {
+    const seen: string[] = [];
+    const { transport, calls } = fakeTransport([
+      { kind: 'session-advancing', launchSessionId: 'sess_dead_1', hangMs: 10_000 },
+    ]);
+    const wrapped = wrapModelRequestTimeoutTransport(transport, {
+      timeoutMs: 30,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: recordingSessionProbe({ alive: false, seen }),
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE })) out.push(event);
+
+    // 首轮 + 1 次重试 = 两轮 spawn；终局是带死亡来源链的 timeout error。
+    expect(calls).toHaveLength(2);
+    expect(out).toHaveLength(1);
+    const failure = out[0];
+    if (failure?.type !== 'error') throw new Error('应当是 error 事件');
+    expect(failure.code).toBe('timeout');
+    expect(failure.message).toContain('模型请求超时');
+    const chain = JSON.parse(failure.deathChain ?? '{}') as { readonly cat?: string };
+    expect(chain.cat).toBe(MODEL_REQUEST_TIMEOUT_DEATH_CATEGORY);
+    // ④号信号确实被问了（问的是本轮那份会话 id），且答「不推进」⇒ 判死。
+    expectOnlySession(seen, 'sess_dead_1');
+  });
+
+  it('没有独占会话 id ⇒ ④号信号整级缺席（不是「问了没推进」）⇒ 照旧 fail-fast', async () => {
+    // 这正是事故那次的形状：护栏拿不到 id ⇒ 连探针都没问 ⇒
+    //   只剩「输出事件 / 工作区变更」两个信号 ⇒ 零产出 ⇒ 判死。
+    // 修复**不许**顺带把这一格放宽（fail closed 逐字不变）。
+    const seen: string[] = [];
+    const { transport, calls } = fakeTransport([{ kind: 'hang' }]);
+    const wrapped = wrapModelRequestTimeoutTransport(transport, {
+      timeoutMs: 30,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: recordingSessionProbe({ alive: true, seen }),
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE })) out.push(event);
+
+    expect(calls).toHaveLength(2);
+    expect(out).toHaveLength(1);
+    const failure = out[0];
+    if (failure?.type !== 'error') throw new Error('应当是 error 事件');
+    expect(failure.code).toBe('timeout');
+    // 探针一次都没被问（没有会话 id ⇒ 这一级压根不存在）。
+    expect(seen).toEqual([]);
+  });
+
+  it('重试那一轮是新会话 ⇒ ④号信号必须跟着换到新会话 id', async () => {
+    const seen: string[] = [];
+    const { transport, calls } = fakeTransport([
+      // 首轮：没有独占会话 id ⇒ 判死 ⇒ 触发重试。
+      { kind: 'hang' },
+      // 重试：传输层回执**新**会话 id（重试不续上一轮的会话）。
+      { kind: 'session-advancing', launchSessionId: 'sess_planted_2', hangMs: 150 },
+    ]);
+    const wrapped = wrapModelRequestTimeoutTransport(transport, {
+      timeoutMs: 30,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: recordingSessionProbe({ alive: true, seen }),
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE })) out.push(event);
+
+    expect(calls).toHaveLength(2);
+    // 重试那一轮照常收场（不产生失败终局）。
+    expect(out.map((event) => event.type)).toEqual(['done']);
+    // ④号信号问的是重试那一轮自己的会话 id。
+    expectOnlySession(seen, 'sess_planted_2');
+  });
+
+  it('调用方自己给了会话 id ⇒ 没有回执也照样用它（回执是补充，不是替代）', async () => {
+    const seen: string[] = [];
+    const { transport } = fakeTransport([
+      {
+        kind: 'session-advancing',
+        launchSessionId: 'sess_never_reported',
+        hangMs: 150,
+        reportLaunchSessionId: false,
+      },
+    ]);
+    const wrapped = wrapModelRequestTimeoutTransport(transport, {
+      timeoutMs: 30,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: recordingSessionProbe({ alive: true, seen }),
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE, sessionId: 'sess_caller' })) {
+      out.push(event);
+    }
+
+    expect(out.map((event) => event.type)).toEqual(['done']);
+    expectOnlySession(seen, 'sess_caller');
   });
 });

@@ -205,6 +205,28 @@ export function wrapModelRequestTimeoutTransport<T extends TaskTransportPort>(
           else upstream.addEventListener('abort', onUpstreamAbort, { once: true });
         }
         const startedAt = now();
+        /**
+         * **本轮实际用的独占会话 id**（@since task_1798275970352_96）——
+         *   「会话事件推进」这一级活性证据要按它查（openclaw 的②级读口按会话 uuid 查）。
+         *
+         * ============ 为什么不能只信 `options0.sessionId`（真机事故实证）============
+         *   本护栏站在**传输层之上**：它手里的 `options0.sessionId` 是**调用方给的那份**
+         *   （普通首发 = `null`；重试更是被本模块显式置 `null`）。
+         *   而真正跑起来的那条会话，是 openclaw adapter 的 `prepare` **自己种的 uuid**
+         *   （`--session-id <uuid>`）—— 生效的那份只有传输层（prepare 之后）知道。
+         *   ⇒ 修复前本护栏拿到的一直是 `null` ⇒ ④号信号**整级缺席**
+         *     （连 unknown 都不是 —— 是「压根没查」）⇒ 一个正在读文件、
+         *     会话事件流持续推进的健康 openclaw worker 被判成「零产出」并误杀
+         *     （真机事故 task_1798268852485_80：两轮尝试各被 180s 零产出误杀）。
+         *   ⇒ 补法 = 传输层把**生效的**那份回执上来（`SpawnOptions.onLaunchSessionId`），
+         *     本护栏接住（每次尝试各自接住 —— 重试是新会话，id 也换新的）。
+         */
+        let launchSessionId: string | null =
+          typeof options0.sessionId === 'string' && options0.sessionId.length > 0
+            ? options0.sessionId
+            : null;
+        /** 回执到过了吗（`null` 既可能是「本轮确定没有独占会话」，也可能是「还没知道」——两者要分得开）。 */
+        let launchSessionIdReported = false;
         /** 见过输出事件（message / tool_use）—— 产出信号之一。 */
         let sawOutputEvent = false;
         /** 截止时刻到点（= 本轮被护栏判成「模型请求挂起」）。 */
@@ -234,10 +256,8 @@ export function wrapModelRequestTimeoutTransport<T extends TaskTransportPort>(
             workspace,
             agentKind,
             cwd: options0.cwd ?? null,
-            launchSessionId:
-              typeof options0.sessionId === 'string' && options0.sessionId.length > 0
-                ? options0.sessionId
-                : null,
+            launchSessionId,
+            launchSessionIdReported,
             sinceMs: startedAt,
             nowMs: now(),
             freshnessWindowMs: windowMs,
@@ -271,6 +291,22 @@ export function wrapModelRequestTimeoutTransport<T extends TaskTransportPort>(
             signal: controller.signal,
             // 重试**不续**上一轮那可能已经挂死的会话（resume 一个挂死的会话只会再挂一次）。
             ...(attempt > 0 ? { sessionId: null } : {}),
+            // —— 独占会话 id 回执（@since task_1798275970352_96）——
+            //   传输层在 prepare 之后把**生效的**那份会话 id 报上来 ⇒ ④号信号接的是
+            //   「本轮真正在跑的那条会话」，不是调用方给的那份（可能压根是 null）。
+            //   调用方自己挂的钩子（若有）也照常叫（不吞掉它的语义）。
+            onLaunchSessionId: (sessionId: string | null): void => {
+              launchSessionIdReported = true;
+              launchSessionId = sessionId;
+              const upstreamHook = options0.onLaunchSessionId;
+              if (upstreamHook !== undefined) {
+                try {
+                  upstreamHook(sessionId);
+                } catch {
+                  /* 调用方的钩子抛错不许带崩本护栏 */
+                }
+              }
+            },
           })) {
             if (event.type === 'message' || event.type === 'tool_use') sawOutputEvent = true;
             if (typeof event.seq === 'number') lastSeq = event.seq;
@@ -404,6 +440,7 @@ function readProductionEvidence(input: {
   readonly agentKind: AgentKind;
   readonly cwd: string | null;
   readonly launchSessionId: string | null;
+  readonly launchSessionIdReported: boolean;
   readonly sinceMs: number;
   readonly nowMs: number;
   readonly freshnessWindowMs: number;
@@ -449,6 +486,9 @@ function readProductionEvidence(input: {
   }
 
   // —— ④ 会话事件流推进（只在有独占会话 id 时才有得读）——
+  //   why 这里查的是**生效的**那份会话 id（`launchSessionId`）：调用方给的那份可能是 null
+  //   （普通首发 / 重试），而真正在跑的那条会话是 adapter 的 prepare 种出来的 uuid
+  //   —— 查错 id ⇒ 这一级查不到本轮的活跃事件 ⇒ 把健康 worker 判成零产出（真机事故）。
   if (input.launchSessionId !== null) {
     try {
       const tier = classifySessionEventLiveness(
@@ -477,7 +517,18 @@ function readProductionEvidence(input: {
     }
   }
 
-  if (!produced) details.push('无输出事件 / 无工作区变更 / 会话事件未推进');
+  if (!produced) {
+    // why 区分「查了没推进」与「压根没查」：事故那次的日志写的是「会话事件未推进」，
+    //   实际是**压根没查**（本护栏拿不到独占会话 id）—— 文案与事实不符 ⇒
+    //   复盘时被这条文案带偏（误以为是②级读口瞎了）。文案要说准事实（@since task_1798275970352_96）。
+    details.push(
+      input.launchSessionId !== null
+        ? '无输出事件 / 无工作区变更 / 会话事件未推进'
+        : input.launchSessionIdReported
+          ? '无输出事件 / 无工作区变更 / 本轮没有独占会话（会话事件流这一级无流可查）'
+          : '无输出事件 / 无工作区变更 / 会话事件流未接入（尚未拿到本轮的独占会话 id）',
+    );
+  }
   return { produced, readable, details };
 }
 

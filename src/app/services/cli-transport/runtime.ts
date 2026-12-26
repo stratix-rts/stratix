@@ -1137,6 +1137,34 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         return;
       }
     }
+    /**
+     * 本任务**独占的远端会话 id**（@since task_1796765158931_4）—— 终止后中止远端执行体时用的就是它。
+     *
+     * why 另记一份而不复用下面的 `sessionId`：`sessionId` 会被输出里的 session 事件改写（applySession），
+     *   那是 CLI **回报**的会话标识，各家命名空间不同（uuid / sessionKey 都有可能）——
+     *   中止命令必须瞄准**这条命令是用哪个 id 起的**（`--session-id` 那个值），不能拿回报值去拼。
+     * why 空串按「没有」处理：没有独占会话就没法安全中止 —— 绝不去中止别人的会话。
+     *
+     * why 算在**这里**（prepare 之后）而不是下面事件流那段（@since task_1798275970352_96）：
+     *   `prepare` 可能**改写**会话 id（openclaw 在「无 sessionId 且无 agentId」时自己种一个 uuid）⇒
+     *   「生效的那份」只有 prepare 之后才知道。传输层**之上**的包装层
+     *   （请求级超时护栏）手里只有调用方给的那份（可能是 null）⇒ 活性证据整条断链
+     *   （真机事故 task_1798268852485_80：健康 worker 被 180s 零产出误杀）。
+     */
+    const launchSessionId =
+      typeof effective.sessionId === 'string' && effective.sessionId.length > 0
+        ? effective.sessionId
+        : null;
+    // —— 独占会话 id 回执（@since task_1798275970352_96）——
+    //   把「生效的那份」告诉传输层之上的调用方（护栏据此接上会话事件流那一级活性证据）。
+    //   钩子抛错 ⇒ 吞掉（只记日志）：回执坏了不许把 spawn 链带崩（增强缺席 = 零行为变更）。
+    if (typeof effective.onLaunchSessionId === 'function') {
+      try {
+        effective.onLaunchSessionId(launchSessionId);
+      } catch (error) {
+        logger(`[cli-transport] 独占会话 id 回执失败（忽略，不影响本轮）：${describe(error)}`);
+      }
+    }
 
     // —— 拉起子进程 ——
     let handle: ReturnType<ProcessFactory>;
@@ -1701,18 +1729,6 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     }
     let lastText: string | null = null;
     let sessionId: string | null = effective.sessionId ?? null;
-    /**
-     * 本任务**独占的远端会话 id**（@since task_1796765158931_4）—— 终止后中止远端执行体时用的就是它。
-     *
-     * why 另记一份而不复用下面的 `sessionId`：`sessionId` 会被输出里的 session 事件改写（applySession），
-     *   那是 CLI **回报**的会话标识，各家命名空间不同（uuid / sessionKey 都有可能）——
-     *   中止命令必须瞄准**这条命令是用哪个 id 起的**（`--session-id` 那个值），不能拿回报值去拼。
-     * why 空串按「没有」处理：没有独占会话就没法安全中止 —— 绝不去中止别人的会话。
-     */
-    const launchSessionId =
-      typeof effective.sessionId === 'string' && effective.sessionId.length > 0
-        ? effective.sessionId
-        : null;
     /** 已经报错过就不要再补 done —— 「失败」与「正常结束」是两种语义，不能同时出现。 */
     let failed = false;
     /**
