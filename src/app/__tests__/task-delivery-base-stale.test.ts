@@ -6,6 +6,7 @@ import path from 'path';
 import {
   BASE_STALE_EXCLUDED_CODE,
   BASE_STALE_RESOLVED_CODE,
+  baseStaleExclusionIsEvidenced,
   baseStaleNotice,
 } from '../services/task-delivery-base-stale';
 import { BASE_STALE_DISK_SHORT_CODE } from '../services/task-delivery-base-stale-disk';
@@ -56,8 +57,15 @@ interface StaleFixture {
 /**
  * 夹具（拓扑同生产）：源检出（master）+ 一条交付工作树（linked worktree，从旧基线长出）。
  * master 上的修复提交 = 写下 `FIXED` 标记文件（验收命令据此判红绿）。
+ *
+ * `dirtyDelivery` = 复演**事故 task_1798265281839_67 的交付形态**：worker 的交付物**没提交**
+ *   （门禁跑的时候交付还在工作区里 ⇒ 复核并基线后必须把这份现场一并落成证据，
+ *   否则审计里记的树哈希指向的是 master 的树、不是复跑实际跑的那棵树）。
  */
-async function makeFixture(prefix: string): Promise<StaleFixture> {
+async function makeFixture(
+  prefix: string,
+  options: { readonly dirtyDelivery?: boolean } = {},
+): Promise<StaleFixture> {
   const parent = path.join(REPO_ROOT, 'tmp');
   await fs.mkdir(parent, { recursive: true });
   const sourceRoot = await fs.mkdtemp(path.join(parent, prefix));
@@ -81,8 +89,10 @@ async function makeFixture(prefix: string): Promise<StaleFixture> {
     '# 测量口径（本次交付）\n',
     'utf8',
   );
-  git(deliveryCwd, ['add', '-A']);
-  git(deliveryCwd, ['commit', '-m', 'worker delivery']);
+  if (!options.dirtyDelivery) {
+    git(deliveryCwd, ['add', '-A']);
+    git(deliveryCwd, ['commit', '-m', 'worker delivery']);
+  }
 
   // 集成分支推进 B：写下 FIXED 标记（= master 修掉了验收命令要撞的那条红线）。
   await fs.writeFile(path.join(sourceRoot, 'FIXED'), 'master fixed the red line\n', 'utf8');
@@ -376,5 +386,212 @@ describe('基线漂移复核的磁盘预检与失败归类', () => {
     } finally {
       await destroyFixture(fixture);
     }
+  });
+});
+
+/**
+ * 集成层守卫：**并基线的 git 证据**（@since task_1798278306812_102 · 事故 task_1798265281839_67）。
+ *
+ * 事故形状：复核在**临时 worktree** 里并基线、复跑，结束时把临时 worktree 删了 ⇒
+ *   仓库里**一点痕迹都没留下**；审计里只剩一串 `mergedHead`，而快进合并时它与 `masterHead`
+ *   同一个 sha ⇒ 从审计上根本分不清「并基线真发生了」与「没并过 / 快进到集成分支头」。
+ *   于是「基线漂移已排除（base_stale_excluded）」可以是**零 git 证据**的断言 —— 审计失真。
+ *
+ * 钉住的裁决：
+ *   ① 复跑仍红 ⇒ 落 base_stale_excluded，**且**带可复核的 git 证据（合并提交 + 树哈希 +
+ *      父提交 + 留在仓里的证据引用）；
+ *   ② 交付**未提交**（事故形态）⇒ 证据里的树哈希指向**复跑实际跑的那棵树**（含未提交现场）；
+ *   ③ 证据落不下来 ⇒ 死因保持基线相关分类（unavailable），**不得**断言「已排除」；
+ *   ④ 纯契约面：没有证据的 excluded ⇒ 人话出口不许说「已排除」。
+ *
+ * 真机口径（不 mock git）：夹具仍是**真 git 仓 + 真 worktree + 真命令**；证据的每个字段
+ *   都拿 `git rev-parse` / `git show` 当场复核过。
+ */
+describe('并基线复跑的 git 证据（base_stale_excluded 必须有证据）', () => {
+  it('复跑仍红 ⇒ 落 base_stale_excluded，且带可复核的 git 证据（合并提交 + 树哈希 + 证据引用）', async () => {
+    const fixture = await makeFixture('base-stale-evidence-');
+    try {
+      const result = await review(fixture, 'task-stale-evidence', {
+        ...CONTRACT,
+        verificationCommands: [ALWAYS_RED_COMMAND],
+      });
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('verification_failed');
+      const baseStale = result.audit.baseStale;
+      expect(baseStale?.code).toBe(BASE_STALE_EXCLUDED_CODE);
+      const merge = baseStale?.merge;
+      expect(merge).toBeTruthy();
+      // 合并提交与树哈希都在（不是空串）。
+      expect(merge?.mergedHead).toMatch(/^[0-9a-f]{40}$/);
+      expect(merge?.mergedTree).toMatch(/^[0-9a-f]{40}$/);
+      // **真合并提交**：两个父（交付头 + 集成分支头）⇒ 不再与 masterHead 同 sha
+      //   （旧口径下快进合并的 mergedHead === masterHead ⇒ 分不清并没并过）。
+      expect(merge?.mergedParents.length).toBe(2);
+      expect(merge?.mergedParents).toContain(fixture.masterHead);
+      expect(merge?.mergedParents).toContain(git(fixture.deliveryCwd, ['rev-parse', 'HEAD']));
+      expect(merge?.mergedHead).not.toBe(fixture.masterHead);
+      // 两侧血统都在复核现场里（合并真把两边合到一起了）。
+      expect(merge?.deliveryHeadIncluded).toBe(true);
+      expect(merge?.integrationHeadIncluded).toBe(true);
+      // 证据引用**留在仓里**：临时 worktree 用完即删，证据仍追得回（git rev-parse 得到同一个 sha）。
+      expect(merge?.evidenceRef).toBeTruthy();
+      expect(git(fixture.sourceRoot, ['rev-parse', merge!.evidenceRef!])).toBe(merge?.evidenceCommit);
+      // 树哈希对得上 git 事实。
+      expect(git(fixture.sourceRoot, ['rev-parse', `${merge!.mergedHead}^{tree}`])).toBe(merge?.mergedTree);
+      // 人话出口带着 git 指针（失败原因里能一眼看到复核现场是哪棵树）。
+      const notice = baseStaleNotice(baseStale);
+      expect(notice).toContain('基线漂移已排除');
+      expect(notice).toContain(merge!.mergedHead.slice(0, 8));
+      // 既有语义不动：复跑仍红 ⇒ failed，且**复跑留档**（首跑红 + 复跑红都在档）。
+      expect(baseStale?.recheck.every((record) => record.reran)).toBe(true);
+      const written = JSON.parse(
+        await fs.readFile(
+          path.join(REPO_ROOT, 'tmp', 'task-artifacts', 'task-stale-evidence', 'gates', 'delivery.json'),
+          'utf8',
+        ),
+      ) as { verification?: readonly { rerun?: { exitCode: number } }[] };
+      expect(written.verification?.some((record) => record.rerun !== undefined)).toBe(true);
+    } finally {
+      await destroyFixture(fixture);
+    }
+  });
+
+  it('交付未提交（事故形态）⇒ 证据里的树哈希指向复跑实际跑的那棵树（含未提交现场）', async () => {
+    const fixture = await makeFixture('base-stale-evidence-dirty-', { dirtyDelivery: true });
+    try {
+      const result = await review(fixture, 'task-stale-evidence-dirty', {
+        ...CONTRACT,
+        verificationCommands: [ALWAYS_RED_COMMAND],
+      });
+      expect(result.audit.baseStale?.code).toBe(BASE_STALE_EXCLUDED_CODE);
+      const merge = result.audit.baseStale?.merge;
+      // 现场是脏的 ⇒ 复核现场落成了提交（sceneHead/sceneTree 都在）。
+      expect(merge?.sceneHead).toBeTruthy();
+      expect(merge?.sceneTree).toMatch(/^[0-9a-f]{40}$/);
+      expect(git(fixture.sourceRoot, ['rev-parse', `${merge!.sceneHead!}^{tree}`])).toBe(merge?.sceneTree);
+      // 那棵树确实带着交付的未提交内容（= 复跑命令实际跑的那棵树）。
+      expect(git(fixture.sourceRoot, ['show', `${merge!.sceneHead}:reports/perf/measure.md`]))
+        .toContain('本次交付');
+      // 并基线提交的树 ≠ 复跑现场的树 —— 旧口径记的正是**前者**（master 的树），不是复跑的那棵。
+      expect(merge?.sceneTree).not.toBe(merge?.mergedTree);
+      // 证据引用可复核。
+      expect(git(fixture.sourceRoot, ['rev-parse', merge!.evidenceRef!])).toBe(merge?.evidenceCommit);
+    } finally {
+      await destroyFixture(fixture);
+    }
+  });
+
+  it('证据落不进仓库 ⇒ 死因保持基线相关分类，不得断言「已排除」', async () => {
+    const fixture = await makeFixture('base-stale-evidence-missing-');
+    const refsDir = path.join(fixture.sourceRoot, '.git', 'refs');
+    try {
+      // 让证据引用写不进去（refs 目录只读）⇒ 复核拿不到可追溯的 git 证据。
+      await fs.chmod(refsDir, 0o500);
+      const result = await review(fixture, 'task-stale-evidence-missing', {
+        ...CONTRACT,
+        verificationCommands: [ALWAYS_RED_COMMAND],
+      });
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('verification_failed');
+      const baseStale = result.audit.baseStale;
+      // 不得断言「已排除」：死因保持基线相关分类。
+      expect(baseStale?.code).not.toBe(BASE_STALE_EXCLUDED_CODE);
+      expect(baseStale?.code).toBe('base_stale_unavailable');
+      const notice = baseStaleNotice(baseStale);
+      expect(notice).toContain('判不了');
+      expect(notice).not.toContain('已排除');
+      // 合并过了 ⇒ 合并事实仍留痕（证据缺哪一环写进 reason）。
+      expect(baseStale?.merge?.mergedHead).toBeTruthy();
+      expect(baseStale?.merge?.evidenceCommit).toBeNull();
+    } finally {
+      await fs.chmod(refsDir, 0o700).catch(() => undefined);
+      await destroyFixture(fixture);
+    }
+  });
+
+  it('证据留不进仓库但复跑通过 ⇒ 仍判 passed（救回健康交付不因留痕手段失效被卡住）', async () => {
+    const fixture = await makeFixture('base-stale-evidence-rescue-');
+    const refsDir = path.join(fixture.sourceRoot, '.git', 'refs');
+    try {
+      await fs.chmod(refsDir, 0o500);
+      const result = await review(fixture, 'task-stale-evidence-rescue');
+      // 复跑在忠实合并后的现场上跑绿了 ⇒ 本单不判 failed（既有语义逐字不变）。
+      expect(result.status).toBe('passed');
+      expect(result.failureCode).toBeNull();
+      expect(result.audit.baseStale?.code).toBe(BASE_STALE_RESOLVED_CODE);
+    } finally {
+      await fs.chmod(refsDir, 0o700).catch(() => undefined);
+      await destroyFixture(fixture);
+    }
+  });
+});
+
+/**
+ * 纯契约面守卫：**「已排除」这句断言必须自带 git 证据**（@since task_1798278306812_102）。
+ *
+ * why 单独立一条：产出侧（复核本体）已经保证「excluded 只在证据成立时落」，但人话出口
+ *   （失败原因 / 任务回执）是**给人看的那一句** —— 它必须自己对得上证据，
+ *   任何别的产出者把码写成 excluded 而没带证据时，这句话不许跟着说「已排除」。
+ */
+describe('基线漂移「已排除」的证据闸（纯契约面）', () => {
+  const evidenceBase = {
+    baseCommit: 'a'.repeat(40),
+    masterRef: 'refs/remotes/origin/master',
+    masterHead: 'b'.repeat(40),
+    driftedCommits: ['c'.repeat(40)],
+    driftedCommitCount: 1,
+    driftedCommitsTruncated: false,
+    mergedHead: 'b'.repeat(40),
+    recheck: [],
+  } as const;
+
+  it('没有 git 证据的 excluded ⇒ 不算有证据，人话出口不许说「已排除」', () => {
+    const evidence = { ...evidenceBase, code: BASE_STALE_EXCLUDED_CODE } as const;
+    expect(baseStaleExclusionIsEvidenced(evidence)).toBe(false);
+    const notice = baseStaleNotice(evidence);
+    expect(notice).not.toContain('已排除');
+    expect(notice).toContain('判不了');
+  });
+
+  it('证据齐了 ⇒ 断言成立，人话出口带着 git 指针', () => {
+    const evidence = {
+      ...evidenceBase,
+      code: BASE_STALE_EXCLUDED_CODE,
+      merge: {
+        mergedHead: 'd'.repeat(40),
+        mergedTree: 'e'.repeat(40),
+        mergedParents: ['f'.repeat(40), 'c'.repeat(40)],
+        sceneHead: null,
+        sceneTree: 'e'.repeat(40),
+        deliveryHeadIncluded: true,
+        integrationHeadIncluded: true,
+        evidenceRef: 'refs/stratix/base-stale-recheck/deadbeefcafe',
+        evidenceCommit: 'd'.repeat(40),
+      },
+    } as const;
+    expect(baseStaleExclusionIsEvidenced(evidence)).toBe(true);
+    const notice = baseStaleNotice(evidence);
+    expect(notice).toContain('基线漂移已排除');
+    expect(notice).toContain('dddddddd');
+  });
+
+  it('证据缺一侧血统（合并没真把两边合到一起）⇒ 不算有证据', () => {
+    const evidence = {
+      ...evidenceBase,
+      code: BASE_STALE_EXCLUDED_CODE,
+      merge: {
+        mergedHead: 'd'.repeat(40),
+        mergedTree: 'e'.repeat(40),
+        mergedParents: ['f'.repeat(40)],
+        sceneHead: null,
+        sceneTree: 'e'.repeat(40),
+        deliveryHeadIncluded: false,
+        integrationHeadIncluded: true,
+        evidenceRef: null,
+        evidenceCommit: null,
+      },
+    } as const;
+    expect(baseStaleExclusionIsEvidenced(evidence)).toBe(false);
+    expect(baseStaleNotice(evidence)).not.toContain('已排除');
   });
 });
