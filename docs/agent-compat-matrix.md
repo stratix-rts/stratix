@@ -18,7 +18,7 @@
 
 | 面 | 入口 | 工具件数 | 白名单事实源 |
 |----|------|----------|--------------|
-| 主面 | HTTP `/mcp` | 79 件 | `DEFAULT_MCP_TOOLS`（`src/stratix-gateway/mcp/server.ts`） |
+| 主面 | HTTP `/mcp` | 80 件 | `DEFAULT_MCP_TOOLS`（`src/stratix-gateway/mcp/server.ts`） |
 | 副驾面 | HTTP `/mcp/copilot` | 60 件 | `ATLAS_COPILOT_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/copilot.ts`；含 `...MEMO_MCP_TOOL_NAMES` 展开的备忘录 4 件） |
 | worker 面 | stdio | 10 件 | `WORKER_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/worker.ts`） |
 

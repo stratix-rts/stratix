@@ -23,3 +23,6 @@ export * from './compress';
 export * from './context-replay';
 export * from './reference';
 export * from './manager';
+// @since task_1798252386551_8（mission_1798252243929_3）：执行体能力枚举 + session_tail 截断/读面。
+export * from './executor-capabilities';
+export * from './session-tail';

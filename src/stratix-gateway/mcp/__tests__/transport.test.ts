@@ -105,6 +105,7 @@ describe('MCP 传输层', () => {
       'stratix_task_steer',
       'stratix_task_approve', // mission_1796679285548_11
       'stratix_task_reject', //  mission_1796679285548_11
+      'stratix_task_ask_progress', // mission_1798252243929_3（标准问进度 —— 位次紧跟 task 家族末位）
       'stratix_mission_create',
       'stratix_mission_decompose',
       'stratix_mission_dualtrack', //      task_1797188373044_1（位次紧跟 decompose）

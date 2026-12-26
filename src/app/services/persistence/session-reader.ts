@@ -21,6 +21,7 @@
 
 import type {
   SessionEventView,
+  SessionKind,
   SessionListQuery,
   SessionPage,
   SessionReadPort,
@@ -30,6 +31,7 @@ import type {
 import type { SqliteDatabaseLike } from './game-save-dao';
 import {
   countSessionRecords,
+  findSessionRecordByRefId,
   getSessionRecord,
   listSessionRecords,
   type PersistedSessionRecord,
@@ -64,6 +66,12 @@ export function createSessionReader(db: SqliteDatabaseLike): SessionReadPort {
     },
     readSession: (sessionId: string): SessionRecord | null => {
       const row = getSessionRecord(db, sessionId);
+      return row ? toSessionRecord(row) : null;
+    },
+    // 按 ref_id 定位会话（@since task_1798252386551_8）：task_run 会话的 refId 就是 taskId ——
+    //   「这条任务的那场会话」由此直查，不用翻页扫整张会话表。
+    findSessionByRefId: (refId: string, kind?: SessionKind): SessionRecord | null => {
+      const row = findSessionRecordByRefId(db, refId, kind ? { kind } : {});
       return row ? toSessionRecord(row) : null;
     },
     readSessionEvents: (

@@ -17,6 +17,7 @@ import { DEBUG_ARG_KEY } from './dialect';
 import { McpToolError, toToolResult } from './envelope';
 import { buildToolRegistry, type ToolRegistry } from './registry';
 import { applyTaskScopeDefaults, resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
+import { taskAskProgressTool } from './tools/ask-progress';
 import { CAMERA_MCP_TOOLS } from './tools/camera';
 import { capabilityGetTool, workerProfileSetTool } from './tools/capability';
 import { characterCreateTool, characterDeleteTool, characterEditTool } from './tools/character';
@@ -32,7 +33,6 @@ import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheck
 import { deliveryMergeTool, escalateReportTool, releaseDeployTool, taskEventsTool } from './tools/orchestration';
 import { PROGRAM_MCP_TOOLS } from './tools/program';
 import { PROJECT_MCP_TOOLS } from './tools/project';
-import { queueStatusTool } from './tools/queue';
 import {
   taskClaimTool,
   taskCompleteTool,
@@ -42,9 +42,10 @@ import {
   taskQuestionTool,
   reviewSubmitTool,
 } from './tools/pull';
+import { queueStatusTool } from './tools/queue';
 import { reconcileReportTool } from './tools/reconcile';
-import { releaseDriftTool } from './tools/release';
 import { registryTool } from './tools/registry';
+import { releaseDriftTool } from './tools/release';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
 import { taskApproveTool, taskAssignTool, taskCancelTool, taskListTool, taskRejectTool, taskResultTool, taskStatusTool, taskSteerTool, taskWaitTool } from './tools/task';
 import { teamCreateTool } from './tools/team';
@@ -69,7 +70,7 @@ export const MCP_SERVER_NAME = 'stratix';
  * MCP server 版本（= `package.json` 的 `version`）。
  *
  * why 同值：MCP server 就装在 `stratix` 这个包里，`serverInfo.version` 报的就是这个包的版本；
- * 另立一个会各自漂移的号（历史上此处停在 `0.1.0`，而工具面已从 76 件长到 79 件），
+ * 另立一个会各自漂移的号（历史上此处停在 `0.1.0`，而工具面已从 76 件长到 80 件），
  * 公布面就会撒谎。发版改 `package.json` 的 `version` 时**必须同 PR 改这里**，
  * `scripts/design/compat-matrix-check.mjs` 会把两者钉死（不一致即红）。
  */
@@ -87,7 +88,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套七十九件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套八十件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -105,7 +106,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（七十九件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（八十件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -134,6 +135,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskSteerTool, //        §2.44（mission_1797008960193_18 S3：运行中追加指令 —— 位次紧跟 cancel）
   taskApproveTool, //      §2.46（mission_1796679285548_11：批准待批准的执行计划 —— 位次紧跟 steer）
   taskRejectTool, //       §2.47（mission_1796679285548_11：驳回待批准的执行计划 —— 位次紧跟 approve）
+  taskAskProgressTool, //  §2.77（mission_1798252243929_3：标准问进度动作 —— 排序位 4.4 紧跟 task 家族末位）
   missionCreateTool, //    §2.5
   missionDecomposeTool, // §2.21（task_201_03：mission 域写面 —— 父任务一次拆解成子任务树；位次插在 create 与 status 之间）
   missionDualTrackTool, //   §2.56（task_1797187170991_66：方案双轨派生 —— 同一份需求派给不同模型族各解一遍；位次紧跟 decompose）
@@ -537,7 +539,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（七十九件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（八十件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {

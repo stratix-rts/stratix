@@ -655,17 +655,17 @@ interface AgentError {
    runId 贯穿 / seq 递增 / prepare·launch·running·settling 相位 / 无受理不发 accepted）。
    UI 消费（accepted 不显示为完成）不在本刀，待后续任务接线。
 5. - [x] 公布 Stratix MCP 实际版本与传输矩阵；保留 `task_result/list/wait` 为统一外部结果面。
-   **进展（task_1797518246087_104 核验 · 数字与行号于 task_1797894463867_8 按当前代码复核）**：能力已落地并逐条实证 —— ① **world_snapshot 的 server 段**：
+   **进展（task_1797518246087_104 核验 · 数字与行号于 task_1797894463867_8 按当前代码复核 · 主面件数于 task_1798252386551_8 随 §2.77 新增工具同步为 80）**：能力已落地并逐条实证 —— ① **world_snapshot 的 server 段**：
    `McpHost.serverIdentity` 可选端口（`stratix-gateway/mcp/types.ts:1604`）投影回执**顶层** `server` 段
    （`build` / `started_at` / `tool_count` 三键），组合根取值器 `mcpServerIdentity`
    （`stratix-gateway/index.ts:1174`）由公共端点（`:1282`）与副驾端点（`:1376`）挂**同一个实例**（事实源 =
    既有 `captureRuntimeIdentity`）；守卫 `mcp/__tests__/server-version.test.ts` **9 例全绿**（注入指纹跟随 /
-   回 git commit / 双缺回 null / 端口缺席不发键 / compact 后三键存活 / `tool_count` 恒等注册表 79 件）。
+   回 git commit / 双缺回 null / 端口缺席不发键 / compact 后三键存活 / `tool_count` 恒等注册表 80 件）。
    ② **外部结果面三件在册**：`stratix_task_result` / `stratix_task_list` / `stratix_task_wait`
-   （`mcp/tools/task.ts:3543` / `:3586` / `:3765`），当前注册表 **79** 件且三件命中，result 动词
+   （`mcp/tools/task.ts:3543` / `:3586` / `:3765`），当前注册表 **80** 件且三件命中，result 动词
    **唯一**（无第二个读结果面）。③ **SPEC 对照**：§5.6 三个发现口径（server 段 / initialize 的
    `serverInfo` / `GET /api/health` 对照）与 §2.1 的 server 段描述、返回示例逐条对上实现；传输矩阵三视图
-   当前口径 = 主面 **79** 件 / 副驾 **60** 件 / worker stdio **10** 件（`mcp/worker.ts:38-53` 白名单逐项
+   当前口径 = 主面 **80** 件 / 副驾 **60** 件 / worker stdio **10** 件（`mcp/worker.ts:38-53` 白名单逐项
    10 件，§2.0.3 亦写「10 件」；副驾 60 = `src/stratix-gateway/mcp/copilot.ts` 的 56 件字面量 +
    `...MEMO_MCP_TOOL_NAMES` 展开的备忘录 4 件）。**实例偏差**：本机常驻服务（127.0.0.1:7724）build = `9cdb6560`
    （master HEAD `befc4fb2` 的祖先 ⇒ build 落后 master），但该 build **已含** v1.76 的 server 段代码
@@ -675,7 +675,7 @@ interface AgentError {
    之外，留待文档修订任务更正。**已更正（task_1797848993008_18 · 文档修订单）**：`docs/MCP-SPEC.md` §5.6 的
    worker 白名单已改「10 件」、`tool_count` 已按注册表件数对齐，并新增 MCP 协议版本 `2024-11-05` 一行；
    当前口径以 `docs/MCP-SPEC.md` §5.6 与 `docs/agent-compat-matrix.md` §1 为准（`npm run check:compat-matrix` 钉住）。
-   **本条件数/行号已随代码复核（task_1797894463867_8）**：主面 79 / 副驾 60 / worker 10 三个数与三处行号
+   **本条件数/行号已随代码复核（task_1797894463867_8）**：主面 80 / 副驾 60 / worker 10 三个数与三处行号
    逐字对齐当前源码，并由 `scripts/design/compat-matrix-check.mjs` 的四道新守卫钉住（副驾件取**展开后**的
    有效数、包版本 ↔ `docs/agent-compat-matrix.md`、`MCP_SERVER_VERSION` ↔ 包版本、协议版本暴露面口径）；
    该脚本已挂进 `.github/workflows/ci.yml` 的 `contract` 作业 —— 公布面漂移不再等人想起来才被发现。
@@ -801,3 +801,30 @@ Stratix 不需要在“自研 Agent 框架”和“适配所有 CLI”之间二�
 ```
 
 **一套任务与结果真相，多种执行后端；安装与登录尽量交给 OS/原 CLI，权限、生命周期、审计和结果由 Stratix 自己负责。**
+
+---
+
+## 11. 标准问进度动作（已落地：session_tail + `stratix_task_ask_progress`）
+
+增补（@since task_1798252386551_8 · mission_1798252243929_3）；口径抄 `reports/design/executor-capability-matrix.md` §2.1–§2.3。
+
+**① session_tail 事件（schema v1）** —— 与 `task_started / step / output_tail / completed / failed` 同列的**新事件类型**，
+来源与 output_tail **正交**（output_tail = worker stdout 尾部；session_tail = 执行体**自己会话存储**的尾部 ——
+配额耗尽这类真因只写在会话里，stdout 一字不提）。载荷键：`executor`（执行体）/ `executorSessionRef`（执行体会话引用）/
+`tail`（尾部正文）/ `tailCount`（条数）/ `sourceTime`（尾事件时间 ms）/ `truncated`（截断标记）；
+信封 `session_id / seq / type / created_at` 沿用既有口径。死体与活体**同一 schema** —— 问进度与验尸共用一条读口。
+
+**② 截断规则（v1）** —— 尾 N 条（N = 20 缺省，env `SX_SESSION_TAIL_N` 可调）→ 每条取 type/role + 正文**前 200 码点**
+（超出打 `…`）→ 整条尾部上限 **8000 码点**，超出**从头部丢条、保尾部**（结论在末尾，不截头）。
+
+**③ 分派规则（四条支路）** —— 能力表是**单源静态表**（`src/core/session/executor-capabilities.ts`；六执行体 ×
+canSteer / canReadSession / canProbe，值照矩阵 §2.1）：活体 + canSteer=yes（kimi / openclaw / opencode）⇒ `steer`
+（经**既有 steer 通道**投「报告当前进度（不中断主轮）」）；活体 + 其余（claude-code / dsh / minimax 通道面）⇒
+`read_tail`（只读尾部，**不打扰**）；死体（completed / failed / cancelled）⇒ `autopsy`（验尸读尾，同一 schema）；
+其余相位 / 读不到尾部 ⇒ `fallback`（回既有 `output_tail`）。回执恒带**能力判定 + 实际支路**（留证）；
+认不得的执行体按「什么都不行」兜底（不拿没验证的假设去打扰活体）。
+
+**④ 落点与未覆盖** —— 事件类型与归一 `src/core/session/{types,machine}.ts`；截断与读面 `src/core/session/session-tail.ts`；
+写口 `src/app/services/task-session-recorder.ts`（`sessionTail()`，独立硬顶 20 条/会话）；工具
+`src/stratix-gateway/mcp/tools/ask-progress.ts`。**未覆盖**：把执行体存储读成尾部条目的**捕获器**尚未接线 ——
+读口读到的是已落库的 session_tail；捕获器落地前读不到尾部时如实回落到 output_tail。

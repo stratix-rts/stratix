@@ -37,13 +37,29 @@
 
 import { deriveGoalTitle } from '@stratix/task-engine';
 
-import type { SessionEvent, SessionEventInput, SessionManager, SessionTitleService } from '../../core/session';
+import type {
+  SessionEvent,
+  SessionEventInput,
+  SessionManager,
+  SessionTailPayload,
+  SessionTitleService,
+} from '../../core/session';
 
 /** 同一 task 的会话事件数上限（env 缺省值）。 */
 export const DEFAULT_TASK_EVENT_CAP = 50;
 
 /** env 键名：同一 task 的会话事件数上限。 */
 export const TASK_EVENT_CAP_ENV = 'SX_TASK_EVENT_CAP';
+
+/**
+ * 同一 task 的 **session_tail 事件**条数上限（@since task_1798252386551_8）。
+ *
+ * why 单独一份上限、不并进 eventCap：eventCap 管的是「任务执行过程的埋点」（step / output_tail），
+ *   session_tail 是**旁路读口**的快照（问进度 / 验尸时落的）—— 它不该挤掉执行过程的留证，
+ *   但也必须有硬顶（问进度是外部可反复触发的动作 ⇒ 无界写会把 session_events 表撑爆）。
+ * why 20 条够用：尾部快照是**时点事实**（读口只取最新一条），多留的旧快照没有读者。
+ */
+export const MAX_TASK_SESSION_TAIL_EVENTS = 20;
 
 /** 终态口径（与任务的两种终态一一对应；cancelled 不落终态事件 —— 没跑过不算"跑过"）。 */
 export type TaskSessionOutcome = 'completed' | 'failed';
@@ -71,6 +87,17 @@ export interface TaskSessionRecorder {
   step(taskId: string, label: string, detail?: string): void;
   /** 记输出尾部（空输出不记 —— 没有输出就没有尾部可留）。 */
   outputTail(taskId: string, output: string): void;
+  /**
+   * 记一条 **执行体会话尾部**（@since task_1798252386551_8 · mission_1798252243929_3）——
+   *   执行体**自有会话存储**的尾部快照（与 output_tail 正交：那是 stdout 尾部）。
+   *
+   * why 需要它：父会话问进度时，能看到「执行体自己那边最后发生了什么」——
+   *   stdout 尾巴上没有的东西（配额耗尽、模型自述的卡点）只存在于执行体的会话存储里。
+   *
+   * 边界：条数受 MAX_TASK_SESSION_TAIL_EVENTS 硬顶（问进度可反复触发 ⇒ 必须有界）；
+   *   任务收尾后不再记（会话已关闭，终态不改写 —— 与其余事件同一纪律）。
+   */
+  sessionTail(taskId: string, snapshot: SessionTailPayload): void;
   /**
    * 记一条 **@会话引用**（@since v3.49，task_107 / v3.2b-B8）——
    *   本任务引用了另一条会话（targetSessionId = 被引用的会话 id）。
@@ -124,6 +151,8 @@ interface TrackedSession {
   recorded: number;
   /** 已收尾（终态幂等：重复 finish 不再记事件）。 */
   finished: boolean;
+  /** 已落的 session_tail 事件数（独立硬顶：MAX_TASK_SESSION_TAIL_EVENTS）。 */
+  tailEvents: number;
   /** 已成功落下的事件本体（供任务失败现场导出；条数受 eventCap + 终态事件约束）。 */
   readonly events: SessionEvent[];
 }
@@ -259,7 +288,7 @@ export function createTaskSessionRecorder(
       if (tracked.has(input.taskId)) return; // 幂等：同一任务只开工一次
       makeRoom();
       const sessionId = createSession(input);
-      const state: TrackedSession = { sessionId, recorded: 0, finished: false, events: [] };
+      const state: TrackedSession = { sessionId, recorded: 0, finished: false, tailEvents: 0, events: [] };
       tracked.set(input.taskId, state);
       if (!sessionId) return; // 建会话失败（达上限等）：本条任务不再记事件
       // 开工事件：taskId + 描述摘要（指令原文；core 侧按上限收口）。
@@ -295,6 +324,17 @@ export function createTaskSessionRecorder(
       append(state, { type: 'reference', payload: { targetSessionId } });
     },
 
+    sessionTail(taskId: string, snapshot: SessionTailPayload): void {
+      const state = tracked.get(taskId);
+      if (!state || state.finished || !state.sessionId) return;
+      if (snapshot.executor.trim().length === 0) return; // 没有执行体就没有尾部
+      // 独立硬顶（不看 eventCap）：问进度可反复触发 ⇒ 必须有界；旧快照没有读者。
+      if (state.tailEvents >= MAX_TASK_SESSION_TAIL_EVENTS) return;
+      const before = state.events.length;
+      append(state, { type: 'session_tail', payload: snapshot });
+      if (state.events.length > before) state.tailEvents += 1;
+    },
+
     finish(input: TaskSessionFinishInput): void {
       if (!sessions) return;
       let state = tracked.get(input.taskId);
@@ -304,7 +344,7 @@ export function createTaskSessionRecorder(
         // 这时补建一条会话，把终态记上 —— 会话存在的意义就是"这单跑过没有、成了没有"。
         makeRoom();
         const sessionId = createSession(input);
-        state = { sessionId, recorded: 0, finished: false, events: [] };
+        state = { sessionId, recorded: 0, finished: false, tailEvents: 0, events: [] };
         tracked.set(input.taskId, state);
         if (!sessionId) return;
       }

@@ -246,6 +246,10 @@ function describeSessionEvent(event: SessionEventView): string {
       return `步骤：${capText(text('label') || '关键节点', SESSION_REFERENCE_MAX_TEXT_LEN)}`;
     case 'output_tail':
       return `输出：${capText(text('text'), SESSION_REFERENCE_MAX_TEXT_LEN)}`;
+    // 执行体会话尾部（@since task_1798252386551_8）：时间线上标出「执行体自己的会话尾部」，
+    //   并带上执行体标识（谁在跑一目了然）。
+    case 'session_tail':
+      return `会话尾部（${capText(text('executor') || '未知执行体', SESSION_REFERENCE_MAX_TEXT_LEN)}）：${capText(text('tail'), SESSION_REFERENCE_MAX_TEXT_LEN)}`;
     case 'completed':
       return `完成：${capText(text('summary') || '任务完成', SESSION_REFERENCE_MAX_TEXT_LEN)}`;
     case 'failed':

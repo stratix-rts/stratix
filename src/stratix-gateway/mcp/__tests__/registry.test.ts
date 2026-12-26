@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（七十九件，顺序固定）', () => {
+  it('工具面按清单位次返回（八十件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -89,6 +89,7 @@ describe('MCP 工具注册表', () => {
       'stratix_task_steer', //   §2.44（mission_1797008960193_18 S3：运行中追加指令）
       'stratix_task_approve', // §2.46（mission_1796679285548_11：批准待批准的执行计划）
       'stratix_task_reject', //  §2.47（mission_1796679285548_11：驳回待批准的执行计划）
+      'stratix_task_ask_progress', // §2.77（mission_1798252243929_3：标准问进度动作 —— 位次紧跟 task 家族末位）
       'stratix_mission_create', // §2.5
       'stratix_mission_decompose', // §2.21（task_201_03：位次插在 create 与 status 之间）
       'stratix_mission_dualtrack', //   §2.56（task_1797187170991_66：方案双轨派生 —— 位次紧跟 decompose）

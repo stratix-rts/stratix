@@ -297,12 +297,49 @@ export function countSessionRecords(db: SqliteDatabaseLike, filter: SessionListF
   return Number(row?.n ?? 0);
 }
 
+/**
+ * **按关联实体 id（ref_id）找会话**（@since task_1798252386551_8 · mission_1798252243929_3）——
+ *   task_run 会话的 ref_id 就是 taskId ⇒ 「这条任务的那场会话」由此定位。
+ *
+ * why 需要它：列表读口按**创建时间倒序 + 分页**返回 —— 一条跑完很久的任务的会话早被翻到
+ *   后面几页，靠翻页找它是 O(页数) 的无界扫；按 ref_id 直查是一次有界的定位查询。
+ *
+ * why 取**最新**的一条（created_at DESC）：同一 ref_id 可能有多场会话（重跑 / 续轮）——
+ *   「这条任务现在的会话」= 最近开的那场。
+ *
+ * why 不给 ref_id 加索引：sessions 表一行一场会话（不是一行一事件），量级在百～千；
+ *   加索引要同步改 StratixDatabase 的迁移（两处 DDL 同构的纪律），不值得为一次定位查询
+ *   动迁移面。真到量级问题再补索引（届时两处一起改）。
+ */
+export function findSessionRecordByRefId(
+  db: SqliteDatabaseLike,
+  refId: string,
+  options: { readonly kind?: SessionKind } = {}
+): PersistedSessionRecord | null {
+  ensureSessionsTable(db);
+  const conditions = ['ref_id = ?'];
+  const params: unknown[] = [refId];
+  if (options.kind) {
+    conditions.push('kind = ?');
+    params.push(options.kind);
+  }
+  const row = db
+    .prepare(
+      `SELECT id, kind, title, participants, status, ref_id, created_at, last_event_at, closed_at, event_count, instance_id
+       FROM ${SESSIONS_TABLE}
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1`
+    )
+    .get(...params) as Record<string, unknown> | undefined;
+  return row ? mapSessionRow(row) : null;
+}
+
 /** limit 收紧到 [1, 200]；非数字回落缺省 50（外部输入不可信 —— 与读 API 同一纪律）。 */
 function clampLimit(value: number | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 50;
   return Math.max(1, Math.min(Math.floor(value), 200));
 }
-
 /** offset 收紧到 [0, ∞)；负数按 0 处理（负偏移没有语义，退回第一页而不是报错）。 */
 function clampOffset(value: number | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 0;
