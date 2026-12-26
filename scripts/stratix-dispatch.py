@@ -217,6 +217,15 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
                           权威裁决留在 MCP）。
                           不传 ⇒ 请求体**不出现** whitespaceExemptPaths 键
                           （既有请求形状逐字不变）。
+  空白豁免证据目录提示（@since task_1798315719212_72；仅 assign 生效；警告级）：
+                          验收命令含 `git diff --check` 词形 ∧ 写范围条目（allowedPaths /
+                          extra_rw_paths）或编组 brief 四段里出现证据型落点形态
+                          （`reports/**/data` 目录、`*.tsv` / `*.csv` 转储、`proc-tree`
+                          捕获）∧ 已给豁免条目未前缀覆盖 ⇒ stderr 打一行提示 + 逐条
+                          「落点 → 建议 --whitespace-exempt-path <目录>/」。**warn-and-continue**：
+                          exit 0、不拦派单、不改写合同、不进差集；零命中不打印（既有派单
+                          输出零回归）；形态判不出 ⇒ 放行不猜（fail-open）。实证：
+                          task_1798308370278_60 的 85 份 proc-tree / ps 转储撞 G2 空白检查。
 
 预置目录登记（仅 assign 生效；缺省不发送，保持公开默认）：
   --preset-path PATH             可重复：每出现一次，就把 PATH 按序追加进发给
@@ -3243,6 +3252,217 @@ def compile_config_warning_message(hints: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# G2 空白豁免证据目录提示（task_1798315719212_72）
+# ---------------------------------------------------------------------------
+# 事故形态（task_1798308370278_60，2026-12-26）：测量单交付 85 份证据转储进
+# reports/perf/data（proc-tree / ps 输出天然带行尾空白），派单时漏配
+# --whitespace-exempt-path ⇒ G2 内置空白检查（git diff --check）exit 2 ⇒
+# verification_failed，只能死后返修 R2 补豁免。本段是**警告级确定性提示**
+# （warn-and-continue：stderr 打印、exit 0、零命中不打印、不改写合同、不进差集）。
+#
+# 判据（三条同时成立才打印）：
+#   a. 验收命令链里任一条含 `git diff --check` 词形 —— 同一命令段内连续三个
+#      word token 逐字相等（`git` `diff` `--check`）。逐字相等即词边界：
+#      `--checksum` 这类同前缀旗标不命中；`git diff --cached --check` 这类
+#      中间夹旗标的写法也不命中 —— 本提示只认 G2 内置检查的同形写法
+#      `git diff --check <range>`，不替调用方猜别的写法是不是同一件事；
+#   b. 写范围条目（allowedPaths / extra_rw_paths）或编组 brief 四段文本里出现
+#      证据型落点形态（`reports/**/data` 目录、`*.tsv` / `*.csv` 转储、`proc-tree`
+#      捕获）；形态判不出 ⇒ 放行不猜（fail-open，与预检 A / B「识别不出 ⇒ 放行」
+#      同口径）；
+#   c. 已给的 --whitespace-exempt-path 条目**未前缀覆盖**全部证据型落点目录
+#      （完全没给旗标也算未覆盖）；全部已覆盖 ⇒ 不打印。
+# 判据全部是纯函数、零副作用。挂点两段（与预检 A 扫 brief 的两段式同形）：
+#   ① 本地预检段（discover 之前，与编译配置面提示同位置）扫 allowedPaths /
+#      extra_rw_paths；
+#   ② --mission-id 的 brief 读到之后补扫 brief 四段 —— 那次只读 status 调用
+#      本就发生，本提示**零新增 MCP 调用**；只报 ① 没报过的目录。
+
+_GIT_DIFF_CHECK_WORDS = ("git", "diff", "--check")
+_EVIDENCE_DUMP_SUFFIXES = (".tsv", ".csv")
+_EVIDENCE_CAPTURE_MARKER = "proc-tree"
+# 从写范围条目 / brief 自由文本里抠「路径形」token：至少两段，段内只认路径字符
+# 与通配符；首段可带前导 `/`（extra_rw_paths 是仓根绝对路径）。其余字符（空白、
+# 引号、冒号、`$`、反斜杠、全角标点）天然截断 token —— 判据函数再按形态筛。
+_PATH_LIKE_TOKEN_RE = re.compile(r"/?[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-*?]+)+")
+MISSION_BRIEF_FIELDS = ("requirements", "acceptance", "deliverables", "constraints")
+
+
+def _words_contain_git_diff_check(words: list[str]) -> bool:
+    """连续三个 word token 是否恰为 `git` `diff` `--check`（逐字相等 = 词边界）。"""
+    return any(tuple(words[index:index + 3]) == _GIT_DIFF_CHECK_WORDS
+               for index in range(len(words) - 2))
+
+
+def _command_has_git_diff_check(command: str) -> bool:
+    """一条命令里是否含 `git diff --check` 词形（引号感知 + 操作符切段）。"""
+    words: list[str] = []
+    for text, kind in _tokenize_command(command):
+        if kind == "operator" and not _is_redirect_operator(text):
+            # 非重定向操作符切段：词形只在同一命令段内认（重定向不切段，与既有口径同）。
+            if _words_contain_git_diff_check(words):
+                return True
+            words = []
+        elif kind == "word":
+            words.append(text)
+    return _words_contain_git_diff_check(words)
+
+
+def find_git_diff_check_command(commands) -> str | None:
+    """验收命令链里第一条含 `git diff --check` 词形的命令；无 ⇒ None（纯函数）。
+
+    `echo "git diff --check"` 的引号串是**一个** token（不等于 `git`）⇒ 不命中；
+    `npx jest a && git diff --check` 的第二段命中。
+    """
+    for command in commands:
+        if _command_has_git_diff_check(command):
+            return command
+    return None
+
+
+def _strip_trailing_glob_segments(segments: list[str]) -> tuple[list[str], bool] | None:
+    """从末尾剥掉通配段；中间还留通配 ⇒ None（形态判不出）。
+
+    返回 (剩余段, 末尾是否为转储文件形态)：`reports/perf/**` ⇒ (['reports', 'perf'], False)；
+    `reports/perf/**/*.tsv` ⇒ (['reports', 'perf'], True)；`reports/*/data` ⇒ None。
+    """
+    dump_file_hit = False
+    while segments and any(char in segments[-1] for char in "*?"):
+        last = segments.pop().lower()
+        if last.endswith(_EVIDENCE_DUMP_SUFFIXES):
+            dump_file_hit = True
+    if any(any(char in segment for char in "*?") for segment in segments):
+        return None
+    return segments, dump_file_hit
+
+
+def evidence_dump_directory(path_like: str) -> str | None:
+    """一条写范围 / 交付路径若是证据型落点 ⇒ 返回其目录前缀；判不出 ⇒ None（fail-open）。
+
+    证据型落点形态（三条任一，按序判）：
+      R1 `reports/**/data`：`reports` 段之后出现 `data` 段 ⇒ 目录取到第一个 `data` 段；
+      R2 转储文件：末段是 `*.tsv` / `*.csv`（含通配剥掉后的后缀）⇒ 目录取其父目录；
+      R3 捕获文件：任一段含 `proc-tree` ⇒ 文件取父目录、目录取自身。
+    判不出的形态（`..` / `.git` 段、冒号、`$`、反斜杠、空白、引号、中间通配、空段）
+    一律 None —— 放行不猜。
+    """
+    text = path_like.strip()
+    if not text or any(char.isspace() for char in text) or "\\" in text:
+        return None
+    if any(char in text for char in "\"'`:$"):
+        return None
+    absolute = text.startswith("/")
+    segments = [segment for segment in text.split("/") if segment not in ("", ".")]
+    if not segments or any(segment in ("..", ".git") for segment in segments):
+        return None
+    stripped = _strip_trailing_glob_segments(list(segments))
+    if stripped is None:
+        return None
+    segments, dump_file_hit = stripped
+    if not segments:
+        return None
+    if (not dump_file_hit and _looks_like_file_entry(segments[-1])
+            and segments[-1].lower().endswith(_EVIDENCE_DUMP_SUFFIXES)):
+        segments = segments[:-1]
+        dump_file_hit = True
+    directory: list[str] | None = None
+    # R1：`reports` 段之后的第一个 `data` 段。
+    if "reports" in segments:
+        reports_index = segments.index("reports")
+        for offset, segment in enumerate(segments[reports_index + 1:]):
+            if segment == "data":
+                directory = segments[:reports_index + 2 + offset]
+                break
+    # R2：末段是 tsv / csv 转储 ⇒ 父目录。
+    if directory is None and dump_file_hit:
+        directory = segments
+    # R3：proc-tree 捕获 ⇒ 文件取父目录、目录取自身。
+    if directory is None:
+        for index, segment in enumerate(segments):
+            if _EVIDENCE_CAPTURE_MARKER not in segment.lower():
+                continue
+            is_file = index == len(segments) - 1 and _looks_like_file_entry(segment)
+            directory = segments[:index] if is_file else segments[:index + 1]
+            break
+    if not directory:
+        return None
+    return ("/" if absolute else "") + "/".join(directory)
+
+
+def _exempt_entry_covers_directory(entry: str, directory: str) -> bool:
+    """豁免条目是否前缀覆盖该目录（路径段口径：`a/b` 压住 `a/b/c`，不压住 `a/bc`）。
+
+    条目按 trim + 去尾斜杠比对：`reports/x/data` 与 `reports/x/data/` 都算覆盖
+    目录 `reports/x/data`（MCP 侧目录前缀要带尾斜杠才生效 —— 提示文案里给的建议
+    一律带尾斜杠）。
+    """
+    base = str(entry).strip().rstrip("/")
+    if not base:
+        return False
+    return directory == base or directory.startswith(base + "/")
+
+
+def find_uncovered_evidence_directories(scope_entries, exempt_paths) -> list[dict]:
+    """写范围条目 / brief 文本里的证据型落点目录，剔除已被豁免条目前缀覆盖的。
+
+    纯函数：返回 [{"directory": 目录前缀}]，按首次出现顺序去重；一条都识别不出 ⇒ []。
+    """
+    hints: list[dict] = []
+    seen: set[str] = set()
+    for entry in scope_entries:
+        if not isinstance(entry, str):
+            continue
+        for candidate in _PATH_LIKE_TOKEN_RE.findall(entry):
+            directory = evidence_dump_directory(candidate)
+            if directory is None or directory in seen:
+                continue
+            seen.add(directory)
+            if any(_exempt_entry_covers_directory(exempt, directory)
+                   for exempt in exempt_paths):
+                continue
+            hints.append({"directory": directory})
+    return hints
+
+
+def mission_brief_texts(brief) -> list[str]:
+    """编组 brief 四段的字符串正文（非字符串段跳过）—— 供纯函数判定复用。"""
+    if not isinstance(brief, dict):
+        return []
+    return [brief[field] for field in MISSION_BRIEF_FIELDS
+            if isinstance(brief.get(field), str)]
+
+
+def find_whitespace_evidence_hints(commands, scope_entries, exempt_paths) -> list[dict]:
+    """G2 空白豁免证据目录提示的判据（纯函数，无副作用）：a ∧ b ∧ c。
+
+    返回 [{"command": 命中词形的验收命令, "directory": 未覆盖的证据目录}]；
+    任一条件不成立 ⇒ []（⇒ 调用点不打印，既有派单输出零回归）。
+    """
+    command = find_git_diff_check_command(commands)
+    if command is None:
+        return []
+    return [{"command": command, **hint}
+            for hint in find_uncovered_evidence_directories(scope_entries, exempt_paths)]
+
+
+def whitespace_evidence_warning_message(hints: list[dict]) -> str:
+    """空白豁免证据目录提示的警告文案 —— 格式对齐 compile_config_warning_message。"""
+    lines = [
+        f"空白豁免提示（**不进差集**，共 {len(hints)} 条）："
+        f"验收命令「{hints[0]['command']}」含 git diff --check 词形 —— "
+        "证据型落点（真机捕获 / proc-tree / tsv·csv 转储）天然带行尾空白，"
+        "未配 --whitespace-exempt-path ⇒ G2 内置空白检查照判 ⇒ 交付 verification_failed；"
+        "派单前请按落点补 --whitespace-exempt-path <目录>/（目录前缀条目带尾斜杠；"
+        "只豁免 G2 空白检查，其余路径照旧判罚，红线零放宽）。"
+        "warn-and-continue：本提示只提醒、不拦派单、不改写合同。",
+    ]
+    for hint in hints:
+        lines.append(f"  · 空白豁免：落点「{hint['directory']}」"
+                     f"→ 建议 --whitespace-exempt-path {hint['directory']}/")
+    return "\n".join(lines)
+
+
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
     _id[0] += 1
     body = json.dumps({"jsonrpc": "2.0", "method": method, "id": _id[0],
@@ -3771,6 +3991,10 @@ def main(argv: list[str] | None = None) -> int:
     # （不建单、不派活、不占 driver）。0 是合法值 —— 由 MCP 展开成推荐默认，
     # 脚本不自行展开（权威门禁留在 MCP 侧）。
     prompt = ""
+    # G2 空白豁免证据目录提示（task_1798315719212_72）的本地段结果：discover 之前
+    # 先扫 allowedPaths / extra_rw_paths；--mission-id 的 brief 读到之后补扫四段时
+    # 用它去重（只报本地段没报过的目录）。
+    whitespace_evidence_hints: list[dict] = []
     if a.cmd != "assign":
         for flag, value in (("--idle-timeout-ms", a.idle_timeout_ms),
                             ("--max-output-events", a.max_output_events),
@@ -3941,6 +4165,18 @@ def main(argv: list[str] | None = None) -> int:
         compile_config_hints = find_compile_config_hints(list(a.verification_command))
         if compile_config_hints:
             print(compile_config_warning_message(compile_config_hints), file=sys.stderr)
+        # G2 空白豁免证据目录提示 · 本地段（task_1798315719212_72）：验收命令含
+        # git diff --check 词形 ∧ 写范围里有证据型落点 ∧ 豁免条目未前缀覆盖 ⇒ stderr
+        # 警告（**warn-and-continue**，exit 0，零命中不打印，不改写合同）。与编译配置面
+        # 提示同位置（discover 之前、零 MCP 调用）；编组 brief 四段在 brief 读到之后
+        # 补扫（见 --mission-id 预检段）—— 两段式与预检 A 扫 brief 同形。
+        whitespace_evidence_hints = find_whitespace_evidence_hints(
+            list(a.verification_command),
+            list(explicit_allowed_paths) + list(a.extra_rw_path),
+            list(a.whitespace_exempt_path))
+        if whitespace_evidence_hints:
+            print(whitespace_evidence_warning_message(whitespace_evidence_hints),
+                  file=sys.stderr)
 
     base = discover()
     print(f"# MCP: {base}", file=sys.stderr)
@@ -4014,6 +4250,18 @@ def main(argv: list[str] | None = None) -> int:
             # 预检 B 从拒派降级为警告放行（fail-open 留痕，不静默）—— allowed 段是
             # 历史授权，不强制继承进本单写范围；G2 交付门禁仍按同一份合同判越界。
             print(constraint_scope_exemption_message(constraint_violations), file=sys.stderr)
+        # G2 空白豁免证据目录提示 · brief 补扫段（task_1798315719212_72）：编组 brief
+        # 四段（requirements / acceptance / deliverables / constraints）也扫一遍证据型
+        # 落点，只报本地段没报过的目录。位置在硬拒之后（拒派的单不必再提醒）；这次
+        # 只读 status 调用本就发生 —— 本提示零新增 MCP 调用，仍在 driver_claim 之前。
+        brief_whitespace_hints = [
+            hint for hint in find_whitespace_evidence_hints(
+                list(a.verification_command), mission_brief_texts(brief),
+                list(a.whitespace_exempt_path))
+            if hint["directory"] not in {seen["directory"]
+                                         for seen in whitespace_evidence_hints}]
+        if brief_whitespace_hints:
+            print(whitespace_evidence_warning_message(brief_whitespace_hints), file=sys.stderr)
 
     # --character 解析：名字 → id 的确定性换算发生在 driver_claim **之前** ——
     # 解析失败（不存在 / 重名）保持零副作用拒绝形态：不 discover 之后的所有写侧
