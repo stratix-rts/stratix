@@ -1,7 +1,9 @@
 /**
  * 文件职责：**视觉常量的唯一事实源** —— 调色板（七色语义色）/ 尺寸 / 时长 / easing / 演示模式参数。
  *   来源：docs/DEMO-PLAN.md §1（调色板与 Design Token）+ §8（演示模式）。
- * 输入：无（纯静态常量；零 IO、零 DOM、零 import）。
+ * 输入：无（纯静态常量；零 IO、零 DOM —— 只 import **同域叶子模块**：
+ *      './pixel-palette'（色值 token 再导出）与 './demo-render-budget'（演示模式渲染预算事实源）；
+ *      两者都零 IO / 零 DOM / 零外部依赖）。
  * 输出：VISUAL_PALETTE（色值）/ VISUAL_METRICS（尺寸·时长·easing）/ UNIT_ANIMATION_METRICS（单位动画八态度量）
  *      / DEMO_MODE（演示模式参数）/ HUD_LAYER_METRICS（信息三层级的对比口径）
  *      / TOPBAR_METRICS（顶栏 Z1 的高度与元素封顶口径）/ CONTROL_ISLAND_METRICS（控制岛 Z4 的宽高与间距口径）
@@ -28,7 +30,18 @@
  *   （core/theme/skin-registry.ts）同一处境、同一解法。
  *   world 侧的入口仍是 src/world/visual-spec.ts（门面 + Phaser 数字色），hud 侧是
  *   src/hud/theme/visual-tokens.ts（注入 CSS 变量）—— 门面不同，事实只有一份。
+ *
+ * ★ 渲染预算为什么要从另一个叶子模块供值（@since v3.5，task_1798279589320_105）：
+ *   本文件回答「长什么样、多大、多久」（**规格**），而「最多允许多少」（**上限**）由
+ *   src/core/theme/demo-render-budget.ts 回答 —— 那份文件同时供门禁脚本
+ *   （world 仓 scripts/demo-mode-m0-evidence.mjs）读阈值做判定（脚本直连叶子模块：它是纯 Node ESM，
+ *   解析不了本文件里 './pixel-palette' 那种无扩展名的相对 specifier）。
+ *   所以 REPLAY_METRICS 里与预算同源的那几个数（bubbleEveryN / maxEntries / slotGrid）
+ *   改为引用那份预算事实源 ⇒ 同一个上限只有一处写法，改预算不会漏改视觉规格。
+ *   纪律不变：预算文件是叶子模块（零 import），本文件只引用、不复制。
  */
+
+import { DEMO_AVATAR_SLOT_GRID, DEMO_RENDER_BUDGET } from './demo-render-budget';
 
 /** 语义色键（七色）。键名即语义，值即色值 —— 键名不许带修饰词（换肤在 skin 层做）。 */
 export type PaletteKey =
@@ -988,8 +1001,12 @@ export const REPLAY_METRICS = Object.freeze({
   /** 60 秒模式里相邻事件的间隔下限 / 上限（ms）—— 规格钦定 0.5-2s/事件。 */
   minEventGapMs: 500,
   maxEventGapMs: 2000,
-  /** 回放气泡的节流：每 N 个可冒泡事件冒一次（N=2 = 频率减半）。 */
-  bubbleEveryN: 2,
+  /**
+   * 回放气泡的节流：每 N 个可冒泡事件冒一次（N=2 = 频率减半）。
+   * 出处与阈值依据见渲染预算事实源 src/core/theme/demo-render-budget.ts 的 bubbleEveryN
+   * （原出处在本文件 992 行；现由预算文件供值 —— 本文件不再自己写一份死数）。
+   */
+  bubbleEveryN: DEMO_RENDER_BUDGET.bubbleEveryN,
   /** 左上角大号时间戳角标的字号（px）。 */
   clockFontPx: 44,
   /** 角标距左边界的留边（px）。 */
@@ -1000,10 +1017,18 @@ export const REPLAY_METRICS = Object.freeze({
    *   Z5 规格「左上 inset top 56px」= 顶栏 40 + 间距 16。
    */
   clockTopbarClearancePx: 16,
-  /** 回放时间轴最多保留多少条事件（超出丢最旧的 —— 数据不许无限增长）。 */
-  maxEntries: 600,
-  /** 回放化身的世界槽位网格（列 × 行）—— 角色不在战场上时的落位。 */
-  slotGrid: Object.freeze({ columns: 8, rows: 6 }),
+  /**
+   * 回放时间轴最多保留多少条事件（超出丢最旧的 —— 数据不许无限增长）。
+   * 出处与阈值依据见渲染预算事实源 src/core/theme/demo-render-budget.ts 的 maxEventEntries
+   * （原出处在本文件 1004 行；现由预算文件供值 —— 本文件不再自己写一份死数）。
+   */
+  maxEntries: DEMO_RENDER_BUDGET.maxEventEntries,
+  /**
+   * 回放化身的世界槽位网格（列 × 行）—— 角色不在战场上时的落位。
+   * 出处与阈值依据见渲染预算事实源 src/core/theme/demo-render-budget.ts 的
+   * DEMO_AVATAR_SLOT_GRID（原出处在本文件 1006 行；8×6 = 48 = 在场化身上限）。
+   */
+  slotGrid: DEMO_AVATAR_SLOT_GRID,
 });
 
 /**

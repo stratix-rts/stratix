@@ -1,0 +1,179 @@
+diff --git a/scripts/demo-mode-m0-evidence.mjs b/scripts/demo-mode-m0-evidence.mjs
+index be6d8c5..3b99dc7 100644
+--- a/scripts/demo-mode-m0-evidence.mjs
++++ b/scripts/demo-mode-m0-evidence.mjs
+@@ -14,6 +14,9 @@
+  *   2. 顶栏开「演示」开关（只读态），在演示面板输入**真实 task id**，点「读取并回放」；
+  *   3. 回放途中与终态各截一张图；终态点「导出 PNG」，把真实下载到的战报卡存盘；
+  *   4. 把战报卡 DOM 上的字段与 `GET /api/tasks/<id>/result` 的字段**逐项对账**写进 acceptance.json。
++ *   5. **渲染预算门禁**：回放前（基线）与回放中各采样一段 rAF 帧时间，
++ *      按唯一事实源 src/core/theme/demo-render-budget.ts 的阈值判定
++ *      （p95 帧时间 / 连续掉帧）—— 不合格 ⇒ 脚本**非零退出**并打印实测值、阈值与采样数。
+  *
+  * 为什么自己写而不是复用旧的验收脚本：旧脚本（主仓 scripts/demo-mode-m0-acceptance.ts）自己起
+  * 一台隔离 gateway 并**造**任务；本脚本**只读**地打真机 service 的真实任务 ⇒ 证据里的
+@@ -29,9 +32,31 @@
+ import fs from 'node:fs/promises';
+ import path from 'node:path';
+ import process from 'node:process';
++import { pathToFileURL } from 'node:url';
+ 
+ import { chromium } from 'playwright';
+ 
++// Node 对 .ts 走类型擦除时会打一条 MODULE_TYPELESS_PACKAGE_JSON 警告
++// （本仓 package.json 没有 "type": "module" ⇒ Node 先按 CommonJS 试解析、失败后按 ESM 重解析；
++//   纯噪音、不影响判定 —— 定向挡掉，别让它混进证据输出）。
++const emitWarning = process.emitWarning.bind(process);
++process.emitWarning = (warning, ...rest) => {
++  const name = typeof warning === 'object' && warning !== null ? warning.name : '';
++  const text = typeof warning === 'string' ? warning : String(warning?.message ?? '');
++  if (name === 'MODULE_TYPELESS_PACKAGE_JSON' || text.includes('parse as CommonJS')) return;
++  emitWarning(warning, ...rest);
++};
++
++// 渲染预算的**唯一事实源**（阈值只住在那里 —— 脚本不许自带死数）。
++// why 动态导入而不是静态 import：动态导入让上面的定向静音来得及装上。
++// why 直连叶子模块而不是 core/theme/visual-spec.ts：visual-spec.ts 会 import './pixel-palette'
++//   （无扩展名的相对 specifier）⇒ 纯 Node ESM 解析不了；叶子模块 demo-render-budget.ts 零 import ⇒ 解析得了。
++// why 必须同一份阈值：渲染侧读预算、门禁侧也读预算，两边各写一份就等于没有事实源。
++// 依赖：Node ≥ 22.6（.ts 类型擦除入 ESM 默认开启）。
++const { DEMO_RENDER_BUDGET, evaluateFrameBudget } = await import(
++  '../src/core/theme/demo-render-budget.ts'
++);
++
+ const CHROMIUM_PATH = process.env.STRATIX_EVIDENCE_CHROMIUM ?? '/usr/bin/chromium';
+ const VIEWPORT = { width: 1440, height: 900 };
+ 
+@@ -61,9 +86,14 @@ async function readEnvelope(gateway, taskId) {
+   return body.data;
+ }
+ 
+-/** 采样一段 rAF 帧率（渲染预算证据：演示回放不能把帧率打塌）。 */
++/**
++ * 采样一段 rAF 帧率（渲染预算证据：演示回放不能把帧率打塌）。
++ *
++ * 采样在浏览器侧做（rAF 只能在页面里跑），**统计与判定在 Node 侧做** ——
++ * 判定走事实源里的 evaluateFrameBudget ⇒ 脚本与单测共用同一套口径，脚本不自带算法。
++ */
+ async function measureFps(page, durationMs) {
+-  return page.evaluate(async (duration) => {
++  const frameTimesMs = await page.evaluate(async (duration) => {
+     const samples = [];
+     let last = performance.now();
+     const until = last + duration;
+@@ -76,16 +106,37 @@ async function measureFps(page, durationMs) {
+       };
+       requestAnimationFrame(tick);
+     });
+-    const usable = samples.filter((value) => value > 0).slice(1);
+-    const mean = usable.reduce((sum, value) => sum + value, 0) / (usable.length || 1);
+-    const sorted = [...usable].sort((a, b) => a - b);
+-    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? mean;
+-    return {
+-      frames: usable.length,
+-      meanFps: Math.round((1000 / mean) * 10) / 10,
+-      p95FrameMs: Math.round(p95 * 100) / 100,
+-    };
++    return samples;
+   }, durationMs);
++  const verdict = evaluateFrameBudget(frameTimesMs);
++  return {
++    frames: verdict.samples,
++    meanFps: verdict.meanFrameMs > 0 ? Math.round((1000 / verdict.meanFrameMs) * 10) / 10 : 0,
++    p95FrameMs: verdict.p95FrameMs,
++    verdict,
++  };
++}
++
++/**
++ * 渲染预算门禁：拿一段采样去事实源判一次。
++ *
++ * why 导出（export）：让门禁逻辑能被**真实调用一次**（node 直接 import 本模块喂一批
++ *   模拟样本）—— 断言逻辑为真得靠实跑，不能只靠肉眼读代码。
++ *
++ * why 基线（回放前）也要判：机器 idle 就已经超预算 ⇒ 「回放不影响渲染预算」这句无法证伪，
++ *   让它悄悄通过就是假绿。两段窗口分开标名，读者一眼能分清是环境慢还是演示拖慢了帧。
++ */
++export function checkRenderBudget(label, measurement, findings) {
++  const { verdict } = measurement;
++  if (verdict.ok) {
++    console.log(
++      `[evidence] 渲染预算 ${label}：p95 ${verdict.p95FrameMs}ms ≤ 降级线 ${verdict.degradeMs}ms`
++      + `（目标档 ${verdict.targetMs}ms，采样 ${verdict.samples} 帧）${verdict.degraded ? ' —— 记降级' : ''}`,
++    );
++    return;
++  }
++  findings.push({ label, verdict });
++  console.error(`[evidence] 渲染预算门禁未过（${label}）：${verdict.reasons.join('；')}`);
+ }
+ 
+ /** 演示面板的 shadow DOM 根（面板是自定义元素，shadow mode = open）。 */
+@@ -229,11 +280,14 @@ async function main() {
+     viewport: VIEWPORT,
+     tasks: {},
+   };
++  /** 渲染预算门禁的失败项（不合格的窗口 + 实测值）。 */
++  const budgetFindings = [];
+ 
+   try {
+     await page.goto(args.base, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+     await waitPanelReady(page);
+     const fpsBefore = await measureFps(page, 2000);
++    checkRenderBudget('回放前基线', fpsBefore, budgetFindings);
+     const demoMode = await ensureDemoMode(page);
+ 
+     for (const taskId of args.tasks) {
+@@ -250,6 +304,7 @@ async function main() {
+       }, { timeout: 60_000 });
+ 
+       const fpsDuring = await measureFps(page, 2500);
++      checkRenderBudget(`回放中 ${taskId}`, fpsDuring, budgetFindings);
+       await page.screenshot({ path: path.join(args.out, `${taskId}-replay.png`) });
+ 
+       // 等战报卡出现（终态才会显形）
+@@ -306,18 +361,40 @@ async function main() {
+     }
+ 
+     acceptance.demoMode = demoMode;
+-    acceptance.ok = Object.values(acceptance.tasks).every((entry) => entry.mismatches.length === 0);
++    // 渲染预算证据单列一节：阈值（取自事实源）+ 两段窗口的判定 + 失败明细 ⇒ 证据自解释。
++    acceptance.renderBudget = {
++      thresholds: DEMO_RENDER_BUDGET,
++      before: fpsBefore.verdict,
++      during: Object.fromEntries(
++        Object.entries(acceptance.tasks).map(([id, entry]) => [id, entry.fps.during.verdict]),
++      ),
++      ok: budgetFindings.length === 0,
++      failures: budgetFindings,
++    };
++    acceptance.ok = Object.values(acceptance.tasks).every((entry) => entry.mismatches.length === 0)
++      && budgetFindings.length === 0;
+   } finally {
+     await context.close();
+     await browser.close();
+   }
+ 
+   await fs.writeFile(path.join(args.out, 'acceptance.json'), `${JSON.stringify(acceptance, null, 2)}\n`, 'utf8');
++  console.log(
++    `[evidence] 渲染预算门禁：${acceptance.renderBudget.ok ? '通过' : '未通过'}`
++    + `（阈值取自 src/core/theme/demo-render-budget.ts：目标档 ${DEMO_RENDER_BUDGET.frameTimeTargetMs}ms`
++    + ` / 降级线 ${DEMO_RENDER_BUDGET.frameTimeDegradeMs}ms`
++    + ` / 连续掉帧上限 ${DEMO_RENDER_BUDGET.consecutiveDropLimit} 帧）`,
++  );
+   console.log(`[evidence] acceptance.json 已写入 ${args.out}（ok=${acceptance.ok}）`);
+   if (!acceptance.ok) process.exitCode = 1;
+ }
+ 
+-main().catch((error) => {
+-  console.error('[evidence] 失败：', error);
+-  process.exitCode = 1;
+-});
++// 直接跑本文件时才起 main（被 import 时不起 ⇒ 门禁逻辑可被单独实跑）。
++const isDirectRun = process.argv[1] !== undefined
++  && import.meta.url === pathToFileURL(process.argv[1]).href;
++if (isDirectRun) {
++  main().catch((error) => {
++    console.error('[evidence] 失败：', error);
++    process.exitCode = 1;
++  });
++}
