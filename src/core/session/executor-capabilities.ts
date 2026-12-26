@@ -24,9 +24,20 @@
  *   - yes：执行体有注入口（openclaw pending_inputs / opencode session_inbox / kimi btw）；
  *   - no：通道级没有（claude-code / dsh —— 中止+续轮是另一回事，不算「不中断」）；
  *   - partial：存储面有、通道面没有（minimax sidechats —— 存得下不等于投得进去）。
+ *
+ * ============ 探针判定词表 ProbeVerdict：单一事实源（2026-12-26 更新，task_1798265281809_66）============
+ *   本文件是 ProbeVerdict 的**唯一**定义处。app 层声明表
+ *   src/app/services/cli-transport/executor-capabilities.ts 只 `export type { ProbeVerdict } from` 本文件
+ *   （转发不算第二处定义 —— LAW-5 口径）。更新缘由：此前那份自己另写了一份同形类型 ⇒ 架构铁律
+ *   LAW-5 红；改为转发后转绿，类型形状一字未变。
+ *   运行时可枚举的三值词表 PROBE_VERDICTS 只有 app 层那一份 —— 本文件不另抄（core 侧没有消费方），
+ *   其取值由类型注解钉到本文件的 ProbeVerdict 上。
  */
 
-/** 探针判定档位（三档：yes / partial / no —— 与设计文档 §2.1 同形）。 */
+/**
+ * 探针判定档位（三档：yes / partial / no —— 与设计文档 §2.1 同形）。
+ * 唯一定义处（LAW-5 契约单一事实源）；app 层 cli-transport/executor-capabilities.ts 只转发，不另写。
+ */
 export type ProbeVerdict = 'yes' | 'partial' | 'no';
 
 /** 一个执行体的三项能力判定。 */
