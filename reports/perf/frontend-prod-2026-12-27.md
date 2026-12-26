@@ -253,6 +253,54 @@ electron 主进程 52115：已退出 ✓
 
 **残留清单（全腿采样结束后）**：见 §5.4（**实测查出一个真孤儿，已清理**）。
 
+### 5.4 残留清单（全腿采样结束后）
+
+> 本节由 R2（task_1798311980183_66）补写。R1（task_1798308370278_60）的 worker 在验收取证时查出一个真孤儿、
+> 清理后正要「如实修正报告的收尾结论」，随即触发 Token Plan 用量上限中断（R1 会话日志 seq 26 → seq 27），
+> §5.3 指向本节的引用因此悬空到本轮。下面每行都标了证据来源；**R1 worker 的自述**与**本轮（R2）实测**分开写，不混。
+
+**（a）9 个交付轮次：逐轮收尾，零残留。**
+证据 = 每轮 `reports/perf/data/feprod-<leg>-r<n>-teardown.txt` 的「收尾后进程清单（应为空）」段 +
+「electron 树残留核对（按 pid 认领）」+「端口占用核对」。electron 腿 r1 原文：
+`electron 主进程 31350：已退出 ✓` / `端口 7524: 已释放 ✓` / `端口 7525: 已释放 ✓`。
+
+**（b）被丢弃的早期尝试：留下过 2 个孤儿，均已清理。**
+交付轮次之外，驱动还跑过 5 次未过就绪门、被丢弃重跑的尝试（运行目录在工作区 gitignored 的
+`tmp/perf-runtime-fe/`，按各轮 `run-manifest.json` 的 `run_id` 对号：static-r1 交付的是第 3 次尝试，electron-r1 交付的是第 4 次）：
+
+| 腿 | 尝试次数 | 交付的尝试 | 被丢弃的尝试留下的残留 | 成因 | 清理 |
+|----|---------|-----------|----------------------|------|------|
+| static-r1 | 3 | 第 3 次（`…-021352-2066`） | 网关孤儿 1 个，占 7651/7652 | 探针抛异常把 `set -euo pipefail` 的驱动打断在收尾之前（战报 §4-6） | R1 worker 按 marker 清掉（战报 §4-6 自述） |
+| electron-r1 | 4 | 第 4 次（`…-023143-31315`） | electron 孤儿树：主进程 **10264** + 6 个子进程 | 就绪门 120s 超时；前两次尝试的运行目录里**没有** `electron.pid`（与 §7-2「marker 认领对 electron 树恒空」一致）⇒ 收尾空杀 | R1 worker 按进程组清理（R1 会话日志 seq 26 自述） |
+| prodctl r1–r3 / static r2–r3 / electron r2–r3 | 各 1 次 | — | 无 | — | — |
+
+**证据边界（如实标注）**：`10264 + 6 子进程` 这个数字来自 **R1 worker 的会话日志**
+（`task-artifacts/task_1798308370278_60/session.log` seq 26），**不是交付的数据文件** ——
+被丢弃的尝试没有 teardown 证据落盘（那一轮被整体丢弃重跑）。本轮能独立核对的只有旁证：
+`tmp/perf-runtime-fe/stratix-perf-fe-electron-r1-20261227-022918-12114/electron.pid = 12149`（第 3 次尝试）、
+`…-023143-31315/electron.pid = 31350`（交付轮，与 §4 进程树根一致），前两次尝试的目录里没有 `electron.pid`。
+
+**（c）本轮（R2，2026-12-27T03:10+08:00）实测：进程面干净。**
+
+```
+$ pgrep -af "[e]lectron/dist/electron"            # perf 用的是 node_modules/electron 33.4.11 二进制
+（无输出）
+$ ss -ltnp | grep -E ':(7651|7652|7653|7654|7523|7524|7525|7526|7527|7528|7529|7530)\b'
+（无输出）
+$ pgrep -af "[d]ist/stratix-gateway/index.js"
+3204197 … /home/hotjp/Work/stratix-autopilot/dist/stratix-gateway/index.js    # autopilot 主实例，不是 perf 残留
+```
+
+perf 网关的启动路径是 `tmp/perf-fe-prod-20261227/repo/dist/stratix-gateway/index.js`（§3.2），上式命中的是主检出的
+autopilot 常驻实例，与 perf 无关、未触碰。本机另有 15 个 `/usr/lib/electron43/electron` 进程，是 **Obsidian**
+（2026-12-14 启动，`/usr/lib/obsidian/app.asar`），与 perf 用的 `node_modules/electron/dist/electron` 不是同一个二进制，
+不算残留、未触碰。两条 `pgrep` 都用 `[e]lectron` 这种首字母加方括号的写法：**不加方括号时会命中承载本条命令的 shell 自身**
+（argv 里含命令原文），这正是 §7-7 那条假阳性的机理（R2 已实测坐实，见战报 §6）。
+
+**（d）文件面残留（不是进程；本轮未动，列给下一单处置）：** `/tmp/perf-fe-profile-*` ×6（每轮 electron 的
+`--user-data-dir`）、`/tmp/sp-*`（采样期的 `TMPDIR`；该命名模式其它 perf 单也在用，不全是本单的）。
+合同只约束**进程**残留，且 `/tmp` 不进 commit（§5.1）。
+
 ---
 
 ## 6. 构建口径（实测一条现成入口，全部在隔离副本里）
