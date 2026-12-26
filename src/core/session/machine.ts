@@ -46,6 +46,7 @@ import {
   MAX_SESSION_PARTICIPANTS,
   MAX_SESSION_REFERENCE_ID_LEN,
   MAX_SESSION_STEP_LABEL_LEN,
+  MAX_SESSION_TAIL_LEN,
   MAX_SESSION_TASK_ID_LEN,
   MAX_SESSION_TASK_SUMMARY_LEN,
   MAX_SESSION_TEXT_LEN,
@@ -370,6 +371,29 @@ export function normalizeSessionEventDraft(draft: SessionEventDraft): SessionEve
         },
         createdAt: draft.createdAt,
       };
+    // ---- 执行体会话尾部（@since task_1798252386551_8 · mission_1798252243929_3）----
+    // 载荷 = 执行体标识 + 执行体侧会话引用 + 尾部正文 + 条数 + 尾事件时间 + 截断标记。
+    // 归一口径：
+    //   - executor / executorSessionRef 是**标识**（不是自由文本）—— 只夹长度，不改内容
+    //     （执行体侧会话引用是追源凭据，改了就追不回源会话，与 'reference' 同一纪律）；
+    //   - tail 是自由文本 → 走**尾部截断**（保尾部，结论在末尾）+ 总长上限；
+    //   - tailCount / sourceTime 是结构化数字 → 夹成非负整数（脏数字不许进库）；
+    //   - truncated 只在两侧任一知道被截过时为真。
+    case 'session_tail': {
+      const capped = capTail(draft.payload.tail, MAX_SESSION_TAIL_LEN);
+      return {
+        type: 'session_tail',
+        payload: {
+          executor: capText(draft.payload.executor, MAX_SESSION_AUTHOR_LEN),
+          executorSessionRef: capText(draft.payload.executorSessionRef, MAX_SESSION_REFERENCE_ID_LEN),
+          tail: capped.text,
+          tailCount: Math.max(0, Math.floor(draft.payload.tailCount)),
+          sourceTime: Math.max(0, Math.floor(draft.payload.sourceTime)),
+          truncated: capped.truncated || draft.payload.truncated === true,
+        },
+        createdAt: draft.createdAt,
+      };
+    }
   }
 }
 

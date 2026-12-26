@@ -331,9 +331,9 @@ describe('stratix_character_edit', () => {
     expect(orphan.getState().characters[0]?.name).toBe('孤儿');
   });
 
-  it('工具进 tools/list（79 件）且带四段式说明', () => {
+  it('工具进 tools/list（80 件）且带四段式说明', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
-    expect(registry.size).toBe(79);
+    expect(registry.size).toBe(80);
     const tool = registry.getTool('stratix_character_edit');
     expect(tool).toBeDefined();
     expect(tool?.description).toContain('何时用：');

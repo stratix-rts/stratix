@@ -201,6 +201,15 @@ export function sessionEventToEntry(
         text: text('text') || '（无输出）',
         tone: 'normal',
       };
+    // 执行体会话尾部（@since task_1798252386551_8）：执行体**自己会话存储**的尾部 ——
+    //   与「输出」行分开展示（来源正交：那是 stdout，这是执行体自己的会话）。
+    case 'session_tail':
+      return {
+        ...base,
+        author: `会话尾部${text('executor') ? `（${text('executor')}）` : ''}`,
+        text: text('tail') || '（无尾部）',
+        tone: 'normal',
+      };
     case 'completed':
       return { ...base, author: '完成', text: text('summary') || '任务完成', tone: 'normal' };
     case 'failed':

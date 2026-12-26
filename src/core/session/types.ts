@@ -142,6 +142,43 @@ export const MAX_SESSION_COMPRESS_KEY_EVENTS = 10;
 export const MAX_SESSION_OUTPUT_TAIL_LEN = 500;
 
 /**
+ * **session_tail 事件的类型名**（@since task_1798252386551_8 · mission_1798252243929_3）。
+ *
+ * why 单独一个常量：事件类型名在写面（recorder）、读面（读口）、旧读者（跳过口径）三处都要认，
+ *   各写各的字面量迟早漂 —— 一处定义，三处引用。
+ */
+export const SESSION_TAIL_EVENT_TYPE = 'session_tail';
+
+/**
+ * 尾部条数的缺省值（N = 20）—— @since task_1798252386551_8。
+ * why 20：够看清「刚才在干什么」又不至于把读口撑爆；口径抄
+ *   reports/design/executor-capability-matrix.md §2.2.1。
+ */
+export const DEFAULT_SESSION_TAIL_N = 20;
+
+/**
+ * 尾部条数的 env 键（@since task_1798252386551_8）—— `SX_SESSION_TAIL_N`。
+ *
+ * why env 键名住在 core 而解析住在 app/gateway 层：core 零 IO（LAW-2）不读 env，
+ *   但「这条上限叫什么」是**契约**（多处引用同一份口径）⇒ 名字归 core，解析归上层。
+ */
+export const SESSION_TAIL_N_ENV = 'SX_SESSION_TAIL_N';
+
+/**
+ * session_tail 里**单条**尾部正文的上限（码点）—— 200。
+ * @since task_1798252386551_8；口径抄矩阵 §2.2.1（"正文前 200 码点"）。
+ */
+export const MAX_SESSION_TAIL_ITEM_LEN = 200;
+
+/**
+ * session_tail 里**整条尾部**的总长上限（码点）—— 8000。
+ * @since task_1798252386551_8；口径抄矩阵 §2.2.1（与 steer 指令上限同源）。
+ * why 有界：事件本体落 session_events 表（append-only，不进广播）—— 尾部正文若无界，
+ *   一次问进度就能写一行巨文，把表撑爆。
+ */
+export const MAX_SESSION_TAIL_LEN = 8_000;
+
+/**
  * 会话事件载荷表：事件类型 → 载荷形状。
  * why 用映射而不是一个大 union：调用方写 `appendEvent(id, { type: 'message', payload: … })` 时，
  * 载荷类型随事件类型自动收窄，漏字段/多字段在编译期就被挡住。
@@ -180,6 +217,34 @@ export interface SessionEventPayloadMap {
    * 只留尾部（结论通常在末尾）；超出上限截断并标 truncated。
    */
   output_tail: { readonly text: string; readonly truncated?: boolean };
+  /**
+   * task_run：**执行体会话尾部**（@since task_1798252386551_8 · mission_1798252243929_3）——
+   *   执行体**自有会话存储**的尾部快照（schema v1，抄
+   *   reports/design/executor-capability-matrix.md §2.2）。
+   *
+   * why 与 output_tail 分开成一种事件：**来源正交** ——
+   *   output_tail = worker **stdout** 的尾部（执行体往 stdout 打的字）；
+   *   session_tail = 执行体**自己的会话存储**（jsonl / sqlite / zstd blob）的尾部。
+   *   stdout 尾巴上根本没有的东西（配额耗尽、模型自述的卡点）只存在于后者
+   *   （矩阵 §1.2 实测：真因只写在会话里，stdout 一字不提）。
+   *
+   * why 死体（failed / cancelled）与活体同一 schema：「问进度」与「验尸」共用一条读口，
+   *   两件事不该有两套形状。
+   */
+  session_tail: {
+    /** 执行体标识（kimi / openclaw / claude-code / minimax / dsh / opencode）。 */
+    readonly executor: string;
+    /** 执行体侧会话引用（各执行体自己的会话 id / 路径 / key —— 原样留，不改写）。 */
+    readonly executorSessionRef: string;
+    /** 尾部正文（截断口径见 session-tail.ts 的 buildSessionTailText）。 */
+    readonly tail: string;
+    /** 实际计入尾部的条数。 */
+    readonly tailCount: number;
+    /** 尾事件时间（执行体侧最新事件时间戳 ms；探活共用这个值）。 */
+    readonly sourceTime: number;
+    /** 尾部是否被截断。 */
+    readonly truncated: boolean;
+  };
   /** task_run：任务成功收尾（summary 可缺省）。 */
   completed: { readonly summary?: string };
   /** task_run：任务失败收尾（含**错误摘要**）。 */
@@ -410,6 +475,18 @@ export interface SessionReadPort extends SessionEventReadPort {
   readonly readSessions: (query: SessionListQuery) => SessionPage;
   /** 读单条会话摘要；库里没有返回 null（**不编造**）。 */
   readonly readSession: (sessionId: string) => SessionRecord | null;
+  /**
+   * **按关联实体 id 找会话**（@since task_1798252386551_8 · mission_1798252243929_3）——
+   *   task_run 会话的 refId 就是 taskId ⇒ 「这条任务的那场会话」由此定位。
+   *
+   * why 需要它（可选方法）：会话列表读口按**创建时间倒序 + 分页**返回 ——
+   *   一条跑完很久的任务的会话早被翻到第 N 页后面，靠翻页找它是 O(页数) 的无界扫。
+   *   按 refId 直查是一次索引命中（有界）。
+   *
+   * why 是**可选**方法：实现方不支持时上层回退到「翻页找」（同 readSessionEventsAfter 的口径）——
+   *   读面仍然正确，只是慢一点；契约不因新增能力而抬高所有实现方的门槛。
+   */
+  readonly findSessionByRefId?: (refId: string, kind?: SessionKind) => SessionRecord | null;
 }
 
 /**

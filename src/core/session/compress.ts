@@ -773,6 +773,10 @@ function summarizeEvent(event: RoutableSessionEvent): string {
       return cap(payloadText(event.payload, 'label') || '关键节点', MAX_SESSION_COMPRESS_SUMMARY_LEN);
     case 'output_tail':
       return cap(payloadText(event.payload, 'text'), MAX_SESSION_COMPRESS_SUMMARY_LEN);
+    // 执行体会话尾部（@since task_1798252386551_8）：摘要取尾部正文 ——
+    //   折叠摘要要的是「这段发生了什么」，尾部正文正是那段最有信息量的原文。
+    case 'session_tail':
+      return cap(payloadText(event.payload, 'tail'), MAX_SESSION_COMPRESS_SUMMARY_LEN);
     case 'interrupt':
       return cap(`中断：${payloadText(event.payload, 'reason') || '会话被中断'}`, MAX_SESSION_COMPRESS_SUMMARY_LEN);
     case 'completed':
