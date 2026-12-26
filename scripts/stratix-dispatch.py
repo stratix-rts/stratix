@@ -233,6 +233,18 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
                           task_1798308370278_60 的 85 份 proc-tree / ps 转储撞 G2 空白
                           检查（其合同只写 reports/perf、验收链无 --check 词形 —— 旧判据
                           不触发，扩宽后才覆盖）。
+  tsc dist 构建前置提示（@since task_1798319735414_9；仅 assign 生效；警告级）：
+                          编译配置面提示（typecheck / jest / tsc 词形）触发时，其中
+                          验收命令含 tsc / typecheck 词形的，在其输出后追加一条
+                          stderr 提示：验收链用 npm run typecheck（自带
+                          build:task-engine 前置与专用 tsconfig.typecheck.json）；
+                          勿裸跑 npx tsc --noEmit —— 缺 dist 时包解析落到
+                          packages/task-engine/src，越 app 侧 tsconfig rootDir
+                          （TS6059，task_1798317732446_1），且本仓 tsconfig.json 的
+                          rootDir+paths 组合裸跑必报 TS6059
+                          （task_1798319598398_7）。jest-only 命中不追加；
+                          **warn-and-continue**：exit 0、不拦派单、不改写合同；
+                          无 tsc / typecheck 词形 ⇒ 不打印（既有派单输出零回归）。
 
 预置目录登记（仅 assign 生效；缺省不发送，保持公开默认）：
   --preset-path PATH             可重复：每出现一次，就把 PATH 按序追加进发给
@@ -3260,6 +3272,74 @@ def compile_config_warning_message(hints: list[dict]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# tsc dist 构建前置提示（task_1798319735414_9）
+# ---------------------------------------------------------------------------
+# 事故形态（双实证，2026-12-27）：
+#   task_1798317732446_1 —— 验收命令 `env PATH=… npx tsc --noEmit` exit 2：任务
+#   工作区缺 packages/task-engine/dist 时，@stratix/task-engine 的包解析落到源码
+#   packages/task-engine/src/index.ts，越 app 侧 tsconfig rootDir
+#   （TS6059: File ... is not under 'rootDir'）。父会话在同一工作区补跑
+#   `npm run build:task-engine` 后同一条 tsc 命令 0 错 —— 缺的只是验收链前置构建。
+#   task_1798319598398_7 —— R2 血统单又死于裸 `npx tsc --noEmit`：本仓
+#   tsconfig.json rootDir=src 且 paths 把 @stratix/task-engine 钉进
+#   packages/task-engine/src，裸跑必报 TS6059；权威门禁是 npm run typecheck
+#   （pretypecheck → sync:dev-fallback → build:task-engine →
+#   tsc -p tsconfig.typecheck.json，master exit 0 实证）。
+#
+# 判据（**复用 find_compile_config_hints 的命中，不新造**）：编译配置面提示因
+# typecheck / jest / tsc 词形触发时，才考察本提示；其中只有验收命令含 tsc /
+# typecheck 词形的整条命令追加本提示。tsc/typecheck 与 jest 都命中时**追加**
+# （逐条命令独立复判：含 tsc / typecheck 词形即追加，jest 词形不排除 ——
+# 与 G2 提示「词形命中引用那条命令」的文案两态同构）；jest-only 命中不追加。
+# **警告级确定性提示**（warn-and-continue：stderr 打印、exit 0、不拦派单、
+# 不改写合同、不进差集、零命中不打印 —— 既有派单输出零回归）；挂点与编译
+# 配置面提示同位置（本地校验入口、discover 之前，零 MCP 调用）。
+
+_TSC_DIST_BUILD_WORD_RE = re.compile(r"\b(?:tsc|typecheck)\b")
+
+
+def find_tsc_dist_build_commands(commands) -> list[str]:
+    """验收链里含 tsc / typecheck 词形的整条命令（按序，纯函数，无副作用）。
+
+    先过 find_compile_config_hints（命中面不扩：jest-only 命中的单本提示
+    零行为），再按 _TSC_DIST_BUILD_WORD_RE 逐条复判 —— 词边界与既有判据
+    同口径：`npm run build:task-engine` 只含子串 ⇒ 不命中。
+    """
+    compile_config_hints = find_compile_config_hints(commands)
+    hit_commands = {hint["command"] for hint in compile_config_hints}
+    return [command for command in commands
+            if command in hit_commands
+            and any(kind == "word" and _TSC_DIST_BUILD_WORD_RE.search(text)
+                    for text, kind in _tokenize_command(command))]
+
+
+def tsc_dist_build_warning_message(commands: list[str]) -> str:
+    """tsc dist 构建前置提示的警告文案 —— 格式对齐 compile_config_warning_message。
+
+    文案要点（追加指令 + 原始任务，写死进提示）：
+      ① 主建议：验收链用 npm run typecheck（自带 build:task-engine 前置与专用
+         tsconfig.typecheck.json）—— task_1798319598398_7 实锤的权威门禁；
+      ② 勿裸跑 npx tsc --noEmit：本仓 tsconfig.json 的 rootDir+paths 组合必报
+         TS6059（task_1798319598398_7 实证）；
+      ③ 根因一行：缺 dist 时包解析落到 packages/task-engine/src，越 app
+         tsconfig rootDir（TS6059，task_1798317732446_1）。
+    """
+    lines = [
+        f"tsc dist 构建前置提示（**不进差集**，共 {len(commands)} 条）："
+        "验收链用 npm run typecheck（自带 build:task-engine 前置与专用 "
+        "tsconfig.typecheck.json）；勿裸跑 npx tsc --noEmit：本仓 tsconfig.json 的 "
+        "rootDir+paths 组合必报 TS6059（task_1798319598398_7 实证）—— "
+        "缺 dist 时包解析落到 packages/task-engine/src，越 app tsconfig rootDir"
+        "（TS6059，task_1798317732446_1）。"
+        "warn-and-continue：本提示只提醒、不拦派单、不改写合同。",
+    ]
+    for command in commands:
+        lines.append(f"  · tsc dist 前置：命令「{command}」"
+                     "→ 先构建 @stratix/task-engine 的 dist 再跑 tsc")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # G2 空白豁免证据目录提示（task_1798315719212_72）
 # ---------------------------------------------------------------------------
 # 事故形态（task_1798308370278_60，2026-12-26）：测量单交付 85 份证据转储进
@@ -4225,6 +4305,18 @@ def main(argv: list[str] | None = None) -> int:
         compile_config_hints = find_compile_config_hints(list(a.verification_command))
         if compile_config_hints:
             print(compile_config_warning_message(compile_config_hints), file=sys.stderr)
+        # tsc dist 构建前置提示（@since task_1798319735414_9）：复用上面的编译配置面
+        # 命中（不新造判据），其中验收命令含 tsc / typecheck 词形的 ⇒ 在编译配置面
+        # 提示输出之后追加一条前置提示 —— 验收链用 npm run typecheck（自带
+        # build:task-engine 前置与专用 tsconfig.typecheck.json），勿裸跑
+        # npx tsc --noEmit（双实证 TS6059：task_1798317732446_1 缺 dist /
+        # task_1798319598398_7 rootDir+paths 裸跑必报）。**警告级**
+        # （warn-and-continue，exit 0）：不拦派单、不改写合同；jest-only 命中
+        # 不追加；tsc / typecheck 词形零命中 ⇒ 不打印（既有派单输出零回归）。
+        tsc_dist_build_commands = find_tsc_dist_build_commands(
+            list(a.verification_command))
+        if tsc_dist_build_commands:
+            print(tsc_dist_build_warning_message(tsc_dist_build_commands), file=sys.stderr)
         # G2 空白豁免证据目录提示 · 本地段（task_1798315719212_72；判据扩宽
         # task_1798317765372_3）：判据 a 恒真（内置空白检查恒在；验收链含
         # git diff --check 词形时提示引用该命令）∧ 写范围里有证据型落点 ∧ 豁免
