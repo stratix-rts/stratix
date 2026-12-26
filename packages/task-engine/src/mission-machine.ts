@@ -508,6 +508,13 @@ export function missionDispositionForTaskFailure(
   //   由相位机动作 settle-channel-reassign 管，本函数只认码）。放在 null 判据之后、
   //   hold 名单之前：idle_timeout 不在 hold 名单里，先后顺序只影响可读性。
   if (failureCode === IDLE_TIMEOUT_FAILURE_CODE) return 'reassign';
+  // 任务被撤单（`cancelled`，@since task_1798237110467_6 · mission_1798089710171_23）⇒ **不连坐**：
+  //   父会话撤单是「这单不要了」，不是「这单做砸了」⇒ 编组保持原相位（可原地重派）。
+  //   why 此前没单独判：这个码落兜底 'abort' 也**没出事** —— 只因调用面都只在 failed 回报时
+  //   调它（cancelled 的任务压根不回报编组）。本单把它显式钉住：判据单源，别让下一个
+  //   调用面靠「调用顺序恰好对」兜底（治理文档「取消审计链口径」表已写明 cancelled 不连坐）。
+  //   既有失败码的处置一个字不动（worker 真失败仍 'abort' ⇒ 连坐 cancelled）。
+  if (failureCode === 'cancelled') return 'hold';
   return HOLD_ON_TASK_FAILURE_CODES.has(failureCode) ? 'hold' : 'abort';
 }
 
@@ -741,6 +748,36 @@ export function missionCancelAuditNote(input: MissionCancelAuditNoteInput): stri
   return `取消（cancelled）：来源=${input.source}；`
     + `原因=${reason ? reason : '未提供原因（默认标注：调用方未携带）'}；`
     + `任务=${taskId ? taskId : '-'}；操作者=driver`;
+}
+
+/** 父会话撤单的**编组检查点正文**入参（@since task_1798237110467_6）。 */
+export interface MissionParentCancelNoteInput {
+  /** 被撤的任务 id（撤单链点名它）；无 ⇒ `-`。 */
+  readonly taskId?: string;
+  /** 人类可读原因（父会话撤单的原因）；缺省（或空白）⇒ 默认标注（不拒绝）。 */
+  readonly reason?: string;
+}
+
+/**
+ * 父会话撤单的**编组检查点正文** —— 「任务撤了，但编组不动」这件事要留痕。
+ *
+ * why 不进 `missionCancelAuditNote` 的来源词表：那个 builder 是**编组被取消**的审计链
+ *   （三个既有入口 task-failed / mission-cancel / mission-halt，语义一个字不动）；
+ *   父会话撤单**不取消编组**（编组保持原相位，可原地重派）⇒ 它不是取消审计链的一环，
+ *   硬塞进去会把「谁取消了编组」这条账写歪。
+ *
+ * why 要留痕：编组不动的理由若只存在于任务自己的 output 里，编组履历上就看不出
+ *   「这一单为什么没回话」—— 父会话下一步要么重派、要么放弃，都需要这条事实。
+ *
+ * 时间戳不进正文（检查点本体是 `{at, note}`，core 盖章）—— 与取消审计链同款纪律。
+ */
+export function missionParentCancelNote(input: MissionParentCancelNoteInput): string {
+  const reason = input.reason?.trim();
+  const taskId = input.taskId?.trim();
+  return '父会话撤单（任务 cancelled）：'
+    + `原因=${reason ? reason : '未提供原因（默认标注：调用方未携带）'}；`
+    + `任务=${taskId ? taskId : '-'}；操作者=driver；`
+    + '编组任务保持原相位（父会话撤单不连坐中止）';
 }
 
 export function normalizeBrief(brief: MissionBrief | undefined): MissionBrief | undefined {

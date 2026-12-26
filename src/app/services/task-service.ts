@@ -115,14 +115,27 @@
  * 口径（**权威实现只有这一份**，工具层只是它的入口，不另写一套判定）：
  *   - 权威实现 = 本服务的 `stopTask`：只有它握着那一轮执行的 AbortController 与 transport 现场；
  *   - running ⇒ `AbortController.abort` ⇒ transport 走**既有**终止路径（killTree 杀整棵进程树 /
- *     PID namespace 边界退出 / 有界 KILL 兜底）⇒ 流以 error{aborted} 收尾 ⇒ 既有失败收尾落 failed；
+ *     PID namespace 边界退出 / 有界 KILL 兜底）⇒ 流以 error{aborted} 收尾 ⇒ 走既有收尾链；
  *   - awaiting_approval ⇒ 没有 CLI 在跑 ⇒ 走**既有**失败收尾（释放审批占位 + 消费续段记录 +
  *     worktree 现场保存一次）；
- *   - **不新增第七态**：停止后的终态仍是既有六态里的 failed；失败原因仍以「已中断：」开头
- *     （@stratix/task-engine 的 taskFailureCode 据此把 failureCode 判成既有的 aborted）；
+ *   - **不新增第七态**：停止后的终态仍是既有六态里的 failed / cancelled；普通停止的失败原因
+ *     仍以「已中断：」开头（@stratix/task-engine 的 taskFailureCode 据此把 failureCode 判成
+ *     既有的 aborted）；
  *   - 幂等：同一条任务的第二次停止直接回「已受理过」—— 不二次 abort、不二次 settle（不双收尾）；
  *   - 角色占位与队列：收尾走既有路径 ⇒ busy 释放 + 同角色队列的下一条继续跑；
  *   - 停止**不碰评估自循环**：自循环的停止仍走既有 evaluation halt（见 MCP 侧任务工具的边界说明）。
+ *
+ * ============ 父会话撤单与「停止」的分工（@since task_1798237110467_6 · mission_1798089710171_23）============
+ * 撤单与失败是两件事 —— 撤单是「这单不要了」（父会话的判断），失败是「这单做砸了」（worker 的
+ *   问题）⇒ 前者不该让编组陪葬（旧口径按失败收尾 ⇒ 编组被连坐成 cancelled 墓碑 ⇒ 父会话带
+ *   missionId 重派被 mission_terminal 拒）。
+ * 口径（判据单源 = @stratix/task-engine 的 task-cancel.ts）：
+ *   - **谁要求这次收尾**：停止受理记录里那条原因**带 `父会话撤单：` 判据前缀** ⇒ 父会话撤单；
+ *     不带 ⇒ 服务关停 / 超时收尸 / 普通停止 ⇒ 既有口径逐字不变（落 failed）；
+ *   - **落哪个相位**：父会话撤单 ⇒ cancelled（既有终态，不新增第七态）+ 撤单原因进任务 output；
+ *     ⇒ **编组不连坐**（编组保持原相位，可原地重派），编组检查点留痕「父会话撤单（任务 cancelled）」；
+ *   - **在哪分岔**：失败收尾链的唯一汇聚点（`failTaskWithRescue`）—— 判一次，各条失败路径
+ *     一律同口径（失败专用 machinery 在撤单这条路上不跑：没有交付物要裁定，也不该触发连坐）。
  *
  * ============ 落库口径（独立 tasks 表，与聊天审计分离）============
  * persistTask 回调随每条 task.* 事件落状态快照（queued / failed 的 output 都很短；running
@@ -241,6 +254,8 @@ import {
   bootCrashStepText,
   decideBootCrashRetry,
   isBootCrashFailure,
+  isParentSessionCancelReason,
+  missionParentCancelNote,
   pipelineAfterSteerAnswer,
   silentExitFailureText,
   taskErrorText,
@@ -8846,6 +8861,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 父会话撤单的**停止原因**（@since task_1798237110467_6 · mission_1798089710171_23）。
+   *
+   * 判据单源：@stratix/task-engine 的 isParentSessionCancelReason（停止原因带「父会话撤单：」
+   *   前缀 ⇒ 这次收尾是父会话撤单，不是「跑砸了」）。
+   * why 读**停止受理记录**而不是另判相位：「谁要求这次收尾」这个事实只有受理记录知道
+   *   （停止端口的签名是既有契约 ⇒ 判据用前缀表达，见 @stratix/task-engine 的 task-cancel.ts
+   *   文件头「前缀即判据」纪律）。
+   *
+   * @returns 撤单原因原文；null = 不是父会话撤单（服务关停 / 超时收尸 / 普通停止 ⇒ 既有口径
+   *   逐字不变：落 failed）。
+   */
+  const parentCancelReasonOf = (taskId: string): string | null => {
+    const stop = stopRequestOf(taskId);
+    if (!stop) return null;
+    return isParentSessionCancelReason(stop.reason) ? stop.reason : null;
+  };
+
+  /**
    * transport 失败收尾：先保存现场，再沿原有 failTask → task.failed 唯一相位路径落地。
    *
    * why 先 recordTaskSession：session.log 必须包含这条任务的 failed 终态事件；recorder 的
@@ -8868,6 +8901,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     transportCode?: TransportErrorCode,
     deliveryReview?: TaskWorkspaceDeliveryReview,
   ): Promise<void> => {
+    // —— 父会话撤单（@since task_1798237110467_6 · mission_1798089710171_23）——
+    //   这次收尾是「父会话不要了」，不是「这单做砸了」⇒ 落 cancelled（既有终态）⇒
+    //   编组**不连坐**（编组保持原相位，可原地重派）。
+    //   why 在这里分岔（而不是各条失败路径各自判）：失败收尾链是「进程被杀 ⇒ 收尾」的
+    //   **唯一**汇聚点 —— 在这里判一次，running / awaiting_approval / 续段 / 审批各条路
+    //   一律同口径（判据仍只有一份：@stratix/task-engine 的 isParentSessionCancelReason）。
+    //   why 失败专用 machinery（验尸 / 交付事实 / 失败标注）不跑：那些是给「这单做砸了」
+    //    做裁定的，撤单没有交付物要裁定，也不该触发 failed 连坐。
+    const parentCancel = parentCancelReasonOf(task.id);
+    if (parentCancel !== null) {
+      await settleParentCancelledTask(task, parentCancel, cwd, workspaceLease);
+      return;
+    }
     // 限流留证（@since task_268）：结构化快照进会话（JSON 一行，可被机器读）。
     // @since task_1797157995870_15：标签取 core/session 的常量 —— core 据此给这一类
     //   **更长的有界上限**（MAX_SESSION_EVIDENCE_DETAIL_LEN）：此前 200 的口径会把 JSON
@@ -8978,6 +9024,83 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       logger(`[task-service] ${notice}`);
       return { output: appendTaskArtifactNotice(output, notice), settlement: null };
     }
+  };
+
+  /**
+   * 父会话撤单的**编组检查点**（@since task_1798237110467_6 · mission_1798089710171_23）。
+   *
+   * why 要留痕：编组**不连坐**这件事若只存在于任务自己的 output 里，编组履历上就看不出
+   *   「这一单为什么没回话」—— 父会话下一步要么重派、要么放弃，都需要这条事实。
+   * why 不进取消审计链：那个 builder 是**编组被取消**的审计链（三个既有入口 task-failed /
+   *   mission-cancel / mission-halt，语义一字不动）；父会话撤单**不取消编组** ⇒ 不是那一链的一环。
+   * why 缺 port 就静默：编组窄口是**可选**注入（缺省 = 宿主没接这条写面）⇒ 撤单本身照常落，
+   *   只是少一条留痕（不假装记上了）。
+   */
+  const checkpointParentCancel = (task: CharacterTask, reason: string): void => {
+    const missionId = task.missionId;
+    if (!missionId) return;
+    deps.missionReassign?.checkpointMission(
+      missionId,
+      missionParentCancelNote({ taskId: task.id, reason }),
+    );
+  };
+
+  /**
+   * 父会话撤单的收尾（@since task_1798237110467_6 · mission_1798089710171_23）：
+   *   落 **cancelled**（既有终态，不新增第七态）+ 撤单原因进任务 output（审计可见）
+   *   + 编组检查点留痕 ⇒ **编组不连坐**（编组保持原相位，可对同一条编组任务原地重派）。
+   *
+   * why 现场先保存、终态后落：租约的收尾（现场保存提交）与终态迁移有先后 —— 终态事件
+   *   到达时订阅者（回收口）看到的状态必须已经是「现场已保存」的，否则回收会抢在保存之前
+   *   删掉现场（既有收尾链的次序铁律，与失败收尾同款）。
+   * why 租约账按 failed 记：租约 settle 的 outcome 词表只有 completed / failed（既有类型），
+   *   执行被中止 ⇒ 工作区按 failed 记账；**任务终态**由下面的 cancelled 迁移落（既有终态）。
+   * why 不跑失败专用 machinery：验尸 / 交付事实 / 失败标注都是给「这单做砸了」做裁定的，
+   *   撤单没有交付物要裁定，也不该触发 failed 连坐（连坐判据在 @stratix/task-engine 的
+   *   missionDispositionForTaskFailure：cancelled ⇒ hold 档）。
+   */
+  const settleParentCancelledTask = async (
+    task: CharacterTask,
+    reason: string,
+    cwd: string | undefined,
+    workspaceLease: TaskWorkspaceLease | null = null,
+  ): Promise<void> => {
+    // ① 现场保存（与失败收尾同一条路：worktree / diff / log 保留）。
+    if (workspaceLease) {
+      await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
+    } else if (deps.rescueTaskArtifacts && cwd) {
+      try {
+        recordTaskSession({
+          ...taskEventToRecord(task),
+          status: 'failed',
+          output: reason,
+        });
+        const rescued = await deps.rescueTaskArtifacts({
+          taskId: task.id,
+          cwd,
+          sessionLog: recorder.sessionLog(task.id),
+        });
+        if (rescued) {
+          logger(
+            `[task-service] 撤单任务现场保存：${task.id}（${taskArtifactRescueNotice(cwd, rescued)}）`,
+          );
+        }
+      } catch (error) {
+        // 保存现场是旁路：注入件即便违约抛错，也只能记日志，撤单照常落。
+        logger(`[task-service] 撤单任务现场保存抛错（${task.id}）：${describe(error)}`);
+      }
+    }
+    // ② 终态迁移：cancelled（既有终态）—— 撤单原因进任务 output（判据与文案在
+    //    @stratix/task-engine 的 task-cancel.ts，本模块只喂事实）。
+    const outcome = manager.cancelTaskInFlight(task.id, reason);
+    if (!outcome.ok) {
+      logger(
+        `[task-service] 父会话撤单未落地（${task.id}/${outcome.code}/相位=${outcome.status ?? '-'}）`,
+      );
+      return;
+    }
+    // ③ 编组检查点：编组保持原相位（不连坐）这件事要留痕。
+    checkpointParentCancel(task, reason);
   };
 
   const settleCompletedTaskWorkspace = async (
@@ -9551,6 +9674,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (isPullTask(event.task)) {
           settlePullTaskTerminal(event.task);
           return;
+        }
+        // 审批挂单被撤（@since task_1798237110467_6）：挂单占住的执行位要释放 ——
+        //   与 task.failed 分支同款（挂起期外部收尾 ⇒ 释放占位 + 消费续段记录 + 继续泵）。
+        //   why 必须在这里做：cancelled 事件原先只处理「排队取消」那条路（那时没有挂单），
+        //   父会话撤掉一条 awaiting_approval 任务时若不释放 ⇒ 该角色被永久吊在 busy。
+        if (awaitingTasks.has(event.task.id)) {
+          releaseAwaitingHold(event.task);
         }
         persist(taskEventToRecord(event.task));
         taskSessionIds.delete(event.task.id); // steer S1：终态快照已落库，台账清掉
@@ -11557,6 +11687,28 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (task.status === 'awaiting_approval') {
       recordStopRequest(taskId, reason, 'awaiting_approval');
       const entry = awaitingTasks.get(taskId);
+      // —— 父会话撤单（@since task_1798237110467_6 · mission_1798089710171_23）——
+      //   落 cancelled（既有终态）⇒ 编组不连坐；撤单原因进任务 output。
+      //   why 这里只落终态、不另收尾：挂单的现场保存 / 占位释放 / 继续泵由 task.cancelled
+      //   事件处理器统一做（与 task.failed 同款 —— 收尾副作用挂事件，不在调用方各写一份）。
+      const parentCancel = parentCancelReasonOf(taskId);
+      if (parentCancel !== null) {
+        const cancelled = manager.cancelTaskInFlight(taskId, parentCancel);
+        if (cancelled.ok) checkpointParentCancel(task, parentCancel);
+        else {
+          logger(
+            `[task-service] 父会话撤单未落地（${taskId}/${cancelled.code}/相位=${cancelled.status ?? '-'}）`,
+          );
+        }
+        return {
+          ok: true,
+          taskId,
+          status: 'cancelled',
+          previousStatus: 'awaiting_approval',
+          idempotent: false,
+          reason,
+        };
+      }
       const failure = stoppedFailureText(reason);
       if (entry?.workspaceLease) {
         // 有托管工作区：收尾（settle）由 task.failed 事件的 releaseAwaitingHold 统一做

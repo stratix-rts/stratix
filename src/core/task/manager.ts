@@ -34,6 +34,9 @@
  * 收尾时**只回收 busy**：error / offline 是别处的真相（如 agent-link 的远端状态），不碰；
  * 且该角色还有**其他** running 任务时不回收（并发 1 是 app 层的执行纪律，core 不假设）。
  *
+ * @since task_1798237110467_6（mission_1798089710171_23 SPEC「task_cancel 与编组解耦」）：
+ *   追加 cancelTaskInFlight（**在办撤单**入口）—— 父会话显式撤掉在办任务 ⇒ 落 cancelled
+ *   （既有终态）⇒ 编组不连坐；排队取消口径（cancelTask）逐字不动。
  * @since v3.16（task_037）；v3.23（task_047）追加 cancelTask（排队取消）与 TaskCancelOutcome；
  *   v3.25（task_049）追加审批门三口：requestApproval / approveTask / rejectTask；
  *   v3.26（task_050）assignTask 增可选 targetCharacterId（指定承接人直达其队列，不在档 →
@@ -143,6 +146,22 @@ export type TaskClaimOutcome =
       readonly status: TaskStatus | null;
       /** not-claimable 的排除原因 / persist-failed 的落库错误（回执 details 用）。 */
       readonly reason?: string;
+    };
+
+/**
+ * 在办撤单的结构化结果（@since task_1798237110467_6 · mission_1798089710171_23）——
+ * 与排队取消的 {@link TaskCancelOutcome} 同一理由：失败面要能区分「为什么没撤成」。
+ *
+ * - `not-found`：任务不在状态里；
+ * - `not-inflight`：相位不允许（queued 走排队取消那条既有口径 / 终态不改写历史）。
+ */
+export type TaskInflightCancelOutcome =
+  | { readonly ok: true; readonly task: CharacterTask }
+  | {
+      readonly ok: false;
+      readonly code: 'not-found' | 'not-inflight';
+      /** 被拒时的任务当前相位（not-found 时为 null）—— 调用方据此分流提示文案。 */
+      readonly status: TaskStatus | null;
     };
 
 export interface TaskManagerOptions {
@@ -256,6 +275,20 @@ export interface TaskManager {
    * 成功后发 task.cancelled（消费者：task-service 剔除队列 + 落库）。
    */
   cancelTask(taskId: string): TaskCancelOutcome;
+  /**
+   * 在办撤单（@since task_1798237110467_6 · mission_1798089710171_23）：running / awaiting_approval
+   * → **cancelled**（既有终态，不新增第七态），撤单原因进任务 output（审计可见）⇒
+   * **编组不连坐**（判据：@stratix/task-engine 的 missionDispositionForTaskFailure 的
+   * cancelled ⇒ hold 档 —— 编组保持原相位，可原地重派）。
+   *
+   * why 单开一条口而不是复用 {@link cancelTask}：排队取消的既有口径（只认 queued、output 恒为
+   * 「任务在排队时被取消」）**逐字不动** —— 它不知道有没有执行现场；本口**只**认在办相位
+   * （相位裁决在状态机：cancel 动作的 inFlight 分支）。
+   *
+   * 结构化结果见 {@link TaskInflightCancelOutcome}；成功后发 task.cancelled
+   * （消费者：task-service 落库 + 队列剔除 + 工作区回收）。
+   */
+  cancelTaskInFlight(taskId: string, reason: string): TaskInflightCancelOutcome;
   /**
    * running → awaiting_approval：计划挂起（@since v3.25，task_049，由 task-service 检出
    * 标记行后调用）。成功后发 task.awaiting_approval（快照 plan 字段携计划全文）并回收
@@ -707,6 +740,71 @@ class Manager implements TaskManager {
     } else {
       this.notify('warn', '任务已收尾，无需取消');
     }
+    return result;
+  }
+
+  /**
+   * 在办撤单（@since task_1798237110467_6 · mission_1798089710171_23）：父会话经
+   * `stratix_task_cancel` 显式撤掉**在办**任务 ⇒ 落 cancelled（既有终态，不新增第七态），
+   * 撤单原因进 output（审计可见）⇒ 编组**不连坐**（判据在 @stratix/task-engine 的
+   * `missionDispositionForTaskFailure`：cancelled ⇒ hold 档，编组保持原相位、可原地重派）。
+   *
+   * why 不复用 {@link cancelTask}：排队取消是「还没开工，撤掉」，在办撤单是「已经开工，
+   *   父会话不要了」—— 两者都落 cancelled，但归因不同（前者与编组无关；后者绝不能触发
+   *   failed 连坐，否则编组被烧成墓碑、父会话带 missionId 重派被 mission_terminal 拒）。
+   *   相位裁决交给状态机（cancel 动作的 inFlight 分支只认 running / awaiting_approval），
+   *   本方法只做管道：写库 + 发 task.cancelled + 回收单位忙闲。
+   */
+  cancelTaskInFlight(taskId: string, reason: string): TaskInflightCancelOutcome {
+    const outcome: { result?: TaskInflightCancelOutcome } = {};
+    this.store.setState((state) => {
+      const tasks = state.tasks ?? [];
+      const index = tasks.findIndex((task) => task.id === taskId);
+      if (index < 0) {
+        outcome.result = { ok: false, code: 'not-found', status: null };
+        return state;
+      }
+      const current = tasks[index];
+      const step = applyTaskAction(current, {
+        type: 'cancel',
+        at: this.now(),
+        inFlight: true,
+        reason,
+      });
+      if (step.error || !step.changed) {
+        outcome.result = { ok: false, code: 'not-inflight', status: current.status };
+        return state;
+      }
+      const nextTasks = tasks.slice();
+      nextTasks[index] = step.next;
+      // 单位忙闲回收：running → cancelled ⇒ 角色不再忙（与其它收尾同一分支：
+      //   该角色还有别的 running 任务时不回收 —— 并发纪律是 app 层的，core 不假设）。
+      const stillWorking = nextTasks.some(
+        (task) => task.characterId === current.characterId && task.status === 'running',
+      );
+      const units = syncUnitWorkingStatus(state.units, current.characterId, stillWorking);
+      outcome.result = { ok: true, task: step.next };
+      return { ...state, tasks: nextTasks, units };
+    });
+
+    const result = outcome.result!; // setState 同步执行，updater 必然写入
+    if (!result.ok) {
+      this.reportRejection(
+        'task.cancel',
+        result.code === 'not-found' ? 'not-found' : 'illegal-transition',
+        taskId,
+      );
+      this.notify(
+        'warn',
+        result.code === 'not-found'
+          ? '任务不存在，无法撤单'
+          : `任务当前是 ${result.status ?? '未知'} 相位，不在办，无法撤单`,
+      );
+      return result;
+    }
+    // 事件在写库之后发：订阅者（task-service 落库 / 回收）读到的状态一定是新的。
+    emitWorldEvent({ type: 'task.cancelled', task: result.task });
+    this.notify('info', '父会话已撤单这条任务');
     return result;
   }
 

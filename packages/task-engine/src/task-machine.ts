@@ -1,4 +1,5 @@
 import { normalizeDependsOn } from './mission-machine';
+import { parentCancelTaskOutput } from './task-cancel';
 import {
   MAX_TASK_PLAN_LEN,
   MAX_TASK_SUMMARY_LEN,
@@ -30,7 +31,34 @@ export type TaskAction =
   | { type: 'start'; at: number }
   | { type: 'complete'; at: number; output: string; artifacts?: TaskArtifacts }
   | { type: 'fail'; at: number; reason: string }
-  | { type: 'cancel'; at: number }
+  /**
+   * 取消（**两个口径**，判据见 task-cancel.ts）：
+   *
+   * - 排队取消（**既有口径，逐字不变**）：只认 queued ⇒ cancelled，output 恒为
+   *   「任务在排队时被取消」。既有调用方（core 的 `task.cancel` 命令）不带 `inFlight`
+   *   ⇒ 行为一个字不变。
+   * - 在办撤单（`inFlight: true`，@since task_1798237110467_6 · mission_1798089710171_23）：
+   *   父会话经 `stratix_task_cancel` 显式撤掉**在办**任务（running / awaiting_approval）
+   *   ⇒ 落 cancelled（**既有终态，不新增第七态**），撤单原因进 output（审计可见）
+   *   ⇒ 编组**不连坐**（判据：mission-machine.ts 的 `missionDispositionForTaskFailure`）。
+   *
+   * why 同一相位两个口径：撤单与失败是两件事 —— 撤单是「这单不要了」，失败是「这单砸了」。
+   *   两者终态都取既有词表里的字，但归因不同 ⇒ 下游分流（编组连坐与否）必须不同。
+   */
+  | {
+      type: 'cancel';
+      at: number;
+      /**
+       * 在办撤单标记：给了才认 running / awaiting_approval；缺省 = 排队取消（既有口径逐字不变）。
+       *
+       * why 做成显式标记而不是「running 就准撤」：排队取消的既有调用方（core 的
+       *   `task.cancel` 命令）不知道有没有执行现场 —— 让它能撤掉 running 任务，
+       *   就会在 CLI 进程还活着时把单子标成 cancelled（进程随即成孤儿）。
+       */
+      inFlight?: boolean;
+      /** 撤单原因（在办撤单带；缺省 ⇒ 落「未提供原因」默认标注，不拒绝撤单）。 */
+      reason?: string;
+    }
   | { type: 'requestApproval'; at: number; plan: string }
   | { type: 'approve'; at: number }
   /**
@@ -245,11 +273,27 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
       });
     }
     case 'cancel': {
+      // —— 在办撤单（父会话撤单 · @since task_1798237110467_6 · mission_1798089710171_23）——
+      // 只认 running / awaiting_approval；落**既有**终态 cancelled（不新增状态）。
+      // why 单开一条口：排队取消是「还没开工，撤掉」；在办撤单是「已经开工，父会话不要了」
+      //   —— 两者都落 cancelled，但归因不同（前者与编组无关；后者**绝不能**触发 failed 连坐，
+      //   否则编组被烧成墓碑、父会话带 missionId 重派被 mission_terminal 拒）。
+      if (action.inFlight) {
+        if (current.status !== 'running' && current.status !== 'awaiting_approval') {
+          return reject(current);
+        }
+        return move(current, 'cancelled', {
+          endedAt: action.at,
+          // 取消时刻（task-214 契约增补②）：与 failed 的 endedAt 分开 —— 「什么时候取消的」
+          // 与「什么时候收尾的」是两个问题（排队取消与在办撤单都落这个字段）。
+          cancelledAt: action.at,
+          output: parentCancelTaskOutput(action.reason ?? ''),
+        });
+      }
+      // —— 排队取消（既有口径，逐字不变）——
       if (current.status !== 'queued') return reject(current);
       return move(current, 'cancelled', {
         endedAt: action.at,
-        // 取消时刻（task-214 契约增补②）：与 failed 的 endedAt 分开 —— 「什么时候取消的」
-        // 与「什么时候收尾的」是两个问题（取消只发生在排队期）。
         cancelledAt: action.at,
         output: '任务在排队时被取消',
       });

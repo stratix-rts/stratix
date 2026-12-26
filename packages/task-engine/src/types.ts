@@ -393,6 +393,10 @@ export interface CharacterTask {
   /**
    * 取消时刻（task-214 契约增补②）：queued → cancelled 的迁移时刻（毫秒时间戳）。
    * null / 缺省 = 没被取消过（老数据按缺省，不炸）。
+   *
+   * @since task_1798237110467_6：在办撤单（父会话经 stratix_task_cancel 撤掉 running /
+   *   awaiting_approval 的任务）也落这个字段 —— 「什么时候撤的」与「什么时候收尾的」
+   *   是两个问题（与 failed 的 endedAt 分开的理由同款）。
    */
   readonly cancelledAt?: number | null;
   /**
