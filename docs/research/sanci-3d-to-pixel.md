@@ -20,7 +20,7 @@
 | **运行时真 3D 的处置** | **不做主路线**。同一套像素后处理若每帧在主线程跑，实测 **19.7 ms/帧 @480×270**、**83.3 ms/帧 @960×540**（无头 Chromium + swiftshader），60fps 直接不可能；且运行时要背 8.7 MB 的 glb，而预渲 sheet 实测 272 KB / 24 帧。§3.2 有实测数字。 |
 | **视觉推荐参数** | **内部分辨率 270p（480×270）/ 调色板上限 32 色（实际用 23 色）/ 描边强度 1**。见总览图 `samples_overview.png` ① 区第 2 行第 4 格（已标 ★）。 |
 | **明确不推荐** | ① **135p + 描边 2**：描边膨胀吃掉像素，角色糊成一团黑（§6.2）。② **16 色**：暗部层次塌掉，脸/衣服分不开。③ **3/4 侧视角**（yaw≈25°）：这个 sculta 模型侧视读不出角色。 |
-| **现有资产去留** | `glm54.glb` **留用**（已是调过色的模型，直接当渲染输入）；`stratix-sprites` 的 kling 定稿图 **留用**（仍是美术源头，也是纹理/参考）；ply2d **121 张切片降级**为「体素剖面调试/参考件」，不再作为交付形态。详见 §5。 |
+| **现有资产去留** | `glm54.glb` **留用**（已是调过色的模型，直接当渲染输入）；`stratix-sprites` 的 kling 定稿图 **留用**（仍是美术源头，也是纹理/参考）；ply2d **120 张切片降级**为「体素剖面调试/参考件」，不再作为交付形态。详见 §5。 |
 | **案例核验** | 派单给的 4 个案例前提**有 3 条要修正**（§2）：**Dead Cells 核验通过** —— 角色确实是「粗糙 3D 重建 → 低分辨率关抗锯齿 cell shading → 导 2D 帧 + 法线图」，**正面支持本文的预渲推荐**；**Eastward 方向反了**（是 2D→3D 拆层重建，不是 3D→像素）；**Knuckle Sandwich 作品属实但与三渲二无关**（手绘 2D 像素画，不能当案例）；**Octopath 前提对但机制要改**（是「逐像素法线光照」不是 shadow map 采样，且演讲是 Unreal Fest Europe 2019 不是 GDC）。 |
 | **下一步建议** | ① owner 在 `samples_overview.png` 上圈定「就要这个味」；② 按 §7 的迁移步骤做**一个角色的 8 方向 × 3 帧**试产；③ 用产出的 sheet 回灌 `stratix-sprites` 现有 meta/provenance 链。 |
 
@@ -298,7 +298,7 @@ stratix-sprites/sprites/glm/v2/closeup/frame-idle.png   ← kling 过审定稿�
 |---|---|---|---|
 | **sculta glm54.glb** | `~/Work/three-voxel-spike/glm54.glb`（与 `~/Work/voxel-spike-glm-54/` 同源） | 3D，33 材质、无贴图、8.7 MB | **留用为渲染输入**（不进运行时包）。但需先解决「挤板条纹」问题（§4.2） |
 | **kling 过验定稿图** | `stratix-sprites/sprites/glm/v2/`（`frame-idle/arms/walk/wave.png`，art 160×128） | 2D 像素画，已过审、有 provenance | **留用**。它既是美术源头，也是 sculta 的输入；预渲管线的**一致性基准**（预渲结果应与定稿图「像同一个角色」） |
-| **ply2d 切片资产** | `~/Work/voxel-spike-glm-54/slices/`（121 张 `slice_z*.png` + `sheet.png`） | 体素逐层剖面 | **降级保留**：作为「体素剖面调试件 / 建模参考」留档，不再是交付形态。若确定不再走体素堆叠，可归档到 `stratix-docs` 附件或从活跃目录移出 |
+| **ply2d 切片资产** | `~/Work/voxel-spike-glm-54/slices/`（120 张 `slice_z000..z119.png` + 1 张 `sheet.png`） | 体素逐层剖面 | **降级保留**：作为「体素剖面调试件 / 建模参考」留档，不再是交付形态。若确定不再走体素堆叠，可归档到 `stratix-docs` 附件或从活跃目录移出 |
 | **stratix-sprites 现资产** | `stratix-sprites/sprites/<model>/<ver>/` | 各家模型的手绘 2D 资产 | **不动**。三渲二是「新增产能」，不是替换现有资产 |
 
 ### §5.2 衔接方式（关键：不要造第二套事实源）
