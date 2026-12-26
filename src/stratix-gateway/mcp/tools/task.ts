@@ -136,6 +136,7 @@ import {
   isProxyRejectionExempted,
   missionBlocksTaskMount,
   missionTerminalMountRejection,
+  normalizeTaskLinkUrl,
   PARENT_CANCEL_REASON_PREFIX,
   pendingBlockingQuestionOfTask,
   proxyRejectionOutput,
@@ -279,6 +280,14 @@ import {
 // 合同一致性豁免的**审计台账**（append-only jsonl）—— 显式豁免是「明知矛盾仍然派单」
 //   的决定，事后要能核对「谁、何时、豁免了哪几条越界路径」。
 import { appendContractMismatchExemptionAudit } from './contract-mismatch-audit';
+import {
+  attachTaskLink,
+  appendTaskLinkAudit,
+  LINKS_PER_TASK_LIMIT,
+  readTaskLinks,
+  requireDataDirForTaskLinks,
+  TASK_LINK_LABEL_MAX_CODE_POINTS,
+} from './task-links';
 import {
   deliverableScopeEntryLabel,
   extractDeliverablePaths,
@@ -6130,6 +6139,120 @@ function guardTaskApproval(
 
   return { mode: 'plain', taskId, previousStatus: before.status };
 }
+
+/**
+ * 交付外链回填（@since task_1798285067365_129 · 演示 M1-C）。
+ *
+ * what：给一条任务回填外部链接（至少 PR URL）—— 结果信封的 `links` 段（可选、整键缺席）
+ *   由此落地：旧信封（无 links）解析逐字段不变是硬要求，回填工具是唯一写入入口。
+ *
+ * how：落盘走 dataDir 下的**外链账本**（task-links.ts，与编组任务元数据账本同一类文件面）——
+ *   why 不直写信封：交付后任务常已回收工作区（R1 情报），交付审计文件与 artifacts 不在
+ *   本单写范围内；引擎零 IO，信封真相里 links 的**读取口径**（taskResultPrUrl）已在引擎钉死。
+ *
+ * 纪律：
+ *   - 同 URL 幂等：同一任务重复挂同一 URL = 不追加重复条目（label 显式给了才更新），
+ *     回执 `attached_new_link: false` 如实说明；
+ *   - 非法 URL（非 http(s)、空串、纯空白）拒收 —— 判据只有一份（引擎的 normalizeTaskLinkUrl）；
+ *   - 存在性：任务在 store（含收编）或 SQLite 里都找不到 ⇒ task_not_found（零写入）；
+ *   - 单任务外链上限 LINKS_PER_TASK_LIMIT 条（上限是防线，不是静默截断）；
+ *   - 进审计：每次回填 / 幂等命中都追加一行 jsonl 台账（task-links 审计，dataDir 下）；
+ *   - 不改 service/**（另一单在改）、不碰 cli-transport、settle 管线不猜 PR。
+ *
+ * 错误：task_not_found / invalid_arguments / internal_error（无 dataDir 宿主 = 无处落盘）。
+ */
+export const taskAttachLinkTool: ToolSpec = {
+  name: 'stratix_task_attach_link',
+  domain: 'task',
+  verb: 'attach-link',
+  order: 4.4,
+  description: [
+    '给一条任务回填外部链接（PR URL 等）—— 结果信封的 links 段由此落地，演示战报卡的 PR 行与交付勋章脚注读它。',
+    '何时用：交付已并入（PR 建好 / 合并），要把「这单的交付在哪个 PR」如实回填到任务上 —— 不猜、不编造，链接必须由回填动作给。',
+    '何时不用：任务还没交付（PR 都没有）—— 先干活；要改任务状态或失败原因 —— 用 stratix_task_cancel / stratix_task_reject（本工具不改相位）。',
+    '边界：同 URL 幂等（重复挂同一链接不追加重复条目）；非法 URL（非 http(s)、空串）拒收；每次调用进审计台账。',
+    '错误：task_not_found（任务不存在）/ invalid_arguments（url 非法 / label 超上限 / 外链条数超上限）/',
+    'internal_error（本进程没有数据目录，外链无处落盘）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: {
+        type: 'string',
+        description: '任务 id（要回填外链的那条任务）。',
+      },
+      url: {
+        type: 'string',
+        description: '外链 URL（必须 http/https；trim 后判定，空串拒收）。示例：https://github.com/stratix-rts/stratix/pull/233',
+      },
+      label: {
+        type: 'string',
+        maxLength: TASK_LINK_LABEL_MAX_CODE_POINTS,
+        description: `可选人话标签（如「修复 PR」；≤${TASK_LINK_LABEL_MAX_CODE_POINTS} 码点）。`,
+      },
+    },
+    required: ['task_id', 'url'],
+    additionalProperties: false,
+  },
+  errors: ['task_not_found', 'invalid_arguments', 'internal_error'],
+  readOnly: false,
+  handler: async (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const url = requireString(args, 'url');
+    const label = optionalString(args, 'label');
+    // URL 合法性先行（零副作用拒收）—— 判据与读侧共用引擎的那一份纯函数。
+    if (!normalizeTaskLinkUrl(url)) {
+      throw new McpToolError(
+        'invalid_arguments',
+        'url 必须是合法的 http(s) 链接（空串 / 纯空白 / 其它协议一律拒收）',
+        { hint: '示例：https://github.com/stratix-rts/stratix/pull/233' },
+      );
+    }
+    // 存在性闸：store（含在办残单收编）或 SQLite 账本都找不到 ⇒ task_not_found，零写入。
+    const storeTask = findTaskForRead(host, taskId);
+    const persistedTask = storeTask ? null : findPersistedTaskForRead(host, taskId);
+    if (!storeTask && !persistedTask) {
+      throw new McpToolError('task_not_found', `任务「${taskId}」不存在`, {
+        hint: '用 stratix_world_snapshot 或 stratix_task_list 确认任务 id',
+      });
+    }
+    // 落盘：没有 dataDir 的宿主（stdio 等）= 无处落盘 ⇒ 账本抛 internal_error（绝不假装回填过）。
+    const dataDir = requireDataDirForTaskLinks(host);
+    const before = readTaskLinks(dataDir, taskId);
+    const hadLink = before?.links.some((link) => link.url === normalizeTaskLinkUrl(url)) ?? false;
+    const record = attachTaskLink(dataDir, {
+      taskId,
+      url,
+      ...(label !== undefined ? { label } : {}),
+    });
+    // 进审计（契约）：每次回填 / 幂等命中都留一行（谁、何时、哪条任务、哪个链接、是否新增）。
+    //   写失败不炸回执（台账自己降级为日志）—— 外链本体已在账本里。
+    void appendTaskLinkAudit(dataDir, {
+      kind: 'task_link_attached',
+      at: Date.now(),
+      actor: host.defaultDriver ?? null,
+      taskId: record.taskId,
+      url: normalizeTaskLinkUrl(url)!,
+      attachedNewLink: !hadLink,
+    });
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: record.taskId,
+        url: normalizeTaskLinkUrl(url),
+        attached_new_link: !hadLink,
+        links_total: record.links.length,
+        links_max: LINKS_PER_TASK_LIMIT,
+        links: record.links,
+        note: '外链已回填：结果信封读口（stratix_task_result / REST /api/tasks/:id/result）经 links 段透出；演示战报卡 PR 行读同一份。',
+        poll: {
+          tool: 'stratix_task_result',
+          args: { task_id: record.taskId },
+        },
+      },
+    });
+  },
+};
 
 /**
  * `stratix_task_assign` 的**导出面**（@since task_1798037696563_18 · mission_1797999789279_35）——

@@ -121,6 +121,18 @@ export interface TaskBlockedBy {
   readonly summary: string;
 }
 
+/**
+ * 信封的外链回填（@since task_1798285067365_129 · 演示 M1-C）。
+ *
+ * why 单独一个对象而不是拍平在信封上：外链是一类可继续扩充的字段（pr 之后还可能有
+ *   issue / review），对象能整键缺席 —— 旧信封（无 links 键）的解析与序列化形状
+ *   **逐字段不变**（本单硬要求），拍平字段做不到「整键缺席」。
+ */
+export interface TaskResultLinks {
+  /** PR URL（http/https，写入入口 `stratix_task_attach_link` 保证合法）；读口见 {@link taskResultPrUrl}。 */
+  readonly pr?: string;
+}
+
 export interface TaskResultEnvelope<TEvaluation = unknown> {
   readonly taskId: string;
   readonly characterId: string;
@@ -139,6 +151,14 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
   readonly verification: TaskResultVerification;
   readonly writeScope?: TaskResultWriteScope | null;
   readonly g2?: TaskResultG2 | null;
+  /**
+   * 外链回填（@since task_1798285067365_129 · 演示 M1-C）：交付回填的外部链接（见
+   *   {@link TaskResultLinks}，至少 `pr`）。
+   *
+   * why 可选且缺省缺位：旧信封（无 links）解析逐字段不变是**硬要求** —— 不读该键的
+   *   既有消费方行为零变化；只有 `stratix_task_attach_link` 回填过的任务才带这一键。
+   */
+  readonly links?: TaskResultLinks | null;
   readonly artifacts: TaskResultArtifacts;
   readonly dependsOn: readonly string[];
   readonly blockedBy: TaskBlockedBy | null;
@@ -370,3 +390,36 @@ export function taskVerificationCounts(
 }
 
 export const EMPTY_TASK_RESULT_CHANGES: TaskResultChanges = { files: [], untracked: [] };
+
+/**
+ * 回填 URL 的合法性判定（@since task_1798285067365_129 · 演示 M1-C，纯函数）。
+ *
+ * why 判据放引擎：MCP 工具（stratix_task_attach_link）与读侧（战报卡等）要认**同一份**
+ *   「什么算合法外链」；引擎是两边的共同依赖，判定写这里就只有一份。
+ * 口径：trim 后非空、可被 `new URL` 解析、协议恰为 http/https（ftp / file / javascript
+ *   等一律不收）。通过 ⇒ 返回 trim 后的原串（不改写）；不合法 ⇒ null（调用方据此拒收）。
+ */
+export function normalizeTaskLinkUrl(raw: string): string | null {
+  const candidate = raw.trim();
+  if (candidate === '') return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  return candidate;
+}
+
+/**
+ * 信封里回填的 PR URL 读口（@since task_1798285067365_129 · 演示 M1-C）。
+ *
+ * why 独立读口而不是消费方各自开袋：合法性由写入入口（stratix_task_attach_link）保证，
+ *   读口只做「有就原样给、没有就 null」的如实投影 —— 旧信封（无 links）、links 为 null、
+ *   空对象、pr 空串 / 纯空白都按「没有」处理（返回 null），**不编造回落值**（不回落分支号）。
+ */
+export function taskResultPrUrl(envelope: Pick<TaskResultEnvelope, 'links'>): string | null {
+  const pr = envelope.links?.pr;
+  return normalizeTaskLinkUrl(pr ?? '') ?? null;
+}

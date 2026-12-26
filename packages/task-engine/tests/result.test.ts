@@ -6,6 +6,8 @@ import {
   taskVerificationCounts,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
+  normalizeTaskLinkUrl,
+  taskResultPrUrl,
   WALL_CLOCK_TIMEOUT_FAILURE_CODE,
   WALL_CLOCK_TIMEOUT_FAILURE_PREFIX,
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
@@ -27,6 +29,51 @@ describe('task result envelope', () => {
     };
     expect(envelope).toMatchObject({ taskId: 'task_1', evaluation: { reviewed: true } });
     expect(EMPTY_TASK_RESULT_CHANGES).toEqual({ files: [], untracked: [] });
+  });
+
+  // task_1798285067365_129 · 演示 M1-C：信封补可选 links（含 pr）——向后兼容是硬要求。
+  //   R1（task_1798282455259_120）在同方向留了 28 行回归（其工作区未及交付），按本仓现状重写吸收。
+  it('keeps the legacy envelope (no links) field-for-field compatible', () => {
+    // 旧形态信封（无 links 键）：解析结果与现状逐字段一致 —— links 不出现、其余字段原样。
+    const legacy = {
+      taskId: 'task_legacy', characterId: 'character_1', instanceId: 'wsp_a', driver: 'test',
+      status: 'completed' as const, failureCode: null, changedFileCount: 1,
+      workspace: null, changes: EMPTY_TASK_RESULT_CHANGES,
+      verification: { command: null, exitCode: null, passed: null, failed: null, skipped: null, logPath: null },
+      artifacts: { reportPath: null, rescueDir: null, diffPath: null, sessionLogPath: null },
+      dependsOn: [], blockedBy: null, segments: [],
+    };
+    const envelope: TaskResultEnvelope = { ...legacy };
+    // 键缺席 = 键缺席：序列化面不新增键（投影兼容钉）。
+    expect(Object.keys(envelope)).not.toContain('links');
+    expect(envelope).toEqual(legacy);
+    // 读口：旧信封 → null（不回落分支号、不编造）。
+    expect(taskResultPrUrl(envelope)).toBeNull();
+    // 显式 null 同样合法（手工信封夹具的形状）→ null。
+    expect(taskResultPrUrl({ ...legacy, links: null })).toBeNull();
+    // links 对象在但没挂 pr → null；pr 空串 / 纯空白按没有处理 → null。
+    expect(taskResultPrUrl({ ...legacy, links: {} })).toBeNull();
+    expect(taskResultPrUrl({ ...legacy, links: { pr: '' } })).toBeNull();
+    expect(taskResultPrUrl({ ...legacy, links: { pr: '   ' } })).toBeNull();
+    // 挂上了 → trim 后原样透传（入口已保证合法 http(s)，读口不二次改写）。
+    expect(taskResultPrUrl({ ...legacy, links: { pr: 'https://github.com/stratix-rts/stratix/pull/233' } }))
+      .toBe('https://github.com/stratix-rts/stratix/pull/233');
+    expect(taskResultPrUrl({ ...legacy, links: { pr: '  http://example.com/pr/1  ' } }))
+      .toBe('http://example.com/pr/1');
+  });
+
+  // stratix_task_attach_link 的入口判据（与工具同一份纯函数）：非 http(s) 与空串拒收。
+  it('rejects non-http(s) and empty link URLs at the entry predicate', () => {
+    expect(normalizeTaskLinkUrl('https://github.com/stratix-rts/stratix/pull/233'))
+      .toBe('https://github.com/stratix-rts/stratix/pull/233');
+    expect(normalizeTaskLinkUrl('http://localhost:3000/pr/1')).toBe('http://localhost:3000/pr/1');
+    expect(normalizeTaskLinkUrl('  https://example.com/a  ')).toBe('https://example.com/a');
+    expect(normalizeTaskLinkUrl('')).toBeNull();
+    expect(normalizeTaskLinkUrl('   ')).toBeNull();
+    expect(normalizeTaskLinkUrl('ftp://example.com/file')).toBeNull();
+    expect(normalizeTaskLinkUrl('file:///etc/passwd')).toBeNull();
+    expect(normalizeTaskLinkUrl('javascript:alert(1)')).toBeNull();
+    expect(normalizeTaskLinkUrl('不是 URL')).toBeNull();
   });
 
   it('projects duration from task timestamps and ignores worker-reported times', () => {
