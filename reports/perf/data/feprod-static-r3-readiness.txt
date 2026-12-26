@@ -1,0 +1,7 @@
+=== readiness @ 2026-12-27T02:16:51+08:00 (leg=static round=3) ===
+GET / → status=200 bytes=665 content-type=application/json; charset=utf-8（网关 API 根，不是静态面）
+GET /index.html → status=200 bytes=3541 content-type=text/html; charset=utf-8
+entry_is_built_index=true
+GET http://127.0.0.1:7651/assets/main-D1ETnFlV.js → status=200 bytes=1609587
+frontend_dir=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo/dist/frontend
+frontend_bytes=33239709

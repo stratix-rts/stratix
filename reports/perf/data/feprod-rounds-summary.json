@@ -1,0 +1,585 @@
+{
+  "generated_by": "scripts/perf/summarize-frontend-prod.mjs",
+  "legs": {
+    "electron": {
+      "rounds": 3,
+      "roundDetail": [
+        {
+          "round": 1,
+          "samples": 16,
+          "duration_s": 60.1,
+          "tickCount": 11
+        },
+        {
+          "round": 2,
+          "samples": 16,
+          "duration_s": 60.1,
+          "tickCount": 11
+        },
+        {
+          "round": 3,
+          "samples": 16,
+          "duration_s": 60.1,
+          "tickCount": 11
+        }
+      ],
+      "roles": [
+        {
+          "role": "electron 主进程",
+          "rounds": 3,
+          "rss": {
+            "min": 171.80859375,
+            "max": 174.92578125,
+            "median": 174.32421875,
+            "mad": 0.6015625,
+            "n": 3
+          },
+          "rssMaxObserved": 178.75390625,
+          "pss": {
+            "min": 70.4658203125,
+            "max": 73.64453125,
+            "median": 73.5400390625,
+            "mad": 0.1044921875,
+            "n": 3
+          },
+          "threads": {
+            "min": 36,
+            "max": 36,
+            "median": 36,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuAvg": {
+            "min": 0.06,
+            "max": 0.08,
+            "median": 0.08,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuMax": {
+            "min": 0.5,
+            "max": 0.5,
+            "median": 0.5,
+            "mad": 0,
+            "n": 3
+          },
+          "rssSum": {
+            "min": 171.80859375,
+            "max": 174.92578125,
+            "median": 174.32421875,
+            "mad": 0.6015625,
+            "n": 3
+          },
+          "pssSum": {
+            "min": 70.4658203125,
+            "max": 73.64453125,
+            "median": 73.5400390625,
+            "mad": 0.1044921875,
+            "n": 3
+          },
+          "procCount": {
+            "min": 1,
+            "max": 1,
+            "median": 1,
+            "mad": 0,
+            "n": 3
+          }
+        },
+        {
+          "role": "zygote（--type=zygote）",
+          "rounds": 3,
+          "rss": {
+            "min": 55.72265625,
+            "max": 56.171875,
+            "median": 56.1640625,
+            "mad": 0.0078125,
+            "n": 3
+          },
+          "rssMaxObserved": 56.6015625,
+          "pss": {
+            "min": 7.162109375,
+            "max": 7.35546875,
+            "median": 7.2802734375,
+            "mad": 0.0751953125,
+            "n": 3
+          },
+          "threads": {
+            "min": 1,
+            "max": 1,
+            "median": 1,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuAvg": null,
+          "cpuMax": {
+            "min": 0,
+            "max": 0,
+            "median": 0,
+            "mad": 0,
+            "n": 3
+          },
+          "rssSum": {
+            "min": 126.91796875,
+            "max": 127.21875,
+            "median": 127.12109375,
+            "mad": 0.09765625,
+            "n": 3
+          },
+          "pssSum": {
+            "min": 20.02490234375,
+            "max": 20.107421875,
+            "median": 20.08154296875,
+            "mad": 0.02587890625,
+            "n": 3
+          },
+          "procCount": {
+            "min": 3,
+            "max": 3,
+            "median": 3,
+            "mad": 0,
+            "n": 3
+          }
+        },
+        {
+          "role": "GPU 进程（--type=gpu-process）",
+          "rounds": 3,
+          "rss": {
+            "min": 67.2265625,
+            "max": 67.921875,
+            "median": 67.65234375,
+            "mad": 0.26953125,
+            "n": 3
+          },
+          "rssMaxObserved": 68.1015625,
+          "pss": {
+            "min": 25.5986328125,
+            "max": 26.333984375,
+            "median": 25.9521484375,
+            "mad": 0.353515625,
+            "n": 3
+          },
+          "threads": {
+            "min": 25,
+            "max": 25,
+            "median": 25,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuAvg": {
+            "min": 0.22,
+            "max": 0.31,
+            "median": 0.28,
+            "mad": 0.02999999999999997,
+            "n": 3
+          },
+          "cpuMax": {
+            "min": 0.5,
+            "max": 0.75,
+            "median": 0.5,
+            "mad": 0,
+            "n": 3
+          },
+          "rssSum": {
+            "min": 67.2265625,
+            "max": 67.921875,
+            "median": 67.65234375,
+            "mad": 0.26953125,
+            "n": 3
+          },
+          "pssSum": {
+            "min": 25.5986328125,
+            "max": 26.333984375,
+            "median": 25.9521484375,
+            "mad": 0.353515625,
+            "n": 3
+          },
+          "procCount": {
+            "min": 1,
+            "max": 1,
+            "median": 1,
+            "mad": 0,
+            "n": 3
+          }
+        },
+        {
+          "role": "渲染进程（--type=renderer）",
+          "rounds": 3,
+          "rss": {
+            "min": 114.23828125,
+            "max": 115.17578125,
+            "median": 114.81640625,
+            "mad": 0.359375,
+            "n": 3
+          },
+          "rssMaxObserved": 116.55859375,
+          "pss": {
+            "min": 46.6923828125,
+            "max": 48.98046875,
+            "median": 48.7431640625,
+            "mad": 0.2373046875,
+            "n": 3
+          },
+          "threads": {
+            "min": 15,
+            "max": 17,
+            "median": 16,
+            "mad": 1,
+            "n": 3
+          },
+          "cpuAvg": {
+            "min": 0.08,
+            "max": 0.09,
+            "median": 0.08,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuMax": {
+            "min": 0.5,
+            "max": 1.5,
+            "median": 0.5,
+            "mad": 0,
+            "n": 3
+          },
+          "rssSum": {
+            "min": 114.23828125,
+            "max": 115.17578125,
+            "median": 114.81640625,
+            "mad": 0.359375,
+            "n": 3
+          },
+          "pssSum": {
+            "min": 46.6923828125,
+            "max": 48.98046875,
+            "median": 48.7431640625,
+            "mad": 0.2373046875,
+            "n": 3
+          },
+          "procCount": {
+            "min": 1,
+            "max": 1,
+            "median": 1,
+            "mad": 0,
+            "n": 3
+          }
+        },
+        {
+          "role": "utility 进程（--type=utility）",
+          "rounds": 3,
+          "rss": {
+            "min": 75.9453125,
+            "max": 76.1015625,
+            "median": 76.08984375,
+            "mad": 0.01171875,
+            "n": 3
+          },
+          "rssMaxObserved": 76.1015625,
+          "pss": {
+            "min": 18.4052734375,
+            "max": 19.265625,
+            "median": 18.86669921875,
+            "mad": 0.39892578125,
+            "n": 3
+          },
+          "threads": {
+            "min": 8,
+            "max": 9,
+            "median": 9,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuAvg": null,
+          "cpuMax": {
+            "min": 0,
+            "max": 0,
+            "median": 0,
+            "mad": 0,
+            "n": 3
+          },
+          "rssSum": {
+            "min": 75.9453125,
+            "max": 76.1015625,
+            "median": 76.08984375,
+            "mad": 0.01171875,
+            "n": 3
+          },
+          "pssSum": {
+            "min": 18.4052734375,
+            "max": 19.265625,
+            "median": 18.86669921875,
+            "mad": 0.39892578125,
+            "n": 3
+          },
+          "procCount": {
+            "min": 1,
+            "max": 1,
+            "median": 1,
+            "mad": 0,
+            "n": 3
+          }
+        }
+      ],
+      "tree": {
+        "rss": {
+          "min": 557.19921875,
+          "max": 560.5390625,
+          "median": 560.30859375,
+          "mad": 0.23046875,
+          "n": 3
+        },
+        "pss": {
+          "min": 182.90625,
+          "max": 187.1748046875,
+          "median": 186.7705078125,
+          "mad": 0.404296875,
+          "n": 3
+        },
+        "procCount": {
+          "min": 7,
+          "max": 7,
+          "median": 7,
+          "mad": 0,
+          "n": 3
+        },
+        "cpuAvg": {
+          "min": 0.39,
+          "max": 0.45,
+          "median": 0.44,
+          "mad": 0.010000000000000009,
+          "n": 3
+        }
+      }
+    },
+    "prodctl": {
+      "rounds": 3,
+      "roundDetail": [
+        {
+          "round": 1,
+          "samples": 16,
+          "duration_s": 60.1,
+          "tickCount": 12
+        },
+        {
+          "round": 2,
+          "samples": 16,
+          "duration_s": 60.1,
+          "tickCount": 11
+        },
+        {
+          "round": 3,
+          "samples": 16,
+          "duration_s": 60.1,
+          "tickCount": 11
+        }
+      ],
+      "roles": [
+        {
+          "role": "prod 网关主进程",
+          "rounds": 3,
+          "rss": {
+            "min": 128.1875,
+            "max": 138.51171875,
+            "median": 135.87109375,
+            "mad": 2.640625,
+            "n": 3
+          },
+          "rssMaxObserved": 138.6171875,
+          "pss": {
+            "min": 80.2099609375,
+            "max": 90.5029296875,
+            "median": 88.62109375,
+            "mad": 1.8818359375,
+            "n": 3
+          },
+          "threads": {
+            "min": 11,
+            "max": 11,
+            "median": 11,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuAvg": {
+            "min": 0.02,
+            "max": 0.03,
+            "median": 0.02,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuMax": {
+            "min": 0.25,
+            "max": 0.25,
+            "median": 0.25,
+            "mad": 0,
+            "n": 3
+          },
+          "rssSum": {
+            "min": 128.1875,
+            "max": 138.51171875,
+            "median": 135.87109375,
+            "mad": 2.640625,
+            "n": 3
+          },
+          "pssSum": {
+            "min": 80.2099609375,
+            "max": 90.5029296875,
+            "median": 88.62109375,
+            "mad": 1.8818359375,
+            "n": 3
+          },
+          "procCount": {
+            "min": 1,
+            "max": 1,
+            "median": 1,
+            "mad": 0,
+            "n": 3
+          }
+        }
+      ],
+      "tree": {
+        "rss": {
+          "min": 128.1875,
+          "max": 138.51171875,
+          "median": 135.87109375,
+          "mad": 2.640625,
+          "n": 3
+        },
+        "pss": {
+          "min": 80.2099609375,
+          "max": 90.5029296875,
+          "median": 88.62109375,
+          "mad": 1.8818359375,
+          "n": 3
+        },
+        "procCount": {
+          "min": 1,
+          "max": 1,
+          "median": 1,
+          "mad": 0,
+          "n": 3
+        },
+        "cpuAvg": {
+          "min": 0.02,
+          "max": 0.03,
+          "median": 0.02,
+          "mad": 0,
+          "n": 3
+        }
+      }
+    },
+    "static": {
+      "rounds": 3,
+      "roundDetail": [
+        {
+          "round": 1,
+          "samples": 16,
+          "duration_s": 60.1,
+          "tickCount": 12
+        },
+        {
+          "round": 2,
+          "samples": 16,
+          "duration_s": 60.1,
+          "tickCount": 12
+        },
+        {
+          "round": 3,
+          "samples": 16,
+          "duration_s": 60.1,
+          "tickCount": 12
+        }
+      ],
+      "roles": [
+        {
+          "role": "prod 网关主进程",
+          "rounds": 3,
+          "rss": {
+            "min": 133.94921875,
+            "max": 137.94921875,
+            "median": 137.8203125,
+            "mad": 0.12890625,
+            "n": 3
+          },
+          "rssMaxObserved": 138.0546875,
+          "pss": {
+            "min": 86.94921875,
+            "max": 89.61328125,
+            "median": 89.107421875,
+            "mad": 0.505859375,
+            "n": 3
+          },
+          "threads": {
+            "min": 11,
+            "max": 11,
+            "median": 11,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuAvg": {
+            "min": 0.02,
+            "max": 0.03,
+            "median": 0.03,
+            "mad": 0,
+            "n": 3
+          },
+          "cpuMax": {
+            "min": 0.25,
+            "max": 0.5,
+            "median": 0.25,
+            "mad": 0,
+            "n": 3
+          },
+          "rssSum": {
+            "min": 133.94921875,
+            "max": 137.94921875,
+            "median": 137.8203125,
+            "mad": 0.12890625,
+            "n": 3
+          },
+          "pssSum": {
+            "min": 86.94921875,
+            "max": 89.61328125,
+            "median": 89.107421875,
+            "mad": 0.505859375,
+            "n": 3
+          },
+          "procCount": {
+            "min": 1,
+            "max": 1,
+            "median": 1,
+            "mad": 0,
+            "n": 3
+          }
+        }
+      ],
+      "tree": {
+        "rss": {
+          "min": 133.94921875,
+          "max": 137.94921875,
+          "median": 137.8203125,
+          "mad": 0.12890625,
+          "n": 3
+        },
+        "pss": {
+          "min": 86.94921875,
+          "max": 89.61328125,
+          "median": 89.107421875,
+          "mad": 0.505859375,
+          "n": 3
+        },
+        "procCount": {
+          "min": 1,
+          "max": 1,
+          "median": 1,
+          "mad": 0,
+          "n": 3
+        },
+        "cpuAvg": {
+          "min": 0.02,
+          "max": 0.03,
+          "median": 0.03,
+          "mad": 0,
+          "n": 3
+        }
+      }
+    }
+  }
+}

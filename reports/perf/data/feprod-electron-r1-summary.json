@@ -1,0 +1,112 @@
+{
+  "label": "feprod-electron-r1",
+  "root_pids": [
+    31350
+  ],
+  "started_at": "2026-12-26T18:32:06.195Z",
+  "ended_at": "2026-12-26T18:33:06.265Z",
+  "duration_s": 60.1,
+  "interval_s": 4,
+  "samples": 16,
+  "clock_ticks_per_s": 100,
+  "per_process": [
+    {
+      "pid": 31350,
+      "ppid": 1,
+      "process_name": "electron",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --config --user-data-dir=/tmp/perf-fe-profile-stratix-perf-fe-electron-r1-20261227-023143-31315 . electron.config.json",
+      "samples": 16,
+      "rss_mb_min": 174.1,
+      "rss_mb_avg": 175.15,
+      "rss_mb_max": 178.75,
+      "cpu_pct_avg": 0.08,
+      "cpu_pct_max": 0.5,
+      "cpu_ticks_total": 70
+    },
+    {
+      "pid": 31354,
+      "ppid": 31350,
+      "process_name": "electron",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote --no-zygote-sandbox",
+      "samples": 16,
+      "rss_mb_min": 55.72,
+      "rss_mb_avg": 55.72,
+      "rss_mb_max": 55.72,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": 0,
+      "cpu_ticks_total": 1
+    },
+    {
+      "pid": 31355,
+      "ppid": 31350,
+      "process_name": "electron",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote",
+      "samples": 16,
+      "rss_mb_min": 56.37,
+      "rss_mb_avg": 56.37,
+      "rss_mb_max": 56.37,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": 0,
+      "cpu_ticks_total": 1
+    },
+    {
+      "pid": 31393,
+      "ppid": 31350,
+      "process_name": "electron",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=utility --utility-sub-type=network.mojom.NetworkService --lang=zh-CN --service-sandbox-type=none --enable-crash-reporter=7eca9d47-0951-49b0-b64b-daec3418340b,no_channel --user-data-dir=/tmp/perf-fe-profile-stratix-perf-fe-electron-r1-20261227-023143-31315 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,16255829442912051258,809655980228634107,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "samples": 16,
+      "rss_mb_min": 76.04,
+      "rss_mb_avg": 76.08,
+      "rss_mb_max": 76.1,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": 0,
+      "cpu_ticks_total": 4
+    },
+    {
+      "pid": 31603,
+      "ppid": 31354,
+      "process_name": "electron",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=gpu-process --ozone-platform=wayland --enable-crash-reporter=7eca9d47-0951-49b0-b64b-daec3418340b,no_channel --user-data-dir=/tmp/perf-fe-profile-stratix-perf-fe-electron-r1-20261227-023143-31315 --gpu-preferences=UAAAAAAAAAAgAAAEAAAAAAAAAAAAAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAIAAAAAAAAAAgAAAAAAAAA --use-gl=angle --use-angle=swiftshader-webgl --shared-files --field-trial-handle=3,i,16255829442912051258,809655980228634107,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "samples": 16,
+      "rss_mb_min": 67,
+      "rss_mb_avg": 67.2,
+      "rss_mb_max": 67.42,
+      "cpu_pct_avg": 0.22,
+      "cpu_pct_max": 0.5,
+      "cpu_ticks_total": 25
+    },
+    {
+      "pid": 31357,
+      "ppid": 31355,
+      "process_name": "electron",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote",
+      "samples": 16,
+      "rss_mb_min": 14.82,
+      "rss_mb_avg": 14.82,
+      "rss_mb_max": 14.82,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": 0,
+      "cpu_ticks_total": 0
+    },
+    {
+      "pid": 31505,
+      "ppid": 31357,
+      "process_name": "electron",
+      "cmdline": "/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=renderer --enable-crash-reporter=7eca9d47-0951-49b0-b64b-daec3418340b,no_channel --user-data-dir=/tmp/perf-fe-profile-stratix-perf-fe-electron-r1-20261227-023143-31315 --app-path=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo --enable-sandbox --ozone-platform=wayland --lang=zh-CN --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=4 --time-ticks-at-unix-epoch=-1796219110517164 --launch-time-ticks=2090793431177 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,16255829442912051258,809655980228634107,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "samples": 16,
+      "rss_mb_min": 114.71,
+      "rss_mb_avg": 115.3,
+      "rss_mb_max": 117.24,
+      "cpu_pct_avg": 0.09,
+      "cpu_pct_max": 1.5,
+      "cpu_ticks_total": 29
+    }
+  ],
+  "tree_total": {
+    "rss_mb_avg": 560.65,
+    "rss_mb_max": 565.33,
+    "cpu_pct_avg": 0.39,
+    "cpu_pct_max": 2
+  },
+  "sampler_command": "node scripts/perf/sample-rss-cpu.mjs --label feprod-electron-r1 --root-pid 31350 --duration-s 60 --interval-s 4 --out /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-electron-r1-rss-cpu.csv"
+}

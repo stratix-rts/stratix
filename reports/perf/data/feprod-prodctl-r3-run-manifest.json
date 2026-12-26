@@ -1,0 +1,39 @@
+{
+  "leg": "prodctl",
+  "round": 3,
+  "run_id": "stratix-perf-fe-prodctl-r3-20261227-022134-5720",
+  "started_at": "2026-12-27T02:21:34+08:00",
+  "ready_at": "2026-12-27T02:21:36+08:00",
+  "ended_at": "2026-12-27T02:22:56+08:00",
+  "build_root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227",
+  "repo_root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo",
+  "build_root_artifacts": [
+    "repo_dist_frontend_bytes=33239709",
+    "world_dist_frontend_bytes=33239709",
+    "repo_dist_electron_bytes=3809344",
+    "repo_dist_gateway_bytes=4176684",
+    "frontend_file_count=72"
+  ],
+  "world_source": "/home/hotjp/Work/stratix-world",
+  "leg_command": "node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo/dist/stratix-gateway/index.js (PORT=7653 WS_PORT=7654 STRATIX_SERVE_FRONTEND=unset DATA_DIR=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-runtime-fe/stratix-perf-fe-prodctl-r3-20261227-022134-5720/data)",
+  "gateway_command": "node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo/dist/stratix-gateway/index.js (PORT=7653 WS_PORT=7654 STRATIX_SERVE_FRONTEND=unset DATA_DIR=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-runtime-fe/stratix-perf-fe-prodctl-r3-20261227-022134-5720/data)",
+  "backend_started": false,
+  "backend_port": null,
+  "electron_profile_dir": "/tmp/perf-fe-profile-stratix-perf-fe-prodctl-r3-20261227-022134-5720",
+  "electron_env": "XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1",
+  "sample_params": {
+    "duration_s": 60,
+    "interval_s": 4,
+    "settle_s": 20
+  },
+  "health_body": "{\"status\":\"ok\",\"booted\":true,\"version\":\"0.1.3\",\"commit\":\"52c97e049f0e8f779471925358247f01d303ef16\",\"timestamp\":1798309296003,\"adapters\":{\"dsh\":{\"endpoint\":{\"status\":\"ok\"}}}}",
+  "readiness_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-prodctl-r3-readiness.txt",
+  "sample_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-prodctl-r3-rss-cpu.csv",
+  "tree_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-prodctl-r3-tree.csv",
+  "summary_json": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-prodctl-r3-summary.json",
+  "proc_sample_tsv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-prodctl-r3-proc-sample.tsv",
+  "ps_crosscheck_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-prodctl-r3-ps-crosscheck.csv",
+  "proc_tree_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-prodctl-r3-proc-tree.txt",
+  "teardown_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-prodctl-r3-teardown.txt",
+  "root_pids": "8141"
+}

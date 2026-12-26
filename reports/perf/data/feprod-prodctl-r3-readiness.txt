@@ -1,0 +1,5 @@
+=== readiness @ 2026-12-27T02:21:36+08:00 (leg=prodctl round=3) ===
+对照腿（prodctl）：不开 STRATIX_SERVE_FRONTEND ⇒ 只验健康门
+{"status":"ok","booted":true,"version":"0.1.3","commit":"52c97e049f0e8f779471925358247f01d303ef16","timestamp":1798309296080,"adapters":{"dsh":{"endpoint":{"status":"ok"}}}}
+frontend_dir=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo/dist/frontend
+frontend_bytes=33239709

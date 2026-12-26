@@ -1,0 +1,25 @@
+# 进程树证据 @ 2026-12-27T02:34:22+08:00（仓库既有只读工具 scripts/perf/proc-tree.sh --root <pid> --cmd）
+--- root 41733 ---
+41733 (ppid=1) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --config --user-data-dir=/tmp/perf-fe-profile-stratix-perf-fe-electron-r2-20261227-023355
+  41737 (ppid=41733) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote --no-zygote-sandbox 
+    41983 (ppid=41737) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=gpu-process --ozone-platform=wayland --enable-crash-reporter=b849eef5-9893-4c39-a3
+  41738 (ppid=41733) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote 
+    41740 (ppid=41738) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote 
+      41888 (ppid=41740) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=renderer --enable-crash-reporter=b849eef5-9893-4c39-a3dd-09d04480cf98,no_channel -
+  41776 (ppid=41733) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=utility --utility-sub-type=network.mojom.NetworkService --lang=zh-CN --service-san
+--- root 41737 ---
+41737 (ppid=41733) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote --no-zygote-sandbox 
+  41983 (ppid=41737) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=gpu-process --ozone-platform=wayland --enable-crash-reporter=b849eef5-9893-4c39-a3
+--- root 41983 ---
+41983 (ppid=41737) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=gpu-process --ozone-platform=wayland --enable-crash-reporter=b849eef5-9893-4c39-a3
+--- root 41738 ---
+41738 (ppid=41733) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote 
+  41740 (ppid=41738) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote 
+    41888 (ppid=41740) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=renderer --enable-crash-reporter=b849eef5-9893-4c39-a3dd-09d04480cf98,no_channel -
+--- root 41740 ---
+41740 (ppid=41738) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote 
+  41888 (ppid=41740) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=renderer --enable-crash-reporter=b849eef5-9893-4c39-a3dd-09d04480cf98,no_channel -
+--- root 41888 ---
+41888 (ppid=41740) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=renderer --enable-crash-reporter=b849eef5-9893-4c39-a3dd-09d04480cf98,no_channel -
+--- root 41776 ---
+41776 (ppid=41733) electron :: /home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=utility --utility-sub-type=network.mojom.NetworkService --lang=zh-CN --service-san

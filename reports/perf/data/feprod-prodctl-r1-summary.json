@@ -1,0 +1,34 @@
+{
+  "label": "feprod-prodctl-r1",
+  "root_pids": [
+    5741
+  ],
+  "started_at": "2026-12-26T18:18:58.774Z",
+  "ended_at": "2026-12-26T18:19:58.833Z",
+  "duration_s": 60.1,
+  "interval_s": 4,
+  "samples": 16,
+  "clock_ticks_per_s": 100,
+  "per_process": [
+    {
+      "pid": 5741,
+      "ppid": 1,
+      "process_name": "MainThread",
+      "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo/dist/stratix-gateway/index.js",
+      "samples": 16,
+      "rss_mb_min": 138.42,
+      "rss_mb_avg": 138.51,
+      "rss_mb_max": 138.62,
+      "cpu_pct_avg": 0.02,
+      "cpu_pct_max": 0.25,
+      "cpu_ticks_total": 100
+    }
+  ],
+  "tree_total": {
+    "rss_mb_avg": 138.51,
+    "rss_mb_max": 138.62,
+    "cpu_pct_avg": 0.02,
+    "cpu_pct_max": 0.25
+  },
+  "sampler_command": "node scripts/perf/sample-rss-cpu.mjs --label feprod-prodctl-r1 --root-pid 5741 --duration-s 60 --interval-s 4 --out /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-prodctl-r1-rss-cpu.csv"
+}

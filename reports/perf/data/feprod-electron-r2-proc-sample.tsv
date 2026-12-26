@@ -1,0 +1,105 @@
+# tick 2026-12-27T02:34:18+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	179796	76086	47044	130820	47044	48348	36	0.0
+feprod-electron-r2	41737	41733	electron	57960	9413	9656	48304	5184	712	1	0.0
+feprod-electron-r2	41983	41737	electron	68972	26894	14664	46832	10192	12748	25	0.8
+feprod-electron-r2	41738	41733	electron	57520	7336	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3815	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	117480	49136	32976	84208	26984	24060	10	0.0
+feprod-electron-r2	41776	41733	electron	77916	19750	10872	66836	10872	10948	9	0.0
+# tick 2026-12-27T02:34:25+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	175932	72158	43180	130820	43180	44484	36	0.8
+feprod-electron-r2	41737	41733	electron	57960	9413	9656	48304	5184	712	1	0.0
+feprod-electron-r2	41983	41737	electron	69472	27038	14668	47344	10196	12752	25	0.2
+feprod-electron-r2	41738	41733	electron	57520	7334	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3814	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	116980	47813	31344	85356	25352	22428	16	1.0
+feprod-electron-r2	41776	41733	electron	77916	19728	10872	66836	10872	10948	9	0.0
+# tick 2026-12-27T02:34:31+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	175932	72157	43180	130820	43180	44484	36	0.0
+feprod-electron-r2	41737	41733	electron	57960	9413	9656	48304	5184	712	1	0.0
+feprod-electron-r2	41983	41737	electron	69472	27038	14668	47344	10196	12752	25	0.2
+feprod-electron-r2	41738	41733	electron	57520	7333	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3814	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	116980	47813	31344	85356	25352	22428	16	0.0
+feprod-electron-r2	41776	41733	electron	77916	19728	10872	66836	10872	10948	9	0.0
+# tick 2026-12-27T02:34:37+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	175932	72157	43180	130820	43180	44484	36	0.0
+feprod-electron-r2	41737	41733	electron	57960	9412	9656	48304	5184	712	1	0.0
+feprod-electron-r2	41983	41737	electron	69472	27038	14668	47344	10196	12752	25	0.2
+feprod-electron-r2	41738	41733	electron	57520	7334	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3814	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	116980	47813	31344	85356	25352	22428	16	0.0
+feprod-electron-r2	41776	41733	electron	77916	19728	10872	66836	10872	10948	9	0.0
+# tick 2026-12-27T02:34:42+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	175932	72162	43180	130820	43180	44484	36	0.0
+feprod-electron-r2	41737	41733	electron	57960	9414	9656	48304	5184	712	1	0.0
+feprod-electron-r2	41983	41737	electron	69472	27039	14668	47344	10196	12752	25	0.2
+feprod-electron-r2	41738	41733	electron	57520	7335	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3814	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	116980	47813	31344	85356	25352	22428	16	0.0
+feprod-electron-r2	41776	41733	electron	77916	19729	10872	66836	10872	10948	9	0.0
+# tick 2026-12-27T02:34:48+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	175932	72158	43180	130820	43180	44484	36	0.0
+feprod-electron-r2	41737	41733	electron	57960	9413	9656	48304	5184	712	1	0.0
+feprod-electron-r2	41983	41737	electron	69472	27038	14668	47344	10196	12752	25	0.2
+feprod-electron-r2	41738	41733	electron	57520	7334	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3814	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	116980	47813	31344	85356	25352	22428	16	0.0
+feprod-electron-r2	41776	41733	electron	77916	19728	10872	66836	10872	10948	9	0.0
+# tick 2026-12-27T02:34:54+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	175096	71319	42344	130820	42344	43648	36	0.2
+feprod-electron-r2	41737	41733	electron	57960	9419	9656	48304	5190	724	1	0.0
+feprod-electron-r2	41983	41737	electron	69080	26650	14276	47344	9810	12372	25	0.5
+feprod-electron-r2	41738	41733	electron	57520	7334	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3814	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	116540	47370	30904	85356	24912	21988	16	0.2
+feprod-electron-r2	41776	41733	electron	77852	19553	10680	66964	10680	10756	9	0.0
+# tick 2026-12-27T02:35:00+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	175044	71272	42292	130820	42292	43596	36	0.0
+feprod-electron-r2	41737	41733	electron	57960	9421	9656	48304	5190	724	1	0.0
+feprod-electron-r2	41983	41737	electron	69080	26651	14276	47344	9810	12372	25	0.5
+feprod-electron-r2	41738	41733	electron	57520	7336	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3814	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	116540	47371	30904	85356	24912	21988	16	0.0
+feprod-electron-r2	41776	41733	electron	77852	19555	10680	66964	10680	10756	9	0.0
+# tick 2026-12-27T02:35:06+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	175044	71267	42292	130820	42292	43596	36	0.0
+feprod-electron-r2	41737	41733	electron	57960	9419	9656	48304	5190	724	1	0.0
+feprod-electron-r2	41983	41737	electron	69080	26650	14276	47344	9810	12372	25	0.2
+feprod-electron-r2	41738	41733	electron	57520	7334	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3814	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	116540	47370	30904	85356	24912	21988	16	0.0
+feprod-electron-r2	41776	41733	electron	77848	19549	10676	66964	10676	10752	9	0.0
+# tick 2026-12-27T02:35:12+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	175044	71267	42292	130820	42292	43596	36	0.0
+feprod-electron-r2	41737	41733	electron	57960	9419	9656	48304	5190	724	1	0.0
+feprod-electron-r2	41983	41737	electron	69080	26650	14276	47344	9810	12372	25	0.8
+feprod-electron-r2	41738	41733	electron	57520	7334	9560	47960	3370	168	1	0.0
+feprod-electron-r2	41740	41738	electron	14792	3814	9672	5120	3464	244	1	0.0
+feprod-electron-r2	41888	41740	electron	116540	47370	30904	85356	24912	21988	16	0.0
+feprod-electron-r2	41776	41733	electron	77848	19549	10676	66964	10676	10752	9	0.0
+# tick 2026-12-27T02:35:17+08:00 | scripts/perf/proc-sample.sh --pid 41733 --pid 41737 --pid 41983 --pid 41738 --pid 41740 --pid 41888 --pid 41776 --interval 4 --label feprod-electron-r2
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-electron-r2	41733	1	electron	174164	75610	42508	131268	42508	42888	35	50.5
+feprod-electron-r2	41737	41733	electron	NA	NA	NA	NA	NA	NA	1	0.2
