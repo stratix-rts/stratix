@@ -120,6 +120,34 @@ describe('extractContractCdTargets · 抠合同里的 cd 目标', () => {
       'echo cd /not/a/cd',
     ])).toEqual([]);
   });
+
+  // @since task_1798324586347_6：多行 / 复合形态（旧正则无 `m` 标志、不认 `then` ⇒ 少授权 = worker 合法 cd 被判合同外）。
+  it('多行验收命令：cd 在第二行及以后（裸换行 / 缩进）⇒ 抠出', () => {
+    expect(extractContractCdTargets([
+      `set -o pipefail\ncd ${WORKTREE} && npm run typecheck`,
+      `set -e\nnpm ci\n  cd ${WORLD}/worktrees/wt2\nnpx jest --silent`,
+    ])).toEqual([WORKTREE, `${WORLD}/worktrees/wt2`]);
+  });
+
+  it('复合形态：then cd / do cd（保留字在命令位）⇒ 抠出', () => {
+    expect(extractContractCdTargets([
+      `if [ -d src ]; then cd ${WORKTREE}; fi`,
+      `for f in a b; do cd ${WORLD}/worktrees/wt2; done`,
+    ])).toEqual([WORKTREE, `${WORLD}/worktrees/wt2`]);
+  });
+
+  it('复合形态：&& cd / ; cd 既有已认 ⇒ 钉死（单行形状提取结果不变）', () => {
+    expect(extractContractCdTargets([`true && cd ${WORKTREE}`])).toEqual([WORKTREE]);
+    expect(extractContractCdTargets([`true; cd ${WORKTREE}`])).toEqual([WORKTREE]);
+  });
+
+  it('不误报：续行里的 echo cd / 注释行 / 引号里的 then cd 都不是命令位 ⇒ 不抠', () => {
+    expect(extractContractCdTargets([
+      `echo ok\n  echo cd /not/a/cd`,
+      `# cd /commented/out\ntrue`,
+      `echo "then cd /x/in/string"`,
+    ])).toEqual([]);
+  });
 });
 
 describe('discoverContractDeclaredExtraRepoDeliveries · 假 runGit 钉口径', () => {
