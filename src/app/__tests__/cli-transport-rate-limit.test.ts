@@ -42,6 +42,7 @@ import {
   type TaskPersistRecord,
   type TaskTransportFactory,
 } from '../services/task-service';
+import { RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS } from '../services/cli-transport/rate-limit-probe';
 
 import { collect, createFakeProcessFactory } from './helpers/fake-process';
 
@@ -1944,6 +1945,229 @@ describe('task-service：上游恢复由心跳发现，而不是拿正式任务�
     } finally {
       harness.stop();
       jest.useRealTimers();
+    }
+  });
+});
+// ============================================================================
+// 12. mission_1798208597515_20：熔断冷却到期后的**派单前置探针**（decide/handle 接线）
+// ============================================================================
+
+/** 探针/心跳失败档的统一终态：exit 1（done 路径 ⇒ ok=false，死因=探针退出码=1）。 */
+const failScript = scripted({ type: 'done', exitCode: 1, text: 'ng', sessionId: null });
+
+describe('派单前置探针：冷却到期但通道不可用 ⇒ 先探再派（mission_1798208597515_20）', () => {
+  /**
+   * 造「unavailable + 冷却已到期」的夹具：429 证据落地 → 心跳连败 3 次（达阈值 ⇒
+   * observation=unavailable）。配额冷却走配置档（1s）⇒ 三轮心跳跑完时冷却**已过期**
+   * ⇒ 之后下一次 assign 直接触发 `probe_now`（全程不额外推时钟）。
+   *
+   * fake-timer 纪律（仿既有 e2e）：心跳排期是**真定时器** ⇒ `jest.useFakeTimers()`；
+   * `at` 手推与 `advanceTimersByTimeAsync` 必须**同步**推进，心跳回调才会触发。
+   */
+  const setupUnavailable = (
+    scripts: Script[],
+  ): {
+    harness: Harness;
+    driveHeartbeats: (rounds: number) => Promise<void>;
+    advance: (ms: number) => Promise<void>;
+  } => {
+    jest.useFakeTimers();
+    let at = 5_000_000;
+    const harness = makeHarness(scripts, () => at, {
+      baseCooldownMs: 1_000,
+      // 配额冷却走**配置档**（1s）：429 证据落 cooldownUntil = at+1000 ⇒
+      //   三轮短档心跳（~3.5s）跑完时冷却**已过期** ⇒ 后续 assign 直接 probe_now，
+      //   **不用推时钟** —— 长跳 advance 会放跑流浪心跳吃掉脚本位（钉③的教训）。
+      quotaCooldownMs: 1_000,
+      heartbeatBaseIntervalMs: 500, // 短档心跳（500ms 起步翻倍），测试里几拍就到位
+      heartbeatMinIntervalMs: 0, // 撤掉 30 秒探测地板，脚本按需消费
+    });
+    // 心跳排期是**动态**的（连败按档翻倍）⇒ 每轮先读 nextHeartbeatAt 再把时钟推过去。
+    const driveHeartbeats = async (rounds: number): Promise<void> => {
+      for (let round = 0; round < rounds; round += 1) {
+        const nextAt = harness.service.rateLimitSnapshot().channels[0].view.nextHeartbeatAt;
+        expect(nextAt).not.toBeNull();
+        const jump = (nextAt as number) + 1 - at;
+        at = (nextAt as number) + 1;
+        await jest.advanceTimersByTimeAsync(jump);
+      }
+    };
+    const advance = async (ms: number): Promise<void> => {
+      at += ms;
+      await jest.advanceTimersByTimeAsync(ms);
+    };
+    return { harness, driveHeartbeats, advance };
+  };
+
+  test('钉①：冷却期内的派单**零探针**（skip_cooldown ⇒ 探针分支整个不进，走既有快速失败）', async () => {
+    let at = 5_000_000;
+    const now = (): number => at;
+    // 队列只有开闸那一条：之后**不该再有任何业务 spawn**（既有提前探那一路钳尾复用同条脚本）。
+    const harness = makeHarness([scripted(quotaError())], now);
+    try {
+      // 开闸：真实任务撞配额 429 ⇒ failed，证据落地。配额冷却走配置档
+      //   （quotaCooldownMs=1000）⇒ cooldownUntil = at + 1000 = 5_001_000；
+      //   **本钉全程不推时钟**（at 恒 5_000_000）⇒ 冷却点永远未到 ⇒ decide 必回 skip_cooldown。
+      const first = harness.assign('撞 429');
+      await tick();
+      expect(harness.statusOf(first.id)?.status).toBe('failed');
+      expect(realTaskCalls(harness.calls)).toHaveLength(1);
+
+      // 冷却期内第二次派单：decide 必回 skip_cooldown ⇒ **探针分支整个不进**，
+      //   走 else 既有路径：被拒任务把心跳提到此刻（提前探，零新增探针 —— 那是证据采集）。
+      const second = harness.assign('冷却期内再撞');
+      await tick();
+      expect(realTaskCalls(harness.calls)).toHaveLength(1); // 零新增业务进程
+      expect(
+        harness.calls.filter((call) => call.prompt === RATE_LIMIT_HEARTBEAT_PROMPT)
+      ).toHaveLength(1); // 前置探针不发（那一路提前探是既有语义，且只有一条）
+      expect(harness.statusOf(second.id)?.status).toBe('failed');
+      expect(harness.statusOf(second.id)?.output).toContain('等待心跳确认');
+    } finally {
+      harness.stop();
+    }
+  });
+
+  test('钉②：probe_now → 探针成功 ⇒ 证据回熔断器（观察态回健康）→ 真实任务放行', async () => {
+      const { harness, driveHeartbeats } = setupUnavailable([
+      scripted(quotaError()), // 任务 0：开闸 + 落配额证据
+      failScript, // 心跳 ×3：连败达阈值 ⇒ unavailable
+      failScript,
+      failScript,
+      scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }), // ① 派单前置探针：成功
+      // ② 真实任务：放行（output 只累加 message 事件的 text ⇒ 成功形状 = message + done）。
+      scripted({ type: 'message', text: 'formal-ok' }, { type: 'done', exitCode: 0, text: 'done', sessionId: null }),
+    ]);
+    try {
+      const first = harness.assign('正式任务：撞配额');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(harness.statusOf(first.id)?.status).toBe('failed');
+      const view = () => harness.service.rateLimitSnapshot().channels[0].view;
+      expect(view().observation).toBe('degraded');
+
+      await driveHeartbeats(3); // 心跳连败 3 次 ⇒ unavailable（期间零业务 spawn）
+      expect(realTaskCalls(harness.calls)).toHaveLength(1);
+      expect(view().observation).toBe('unavailable');
+      expect(view().heartbeatFailures).toBe(3);
+      expect(view().lastHeartbeatOk).toBe(false);
+
+      // 冷却点（配置档 1s ⇒ 5_001_000）在三轮心跳（at≈5_003_500）里**已过期**
+      //   ⇒ 这一次派单触发 probe_now。**不再推时钟**：长跳会放跑流浪心跳吃掉脚本位。
+      const probe = harness.assign('到期试通');
+      await jest.advanceTimersByTimeAsync(0);
+
+      // 探针证据已落：观察态回健康、失败清零、闸回 closed —— 随后重问闸 ⇒ 放行。
+      expect(view().observation).toBe('healthy');
+      expect(view().status).toBe('closed');
+      expect(view().heartbeatFailures).toBe(0);
+      expect(harness.statusOf(probe.id)?.status).toBe('completed');
+      expect(harness.statusOf(probe.id)?.output).toBe('formal-ok');
+      expect(realTaskCalls(harness.calls)).toHaveLength(2); // 放行的这单真的拉起了业务进程
+      // 探针 spawn 形状：心跳同款提示 + 探针自己的超时上限（决策层常量，接线原样透传）。
+      // spawn 序（全局 index）：0 任务 / 1-3 心跳 / 4 前置探针 / 5 正式任务 —— 第 5 路就是探针。
+      expect(harness.calls[4].prompt).toBe(RATE_LIMIT_HEARTBEAT_PROMPT);
+      expect(harness.calls[4].options?.timeoutMs).toBe(RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS);
+    } finally {
+      harness.stop();
+      jest.useRealTimers();
+    }
+  });
+
+  test('钉③：probe_now → 探针失败 ⇒ 任务留延后档（死因 probe_failed:…），真实任务零 spawn', async () => {
+      const { harness, driveHeartbeats } = setupUnavailable([
+      scripted(quotaError()), // 任务 0：开闸
+      failScript, // 心跳 ×3 ⇒ unavailable
+      failScript,
+      failScript, // ① 派单前置探针：exit 1 ⇒ defer（钳尾 ⇒ 后续任何复用也都是败）
+    ]);
+    try {
+      const first = harness.assign('正式任务：撞配额');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(harness.statusOf(first.id)?.status).toBe('failed');
+
+      await driveHeartbeats(3);
+      expect(
+        harness.service.rateLimitSnapshot().channels[0].view.observation
+      ).toBe('unavailable');
+      const cooldownBefore =
+        harness.service.rateLimitSnapshot().channels[0].view.cooldownUntil;
+
+      // 冷却点（配置档 1s）在三轮心跳里**已过期** ⇒ 这一次派单触发 probe_now
+      //   （不推时钟 —— 长跳会放跑流浪心跳吃掉脚本位，预算全乱）。
+      const probe = harness.assign('到期试通');
+      await jest.advanceTimersByTimeAsync(0);
+
+      // 死因链透传：defer 分支 yield error{rate_limited, message=probe_failed:…} ⇒
+      //   taskErrorText 对 rate_limited 的 message 原样转出口（packages/task-engine 一字不改）。
+      const status = harness.statusOf(probe.id);
+      expect(status?.status).toBe('failed');
+      expect(status?.output.startsWith('CLI 触发上游限流：')).toBe(true);
+      expect(status?.output).toContain('probe_failed:');
+      expect(status?.output).toContain('前置探针失败');
+      expect(realTaskCalls(harness.calls)).toHaveLength(1); // **零业务 spawn**（探针不是业务进程）
+      // 证据已落：失败计数 3 → 4（探针证据与心跳证据同权）；**冷却点不动** ——
+      //   顺延只写在拒派事件里，冷却点仍只由上游证据推动（mission_1797712759344_10 纪律）。
+      const after = harness.service.rateLimitSnapshot().channels[0].view;
+      expect(after.heartbeatFailures).toBe(4);
+      expect(after.observation).not.toBe('healthy');
+      expect(after.cooldownUntil).toBe(cooldownBefore);
+      // 会话留痕：这条任务没开工 ⇒ 有「未拉起进程」、无「执行开始」，死因进 detail。
+      const steps = harness.sessionEvents.filter((event) => event.type === 'step');
+      const fastFails = steps.filter(
+        (event) => event.payload.label === '未拉起进程（熔断快速失败）',
+      );
+      expect(fastFails.length).toBeGreaterThanOrEqual(1);
+      expect(fastFails[fastFails.length - 1].payload.detail).toContain('probe_failed:');
+      // 「没开工」由 realTaskCalls===1（全场只有首单那一路业务进程）证明；
+      // step 载荷不带 taskId（session 域口径），首单的「执行开始」理应存在，不在此断言。
+    } finally {
+      harness.stop();
+      jest.useRealTimers();
+    }
+  });
+
+  test('钉④：probe_busy 决策不发前置探针（单飞纪律：试通位被占 ⇒ 原地等，零新增 spawn）', async () => {
+    let at = 5_000_000;
+    const now = (): number => at;
+    const probe = gated();
+    const harness = makeHarness(
+      [
+        scripted(RATE_LIMIT_EVENT),
+        probe.script, // half-open 试通（挂起中 ⇒ 试通位被占）
+        scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }), // 等待路恢复后续跑
+      ],
+      now,
+    );
+    try {
+      const first = harness.assign('跑一个');
+      await tick();
+      expect(harness.statusOf(first.id)?.status).toBe('failed');
+
+      // 冷却到期 → half-open：ch-1 试通挂起中。
+      at += 2_000;
+      const probing = harness.assign('试通一下');
+      await tick();
+      await probe.entered;
+      expect(harness.calls).toHaveLength(2);
+
+      // 同 kind 并发（ch-2）撞 probe_busy：waitForProbeSlot ⇒ 原地等；前置门回 skip ⇒
+      //   **零新增 spawn**（探针绝不另发 —— 否则破坏单飞、变探针自旋）。
+      const concurrent = harness.assign('插队', 'ch-2');
+      await tick();
+      expect(harness.calls).toHaveLength(2);
+      expect(harness.statusOf(concurrent.id)?.status).toBe('running');
+
+      // 试通成功 → 通道恢复 → 等待路自动续跑（既有语义，逐字未动）。
+      probe.release();
+      for (let i = 0; i < 20 && harness.statusOf(concurrent.id)?.status !== 'completed'; i += 1) {
+        await tick();
+      }
+      expect(harness.statusOf(concurrent.id)?.status).toBe('completed');
+      // 等待路拿到准入后**自己拉起业务进程**（既有语义）⇒ 全程三路：
+      //   撞 429 的首发 + 占住试通位的 ch-1 + 恢复后续跑的 ch-2。
+      expect(realTaskCalls(harness.calls)).toHaveLength(3);
+    } finally {
+      harness.stop();
     }
   });
 });
