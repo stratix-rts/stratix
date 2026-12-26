@@ -44,6 +44,7 @@
  * @since v3.41（task_078 / service-split A2）。
  */
 
+import { existsSync, readdirSync } from 'fs';
 import path from 'path';
 
 import {
@@ -89,7 +90,13 @@ import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-l
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import { LANE_TABLE, createTaskService } from '../../app/services/task-service';
-import type { TaskService, TaskServiceDeps, TaskTransportFactory, TaskTransportPort } from '../../app/services/task-service';
+import type {
+  DeliverableExistenceProbe,
+  TaskService,
+  TaskServiceDeps,
+  TaskTransportFactory,
+  TaskTransportPort,
+} from '../../app/services/task-service';
 import { createNodeTaskWorkspaceLifecycle } from '../../app/services/task-workspace-lifecycle-node';
 import type { CoreStore } from '../../core/store';
 import {
@@ -807,6 +814,24 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
         dataDir,
         ...(deps.logger ? { logger: deps.logger } : {}),
       }),
+    // 交付点验信号的存在性探测（@since task_1798251146645_4）：Node 侧事实源在组合根
+    //   装配处自建注入（与 dispatchPolicy / cliEnvManifest 同一纪律）。命中口径：
+    //   ① 文件存在 ⇒ 命中；② 否则按「目录存在且非空」命中（占位形态 / 尾缀 glob 已由
+    //   task-service 侧归口成目录前缀；readdirSync 抛错 ⇒ 交由判定层 fail-open）。
+    //   显式注入优先（单测不碰真盘）。
+    deliverableExistenceProbe:
+      deps.deliverableExistenceProbe ??
+      ({
+        exists: (workspaceCwd, relPath): boolean => {
+          const target = path.join(workspaceCwd, relPath);
+          if (existsSync(target)) return true;
+          try {
+            return readdirSync(target).length > 0;
+          } catch {
+            return false;
+          }
+        },
+      }) satisfies DeliverableExistenceProbe,
     workspaceLifecycle: withCredentialPresetLifecycle(
       deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
         dataDir,
