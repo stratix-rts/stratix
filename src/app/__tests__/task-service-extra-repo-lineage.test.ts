@@ -31,10 +31,15 @@ import {
 import { createStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type { CharacterView, DetectedAgent, WorldState } from '../../core/types';
-import type { ExtraRepoLineageProbeResult } from '@stratix/task-engine';
+import {
+  extraRepoDeliveryOf,
+  type ExtraRepoLineageProbeResult,
+  type MissionExtraRepoDelivery,
+} from '@stratix/task-engine';
 import type { TaskDeliveryExtraRwChange } from '../services/task-delivery';
 import type { TaskResultEnvelope, TaskResultService } from '../services/task-result';
 import {
+  assembleExtraRepoDeliveryFacts,
   createGitExtraRepoDeliveryLineageProbe,
   createTaskService,
   type DeliveryLineageGitResult,
@@ -93,6 +98,8 @@ interface HarnessOptions {
   readonly verificationCommands?: readonly string[];
   /** 附加仓探针覆盖（缺省 = 可翻面的假探针；真 git 用例传真探针）。 */
   readonly extraProbe?: (repo: string, commit: string) => ExtraRepoLineageProbeResult;
+  /** 持久恢复端口（@since task_1798324582331_4；缺省不注入 —— 单测缺省不依赖恢复路）。 */
+  readonly extraRepoDeliveryFacts?: () => ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null;
 }
 
 /** 可翻面的附加仓假探针：mission_38 的「并回后」= 把结论改成 ancestor。 */
@@ -197,6 +204,7 @@ function makeHarness(options: HarnessOptions) {
     cwdProvider: () => '/tmp/project-root',
     deliveryLineageProbe: () => options.mainProbe,
     extraRepoDeliveryLineageProbe: options.extraProbe ?? extraProbe.probe,
+    ...(options.extraRepoDeliveryFacts ? { extraRepoDeliveryFacts: options.extraRepoDeliveryFacts } : {}),
   };
   const service = createTaskService(deps);
   const stop = service.start();
@@ -548,5 +556,242 @@ describe('附加仓交付血统 · 服务侧接线 + 读面复现（mission_38�
       harness?.stop();
       await fs.rm(worldDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('附加仓交付血统 · 重启后持久恢复（registry 的 deliveryAudit.extraRwChanges）', () => {
+  /** 注入恢复端口的第二实例（重启模拟）：不注入 ⇒ 缺省读口会去读真盘，单测绝不走那条。 */
+  function makeRestoredHarness(options: {
+    readonly facts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]>;
+    /** 信封的改动面（缺省 = mission_38 的纯报告交付 ⇒ 读面豁免重评会试图自动关单）。 */
+    readonly changes?: readonly string[];
+  }) {
+    resetBus();
+    const store = createStore();
+    store.setState((state) => ({
+      ...state,
+      characters: [CHARACTER],
+      detectedAgents: [...DETECTED],
+      missions: [{
+        id: MISSION_ID,
+        title: '附加仓血统收口',
+        phase: 'awaiting_review',
+        unitIds: [],
+        checkpoints: [{
+          at: 2,
+          note: `交付血统检查：改动 附加仓 ${WORLD_REPO}（基点 ${WORLD_BASE} → ${WORLD_DELIVERED}）`,
+        }],
+        createdAt: 1,
+      }],
+      tasks: [{
+        id: 'task-restored-1',
+        characterId: CHARACTER.id,
+        prompt: '交付一份报告（附加仓里有代码改动）',
+        status: 'completed',
+        createdAt: 900,
+        startedAt: 910,
+        endedAt: 920,
+        output: '执行完毕',
+        missionId: MISSION_ID,
+        workspace: {
+          branch: 'stratix/extra-repo',
+          retain: true,
+          delivery: {
+            allowedPaths: ['reports'],
+            forbiddenPaths: [],
+            verificationCommands: ['npm test'],
+          },
+        },
+      }],
+    }));
+    const manager = createTaskManager({ store, now: () => 2000 });
+    const missionManager = createMissionManager({ store });
+    const extraProbe = makeExtraProbe('off-master');
+    const deps: TaskServiceDeps = {
+      getState: (): WorldState => store.getState(),
+      createTransport: () => {
+        throw new Error('重启后的实例不派新任务');
+      },
+      taskManager: manager,
+      persistTask: () => undefined,
+      cwdProvider: () => '/tmp/project-root',
+      deliveryLineageProbe: () => 'off-master',
+      extraRepoDeliveryLineageProbe: extraProbe.probe,
+      extraRepoDeliveryFacts: () => options.facts,
+    };
+    const service = createTaskService(deps);
+    const stop = service.start();
+    const host: McpHost = {
+      ...createCoreMcpHost({ store }),
+      dispatchCommand: (command) => {
+        if (command.type === 'mission.complete') {
+          missionManager.completeMission(command.missionId);
+          return;
+        }
+        if (command.type === 'mission.checkpoint') {
+          // 豁免重评关单前先落证据留痕（与主夹具同一条桥）—— 抛了会被读面的 catch 吞掉。
+          missionManager.checkpointMission(command.missionId, command.note);
+          return;
+        }
+        throw new Error(`本夹具不支持命令 ${command.type}`);
+      },
+      // 信封读面：改动面缺省 = mission_38 的纯报告交付 ⇒ 豁免重评会按「已并回」判并试图关单
+      //   （关单那一步被恢复的守门拒住 —— 正是要钉的形状）。
+      taskResults: fakeTaskResults(() => envelopeOf({
+        headCommit: 'report-commit',
+        changes: options.changes ?? [...REPORT_ONLY],
+        mainProbe: 'off-master',
+      })),
+      deliveryLineage: () => false,
+    };
+    return { store, missionManager, extraProbe, stop, host };
+  }
+
+  it('① 重启模拟：新实例从恢复端口拿到差量 ⇒ 显式关单被拒 + 读面豁免重评不自动关单', async () => {
+    const facts = new Map([[MISSION_ID, [extraRepoDeliveryOf('task-restored-1', worldDelivery())]]]);
+    const h = makeRestoredHarness({ facts });
+    try {
+      // 显式关单：恢复的差量照内存台账同一条判据重评 ⇒ 越线名单点 world 的交付头。
+      expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
+      expect(phaseOf(h.store)).toBe('awaiting_review');
+      const warnText = h.store
+        .getState()
+        .notices.filter((notice) => notice.level === 'warn')
+        .map((notice) => notice.text)
+        .join('\n');
+      expect(warnText).toContain(WORLD_DELIVERED);
+      expect(warnText).toContain(WORLD_REPO);
+      // 探针问的是 world 仓（恢复条目 → 同一条 evaluator 路）。
+      expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
+
+      // 读面豁免重评（修前重启后这条路会把编组推成 done）：现在关不了。
+      const outcomes = await settleExemptDeliveriesOnStatusRead(h.host, h.store.getState().missions, MISSION_ID);
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0].closed).toBe(false);
+      expect(outcomes[0].detail).toContain('awaiting_review');
+      expect(phaseOf(h.store)).toBe('awaiting_review');
+      // 越线留痕落检查点，点名 world 的交付头。
+      const notes = checkpointNotes(h.store);
+      expect(notes).toContain('交付血统越线，关单被拒');
+      expect(notes).toContain(WORLD_DELIVERED);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('② 台账优先，不倒挂：先走内存台账结一次，再「重启」并注入同一份持久事实 ⇒ 行为逐字不变', async () => {
+    const facts = new Map([[MISSION_ID, [extraRepoDeliveryOf('task-restored-1', worldDelivery())]]]);
+    // 第一段：内存台账路（原夹具，不注入端口）——结算留检查点、关单被拒（既有基线形状）。
+    let extraCalls = 0;
+    {
+      const h = makeHarness({
+        headCommit: 'report-commit',
+        changes: [REPORT_ONLY[0]!],
+        mainProbe: 'off-master',
+        extraRwChanges: [worldDelivery()],
+        extraProbe: () => {
+          extraCalls += 1;
+          return 'off-master';
+        },
+      });
+      try {
+        assignWorkspaceTask(h.manager);
+        await flush();
+        expect(phaseOf(h.store)).toBe('awaiting_review');
+        expect(checkpointNotes(h.store)).toContain('交付血统检查：');
+        expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
+        expect(extraCalls).toBeGreaterThanOrEqual(1);
+      } finally {
+        h.stop();
+      }
+    }
+    // 第二段：重启模拟 —— 注入同一份持久事实（ledger 已清零），守门恢复附加仓维度的裁决。
+    {
+      const h = makeRestoredHarness({ facts });
+      try {
+        expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
+        expect(phaseOf(h.store)).toBe('awaiting_review');
+        expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
+      } finally {
+        h.stop();
+      }
+    }
+  });
+
+  it('③ 零噪声：恢复条目判得出（headTo===headFrom / known=false）或端口给空 ⇒ 现状逐字不变', async () => {
+    // a) 端口给空表：不恢复，关单照常通过（现状：守门只看主仓 ⇒ 纯报告豁免放行）。
+    {
+      const h = makeRestoredHarness({ facts: new Map() });
+      try {
+        expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+        expect(phaseOf(h.store)).toBe('done');
+        expect(h.extraProbe.calls).toEqual([]);
+      } finally {
+        h.stop();
+      }
+    }
+    // b) 端口给「判不出」的条目：headTo===headFrom / known=false 都进不了 evaluator 的越线清单，
+    //    也不得给 skipped 添噪声 —— 关单照常通过。
+    {
+      const h = makeRestoredHarness({
+        facts: new Map([
+          [MISSION_ID, [
+            extraRepoDeliveryOf('task-restored-1', {
+              ...worldDelivery(),
+              headCommitFrom: WORLD_DELIVERED,
+              headCommitTo: WORLD_DELIVERED,
+            }),
+            extraRepoDeliveryOf('task-restored-1', { ...worldDelivery(), known: false }),
+          ]],
+        ]),
+      });
+      try {
+        expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+        expect(phaseOf(h.store)).toBe('done');
+        expect(h.extraProbe.calls).toEqual([]);
+      } finally {
+        h.stop();
+      }
+    }
+  });
+
+  it('④ 纯组装 helper：预筛 + 分桶 + 名册映射（恢复口径单测，不借真盘）', () => {
+    const entries = [
+      {
+        taskId: 'task-a',
+        deliveryAudit: { extraRwChanges: [worldDelivery()] },
+      },
+      {
+        taskId: 'task-b',
+        deliveryAudit: { extraRwChanges: [{ ...worldDelivery(), known: false }] },
+      },
+      {
+        taskId: 'task-c',
+        deliveryAudit: { extraRwChanges: [] },
+      },
+      {
+        taskId: 'task-d',
+      },
+    ];
+    const roster = new Map([
+      ['task-a', MISSION_ID],
+      ['task-b', MISSION_ID],
+    ]);
+    const facts = assembleExtraRepoDeliveryFacts(entries, roster);
+    expect(facts.size).toBe(1);
+    const bucket = facts.get(MISSION_ID);
+    expect(bucket).toHaveLength(1);
+    expect(bucket?.[0]).toMatchObject({
+      taskId: 'task-a',
+      repo: WORLD_REPO,
+      headCommitTo: WORLD_DELIVERED,
+      headCommitFrom: WORLD_BASE,
+    });
+    // 已在越线名单里的任务不重复（台账覆盖回写走 overwriteHeadCommit ⇒ 恢复侧幂等）。
+    const again = assembleExtraRepoDeliveryFacts([...entries, ...entries], roster);
+    expect(again.get(MISSION_ID)).toHaveLength(1);
+    // 名册里没有的任务（task-a 不给映射）⇒ 整桶缺席，不进恢复集。
+    const orphan = assembleExtraRepoDeliveryFacts([entries[0]!], new Map());
+    expect(orphan.size).toBe(0);
   });
 });

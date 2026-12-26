@@ -3126,6 +3126,22 @@ export interface TaskServiceDeps {
    *   合并语义由 mission-settlement-ledger.ts 单源导出，组合根只调用工厂，造不出第二份。
    */
   readonly missionSettlementLedger?: MissionSettlementLedgerPort;
+  /**
+   * 附加仓交付事实的持久读口（@since task_1798324582331_4；可选，**同步口**）。
+   *
+   * 用途：服务重启后内存台账清零，但 `<dataDir>/task-workspaces/registry.json` 里每条
+   *   登记项的 `deliveryAudit.extraRwChanges` 还在（GC / 回收只改 `state`，不动审计）——
+   *   给出这个口，守门在内存台账没有该编组的附加仓差量时问它 ⇒ 重启不退化成「只看主仓」。
+   * 返回 **missionId → 该编组各任务的附加仓交付条目**；返回 null / 抛错 / 空表 = 本次读不到
+   *   （按「没有持久事实」处理：守门行为与此前逐字一致，不假绿也不误杀）。
+   * why 同步：血统守门在 core 关单门里是同步调的 ⇒ 注入口也必须同步（便宜，逐次问）；
+   *   缺省读口（读真盘）的异步性由服务在创建期做掉 —— 见守门登记处的恢复快照。
+   * why 是端口而不是本文件直读 registry：本文件进渲染 bundle，直读会把 fs 连坐进渲染产物
+   *   （与 `missionSettlementLedger` 注释同一条分层纪律）；渲染层不注入 ⇒ 只剩创建期的
+   *   缺省读口（node 进程里有货，见 `readExtraRepoDeliveryFactsFromRegistry`）。
+   * 单测注入可控假件，不依赖缺省读口（不读真盘）。
+   */
+  readonly extraRepoDeliveryFacts?: () => ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null;
   /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
@@ -4622,6 +4638,159 @@ export class MissionDeliveryLineageLedger {
   }
 }
 
+/* ── 附加仓交付事实的持久恢复（@since task_1798324582331_4 · 重启不退化）──────────
+ *
+ * what：把登记处里**带交付审计**的条目（`deliveryAudit.extraRwChanges`）翻成守门判据的
+ *   输入形状（MissionExtraRepoDelivery），按 missionId 分桶 —— 内存台账被重启清零后，
+ *   守门还能从**持久事实源**拿到附加仓这一维的证据，不退化成「只看主仓」。
+ *
+ * 口径（与 evaluator 判据同源，宁缺不噪声）：
+ *   - 只收**真实交付候选**：known / attributable 皆真、且 headCommitTo ≠ headCommitFrom
+ *     （相对基点没有新 commit 的条目进 evaluator 也是零噪声，预筛只是让恢复集更小）；
+ *   - 登记项没有 missionId ⇒ 由调用方经名册建 taskId → missionId 映射补（名册里没有的任务跳过）。
+ */
+
+/** 提交号判定与 task-engine 判据同一份正则（`^[0-9a-f]{7,64}$`）—— 不在这里漂移。 */
+function isPersistedCommit(value: string | null | undefined): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{7,64}$/i.test(value.trim());
+}
+
+/** 纯过滤：这条持久差量是不是值得恢复的「真实交付候选」（口径见上方块注释）。 */
+function isRestorableExtraRepoDelivery(change: TaskDeliveryExtraRwChange): boolean {
+  return (
+    change.known === true &&
+    change.attributable === true &&
+    isPersistedCommit(change.headCommitTo) &&
+    isPersistedCommit(change.headCommitFrom) &&
+    change.headCommitTo !== change.headCommitFrom
+  );
+}
+
+/**
+ * 纯组装：登记条目 + taskId→missionId 映射 ⇒ missionId → 该编组各任务的附加仓交付条目。
+ *
+ * why 导出：恢复口径（预筛 + 分桶 + 名册映射）要有自己的单测，不借真盘。
+ * 同一任务只认一次（重复登记 = 幂等）；名册里没有的任务跳过（映射补不出 missionId 就没有归属）。
+ */
+export function assembleExtraRepoDeliveryFacts(
+  entries: readonly {
+    readonly taskId: string;
+    readonly deliveryAudit?: { readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[] };
+  }[],
+  missionIdByTaskId: ReadonlyMap<string, string>,
+): ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> {
+  const byTaskId = new Map<string, readonly MissionExtraRepoDelivery[]>();
+  for (const entry of entries) {
+    const taskId = typeof entry.taskId === 'string' ? entry.taskId.trim() : '';
+    const changes = entry.deliveryAudit?.extraRwChanges;
+    if (taskId.length === 0 || !Array.isArray(changes)) continue;
+    const deliveries = (changes as readonly TaskDeliveryExtraRwChange[])
+      .filter(isRestorableExtraRepoDelivery)
+      .map((change) => extraRepoDeliveryOf(taskId, change));
+    if (deliveries.length > 0) byTaskId.set(taskId, deliveries);
+  }
+  const byMissionId = new Map<string, MissionExtraRepoDelivery[]>();
+  for (const [taskId, deliveries] of byTaskId) {
+    const missionId = missionIdByTaskId.get(taskId)?.trim() ?? '';
+    if (missionId.length === 0) continue;
+    const bucket = byMissionId.get(missionId);
+    if (bucket) bucket.push(...deliveries);
+    else byMissionId.set(missionId, [...deliveries]);
+  }
+  return byMissionId;
+}
+
+/** 登记处文件的最小形状（只认要读的键 —— 不整包 import 带 fs 的 lifecycle-node 模块）。 */
+interface RegistryFileShape {
+  readonly tasks?: readonly {
+    readonly taskId?: string;
+    readonly deliveryAudit?: { readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[] };
+  }[];
+}
+
+/**
+ * 缺省读口：读 `<dataDir>/task-workspaces/registry.json`，翻成 missionId → 交付条目。
+ * 名册（stateTasks）用来补 taskId → missionId（登记项不带 missionId；名册里没有的任务跳过）。
+ *
+ * why 由服务闭包在**创建期**调用（而不是守门时）：血统守门是同步的（core 关单门同步调它）
+ *   ⇒ 异步读盘只能在创建期做掉，守门问的是快照。
+ * why 动态 import：本文件进渲染 bundle（渲染入口 main-entry.ts 引它），静态 import
+ *   node:fs/promises 会把渲染产物炸掉（与 loadSpawnSync 同一条纪律；这里连 `node:path`
+ *   / `node:os` 也一并动态 —— 渲染层拿不到 ⇒ 恒 null = 不恢复，行为与此前逐字一致）。
+ * dataDir 解析与 runtime-paths 同口径（STRATIX_DATA_DIR 绝对路径 → DATA_DIR 相对 cwd →
+ *   cwd 下存在 stratix-data 则用之 → 平台数据目录），按需 inline 最小子集 —— 不 import
+ *   runtime-paths（那是一份静态 fs 连坐）。
+ * 全 no-throw：任何一步失败 ⇒ null（不恢复 ≠ 判没了；也不因恢复读口把守门搞炸）。
+ */
+async function readExtraRepoDeliveryFactsFromRegistry(
+  stateTasks: readonly { readonly id: string; readonly missionId?: string | null }[],
+): Promise<ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null> {
+  try {
+    const fsModule = 'node:fs/promises';
+    const pathModule = 'node:path';
+    const osModule = 'node:os';
+    const fsp = (await import(/* @vite-ignore */ fsModule)) as typeof import('node:fs/promises');
+    const path = (await import(/* @vite-ignore */ pathModule)) as typeof import('node:path');
+    const os = (await import(/* @vite-ignore */ osModule)) as typeof import('node:os');
+    const env = typeof process !== 'undefined' && process.env ? process.env : {};
+    const cwd = typeof process !== 'undefined' && typeof process.cwd === 'function' ? process.cwd() : '.';
+    // 与 runtime-paths.resolveRuntimePaths 同一条 dataDir 口径（按需 inline，见上）。
+    let dataDir: string;
+    const shared = env.STRATIX_DATA_DIR?.trim();
+    if (shared && path.isAbsolute(shared)) {
+      dataDir = path.resolve(shared);
+    } else if (shared) {
+      // runtime-paths 对相对 STRATIX_DATA_DIR 直接抛错 —— 恢复读口不抛，按「没配」走下一梯。
+      dataDir = '';
+    } else if (env.DATA_DIR) {
+      dataDir = path.resolve(cwd, env.DATA_DIR);
+    } else {
+      const legacy = path.resolve(cwd, 'stratix-data');
+      let legacyExists = false;
+      try {
+        await fsp.stat(legacy);
+        legacyExists = true;
+      } catch {
+        legacyExists = false;
+      }
+      if (legacyExists) {
+        dataDir = legacy;
+      } else {
+        // 平台数据目录（runtime-paths 同口径的 inline 简化：Linux 走 XDG_DATA_HOME /
+        //   ~/.local/share，mac / win 各自的数据根 —— 恢复读口只求找得到登记处）。
+        const home = os.homedir();
+        const xdgDataHome = env.XDG_DATA_HOME?.trim();
+        const platformBase =
+          process.platform === 'darwin'
+            ? path.join(home, 'Library', 'Application Support')
+            : process.platform === 'win32'
+              ? env.APPDATA?.trim() || path.join(home, 'AppData', 'Roaming')
+              : xdgDataHome && path.isAbsolute(xdgDataHome)
+                ? xdgDataHome
+                : path.join(home, '.local', 'share');
+        dataDir = path.join(platformBase, 'stratix');
+      }
+    }
+    if (dataDir.length === 0) return null;
+    const registryPath = path.join(dataDir, 'task-workspaces', 'registry.json');
+    const raw = await fsp.readFile(registryPath, 'utf8');
+    const registry = JSON.parse(raw) as RegistryFileShape;
+    const tasks = Array.isArray(registry.tasks) ? registry.tasks : [];
+    const entries = tasks
+      .filter((item): item is { taskId: string; deliveryAudit?: { extraRwChanges?: readonly TaskDeliveryExtraRwChange[] } } =>
+        typeof item?.taskId === 'string')
+      .map((item) => ({ taskId: item.taskId, deliveryAudit: item.deliveryAudit }));
+    const missionIdByTaskId = new Map<string, string>();
+    for (const task of stateTasks) {
+      const missionId = task.missionId?.trim() ?? '';
+      if (missionId.length > 0 && !missionIdByTaskId.has(task.id)) missionIdByTaskId.set(task.id, missionId);
+    }
+    return assembleExtraRepoDeliveryFacts(entries, missionIdByTaskId);
+  } catch {
+    return null;
+  }
+}
+
 /* ── 血统证据覆盖回写登记处（mission_1798120739837_122）────────────────────────
  *
  * what：并回成功（`stratix_delivery_merge` outcome=merged）那一刻，把该任务的血统证据按
@@ -5426,6 +5595,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   //   主仓探针的 cwd 是派发 cwd —— 附加仓的提交在主仓里不存在 ⇒ 必判「判不了」⇒ 静默失明。
   const extraRepoDeliveryLineageProbe =
     deps.extraRepoDeliveryLineageProbe ?? createGitExtraRepoDeliveryLineageProbe({ logger });
+  // 附加仓交付事实的**恢复快照**（@since task_1798324582331_4 · 重启不退化）：
+  //   注入口有货就用注入的（同步口，逐次问）；否则创建期问一次缺省读口（读登记处的
+  //   deliveryAudit.extraRwChanges —— GC / 回收不动审计 ⇒ 重启后证据还在），把异步读盘
+  //   在创建期做掉，守门（同步）只读快照。读不到（渲染层 / 无登记 / 读炸）⇒ null = 不恢复，
+  //   行为与此前逐字一致；读到了也只在内存台账没有该编组条目时兜底（台账优先，新鲜度不倒挂）。
+  let recoveredExtraRepoFacts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null = null;
+  const extraRepoDeliveryFacts = (): ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null =>
+    deps.extraRepoDeliveryFacts ? deps.extraRepoDeliveryFacts() : recoveredExtraRepoFacts;
+  if (!deps.extraRepoDeliveryFacts) {
+    void readExtraRepoDeliveryFactsFromRegistry(deps.getState().tasks ?? []).then((facts) => {
+      if (facts && facts.size > 0) recoveredExtraRepoFacts = facts;
+    });
+  }
   // 收尾台账（@since task_1797631872009_1）：组合根注入了端口才登记（渲染侧 / 单测
   //   不给 ⇒ 不登记，行为与此前逐字一致）。核心两件事：
   //   ① 写口 —— core 的终态迁移经它落一行（<dataDir>/mission-settlements.jsonl，只追加）；
@@ -5456,7 +5638,28 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       deliveryLineageProbe,
     );
     const extraDeliveries = deliveryLineageLedger.extraRepoForMission(mission.id);
-    if (extraDeliveries.length === 0) return main;
+    if (extraDeliveries.length === 0) {
+      // 台账没有该编组的附加仓差量 ⇒ 问持久恢复（重启后台账清零，登记处审计里还有证据）。
+      //   读不到 / 该编组没有持久条目 ⇒ return main（现状，不造噪声）；有 ⇒ 照内存台账同一
+      //   条 evaluator + mergedLedger 路重评。**只并 violations、不并 skipped**（宁缺不噪声）。
+      const restored = extraRepoDeliveryFacts();
+      if (!restored || restored.size === 0) return main;
+      const restoredDeliveries = restored.get(mission.id);
+      if (!restoredDeliveries || restoredDeliveries.length === 0) return main;
+      let mergedLedger: ReadonlyMap<string, string> | null = null;
+      try {
+        mergedLedger = deps.extraRepoMergedDeliveries?.() ?? null;
+      } catch (error) {
+        logger(`[task-service] 附加仓合并台账读口抛错（按没有账处理）：${describe(error)}`);
+      }
+      const extra = evaluateMissionExtraRepoLineage(restoredDeliveries, extraRepoDeliveryLineageProbe, mergedLedger);
+      if (extra.violations.length === 0) return main;
+      return {
+        ...main,
+        ok: false,
+        violations: [...main.violations, ...extra.violations.map(toLineageViolationShape)],
+      };
+    }
     let mergedLedger: ReadonlyMap<string, string> | null = null;
     try {
       mergedLedger = deps.extraRepoMergedDeliveries?.() ?? null;
