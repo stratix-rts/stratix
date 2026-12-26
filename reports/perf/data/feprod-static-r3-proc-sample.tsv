@@ -1,0 +1,48 @@
+# tick 2026-12-27T02:17:11+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141036	91169	84576	56460	84576	84592	11	0.0
+# tick 2026-12-27T02:17:16+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141072	91204	84612	56460	84612	84628	11	0.0
+# tick 2026-12-27T02:17:22+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141072	91204	84612	56460	84612	84628	11	0.0
+# tick 2026-12-27T02:17:27+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141100	90782	84640	56460	84640	84656	11	0.0
+# tick 2026-12-27T02:17:32+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141100	91232	84640	56460	84640	84656	11	0.0
+# tick 2026-12-27T02:17:37+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141128	91260	84668	56460	84668	84684	11	0.0
+# tick 2026-12-27T02:17:42+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141128	91260	84668	56460	84668	84684	11	0.0
+# tick 2026-12-27T02:17:47+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141184	91316	84724	56460	84724	84740	11	0.5
+# tick 2026-12-27T02:17:52+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141184	90862	84724	56460	84724	84740	11	0.0
+# tick 2026-12-27T02:17:57+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141216	91348	84756	56460	84756	84772	11	0.0
+# tick 2026-12-27T02:18:02+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141216	91348	84756	56460	84756	84772	11	0.0
+# tick 2026-12-27T02:18:07+08:00 | scripts/perf/proc-sample.sh --pid 4512 --interval 4 --label feprod-static-r3
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+feprod-static-r3	4512	1	MainThread	141252	91940	84824	56532	NA	NA	1	0.0

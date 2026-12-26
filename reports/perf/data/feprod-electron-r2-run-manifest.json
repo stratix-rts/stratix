@@ -1,0 +1,39 @@
+{
+  "leg": "electron",
+  "round": 2,
+  "run_id": "stratix-perf-fe-electron-r2-20261227-023355-41698",
+  "started_at": "2026-12-27T02:33:55+08:00",
+  "ready_at": "2026-12-27T02:33:57+08:00",
+  "ended_at": "2026-12-27T02:35:18+08:00",
+  "build_root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227",
+  "repo_root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo",
+  "build_root_artifacts": [
+    "repo_dist_frontend_bytes=33239709",
+    "world_dist_frontend_bytes=33239709",
+    "repo_dist_electron_bytes=3809344",
+    "repo_dist_gateway_bytes=4176684",
+    "frontend_file_count=72"
+  ],
+  "world_source": "/home/hotjp/Work/stratix-world",
+  "leg_command": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo/node_modules/electron/dist/electron . --config electron.config.json --user-data-dir=/tmp/perf-fe-profile-stratix-perf-fe-electron-r2-20261227-023355-41698 (STRATIX_REMOTE=1)",
+  "gateway_command": "",
+  "backend_started": true,
+  "backend_port": "7524",
+  "electron_profile_dir": "/tmp/perf-fe-profile-stratix-perf-fe-electron-r2-20261227-023355-41698",
+  "electron_env": "XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 STRATIX_REMOTE=1",
+  "sample_params": {
+    "duration_s": 60,
+    "interval_s": 4,
+    "settle_s": 20
+  },
+  "health_body": "n/a",
+  "readiness_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-electron-r2-readiness.txt",
+  "sample_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-electron-r2-rss-cpu.csv",
+  "tree_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-electron-r2-tree.csv",
+  "summary_json": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-electron-r2-summary.json",
+  "proc_sample_tsv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-electron-r2-proc-sample.tsv",
+  "ps_crosscheck_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-electron-r2-ps-crosscheck.csv",
+  "proc_tree_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-electron-r2-proc-tree.txt",
+  "teardown_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/reports/perf/data/feprod-electron-r2-teardown.txt",
+  "root_pids": "41733"
+}

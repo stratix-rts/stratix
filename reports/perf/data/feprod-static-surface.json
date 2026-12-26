@@ -1,0 +1,140 @@
+{
+  "frontend_dir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo/dist/frontend",
+  "file_count": 72,
+  "total_bytes": 33239709,
+  "total_gzip_bytes": 15221940,
+  "gzip_ratio": 0.4579,
+  "entry_html_bytes": 4582,
+  "entry_ref_count": 4,
+  "entry_ref_bytes": 2975229,
+  "by_ext": [
+    {
+      "ext": ".map",
+      "count": 6,
+      "bytes": 19978017,
+      "gzip_bytes": 4786334
+    },
+    {
+      "ext": ".png",
+      "count": 25,
+      "bytes": 9470246,
+      "gzip_bytes": 9267166
+    },
+    {
+      "ext": ".js",
+      "count": 6,
+      "bytes": 2995258,
+      "gzip_bytes": 889921
+    },
+    {
+      "ext": ".json",
+      "count": 25,
+      "bytes": 531518,
+      "gzip_bytes": 24753
+    },
+    {
+      "ext": ".woff2",
+      "count": 1,
+      "bytes": 175528,
+      "gzip_bytes": 175307
+    },
+    {
+      "ext": ".mp3",
+      "count": 5,
+      "bytes": 72603,
+      "gzip_bytes": 70446
+    },
+    {
+      "ext": ".html",
+      "count": 2,
+      "bytes": 9416,
+      "gzip_bytes": 4332
+    },
+    {
+      "ext": ".txt",
+      "count": 1,
+      "bytes": 4418,
+      "gzip_bytes": 1985
+    },
+    {
+      "ext": ".md",
+      "count": 1,
+      "bytes": 2705,
+      "gzip_bytes": 1696
+    }
+  ],
+  "largest_files": [
+    {
+      "path": "assets/phaser-PXJJ-EWW.js.map",
+      "bytes": 10129252,
+      "ext": ".map",
+      "gzip_bytes": 1711986
+    },
+    {
+      "path": "assets/main-D1ETnFlV.js.map",
+      "bytes": 9681786,
+      "ext": ".map",
+      "gzip_bytes": 3025900
+    },
+    {
+      "path": "assets/main-D1ETnFlV.js",
+      "bytes": 1726794,
+      "ext": ".js",
+      "gzip_bytes": 536659
+    },
+    {
+      "path": "assets/phaser-PXJJ-EWW.js",
+      "bytes": 1208130,
+      "ext": ".js",
+      "gzip_bytes": 332216
+    },
+    {
+      "path": "fx/default/spawn.png",
+      "bytes": 752072,
+      "ext": ".png",
+      "gzip_bytes": 741922
+    },
+    {
+      "path": "fx/pixel/spawn.png",
+      "bytes": 747541,
+      "ext": ".png",
+      "gzip_bytes": 737883
+    },
+    {
+      "path": "fx/default/spawn__s1.png",
+      "bytes": 734424,
+      "ext": ".png",
+      "gzip_bytes": 724874
+    },
+    {
+      "path": "fx/pixel/spawn__s1.png",
+      "bytes": 730945,
+      "ext": ".png",
+      "gzip_bytes": 720643
+    },
+    {
+      "path": "fx/pixel/command__s1.png",
+      "bytes": 600752,
+      "ext": ".png",
+      "gzip_bytes": 588867
+    },
+    {
+      "path": "fx/default/command__s1.png",
+      "bytes": 599944,
+      "ext": ".png",
+      "gzip_bytes": 587761
+    },
+    {
+      "path": "fx/pixel/command.png",
+      "bytes": 598718,
+      "ext": ".png",
+      "gzip_bytes": 586280
+    },
+    {
+      "path": "fx/default/command.png",
+      "bytes": 595940,
+      "ext": ".png",
+      "gzip_bytes": 584340
+    }
+  ]
+}

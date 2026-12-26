@@ -1,0 +1,5 @@
+=== readiness @ 2026-12-27T02:31:45+08:00 (leg=electron round=1) ===
+renderer 就位 @ 2026-12-27T02:31:46+08:00
+[Electron] Entry: index.html (v3 new UI, 单入口)
+[Electron] Loading from local file: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798308370278_60/worktree/tmp/perf-fe-prod-20261227/repo/dist/frontend/index.html
+backend_started=1 backend_port=7524
