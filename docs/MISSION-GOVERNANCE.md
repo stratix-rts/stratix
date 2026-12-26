@@ -2366,3 +2366,17 @@ git 只认**共用 git 目录**里的 `info/exclude`（本机实测：写 per-wo
 **幂等级联补齐**：段 mission 已过确认点（confirmed / running / awaiting_review）⇒ 段直接对齐
 active、**不重复 confirm**；cancelled / 不在名册 ⇒ 段如实卡住 + note（不自动跳段不自动报失败，
 处置权在人）；归约实质无变化 ⇒ 零写入（`updatedAt` 不动），重复 advance 幂等。
+
+## 交付点验信号（task_1798251146645_4 · 缺失留痕，不改判定）
+
+**背景**：worker 只交付了合同 deliverables 里的一类文件却照样 completed 过审 —— 缺失无人知晓。
+**机制**：completed 收尾落盘后（G2 已过、编组未终态）、关单之前，把 deliverables 的**写语义**摞
+（`splitDeliverablePaths(...).writePaths`，与派单预检同一把尺，读语义参考不点验）逐条对工作树核对：
+文件存在即命中，否则目录按「存在且非空」命中；占位形态路径按已知目录前缀归口。
+**信号**：缺失清单非空 ⇒ 编组检查点一条（note ≤300 码点，照失败检查点纪律）+ 一条 `[task-service]`
+日志，点名声明原文与缺失计数；**只留痕不改判定**（判定语义与关单时序零改动，消费另立单）。
+**fail-open**：无 deliverables / 提取不出写路径 / 工作树未知 / 窄口未接 / 探测抛错 ⇒ 零信号零开销。
+**落点**：判定本体 `inspectDeliverableCheckpoints`（纯函数）在 `src/app/services/task-service.ts`；
+Node 探测壳由组合根 `src/stratix-gateway/service/task-execution.ts` 装配处注入（缺省不接 = 关闭）。
+**测试钉**：`src/app/__tests__/task-service-deliverable-checkpoint.test.ts`
+（齐⇒无信号；缺⇒点名清单；空⇒零信号；窄口未接⇒零信号）。

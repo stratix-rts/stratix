@@ -283,6 +283,9 @@ import {
   isOperationalFailureCodeExtended,
   missionDispositionForFailedTask,
   RATE_LIMITED_FAILURE_CODE,
+  // 失败检查点 note 的有界纪律（@since task_1798251146645_4）：交付点验信号的 note 用同一
+  //   上限 —— 编组检查点里所有新写手共用一份「note 不超 300 码点」约定（core 单一出处）。
+  MAX_MISSION_FAILURE_CHECKPOINT_NOTE_CODE_POINTS,
   type FailedDeliveryFacts,
   type MissionDeliveryEvidence,
   type MissionLineageProbe,
@@ -467,6 +470,14 @@ import type {
   DeliveryGateRunner,
 } from './delivery-gate';
 import { buildContractQuestionPromptBlock } from './dispatch-contract-question';
+// 交付点验信号（@since task_1798251146645_4）的路径提取口径与派单预检**同源**：
+// gateway 侧的纯提取器（零 I/O、零 import），app 层 import 纯文件有先例（task-reference-files-node
+// 引 mcp/types）。只 import 函数与常量，不拖 MCP 工具层其余依赖进 app 依赖图。
+import {
+  isPlaceholderPath,
+  placeholderDirectoryPrefix,
+  splitDeliverablePaths,
+} from '../../stratix-gateway/mcp/tools/deliverable-intent';
 import {
   defaultDispatchCwdProvider,
   resolveDispatchCwd,
@@ -3285,6 +3296,16 @@ export interface TaskServiceDeps {
   /** 可选任务级 worktree 托管器；仅 task.workspace 非空时调用。 */
   readonly workspaceLifecycle?: TaskWorkspaceLifecycle;
   /**
+   * 工作树存在性探测窄口（@since task_1798251146645_4；可选 —— 缺省 = 不接）。
+   *
+   * 交付点验信号用：completed 收尾时把合同 deliverables 逐条对着工作树核对，缺失 ⇒
+   * 留点验信号（检查点 + 日志，**不改完成判定**）。「某路径在不在工作树里」是 Node 侧
+   * 事实源，与 `dispatchPolicy` / `cliEnvManifest` 同一纪律 —— 组合根在装配处自建注入，
+   * 本模块不吃 node:fs（浏览器 client 依赖图纪律）。
+   * 缺省不接 ⇒ 判不了 ⇒ 不写信号（零信号零开销，fail-open 不猜）。
+   */
+  readonly deliverableExistenceProbe?: DeliverableExistenceProbe;
+  /**
    * 工作区生命周期回收端口（@since task_1797234245337_42 / mission_1797125675369_6；缺省 = 不回收）。
    *
    * why 挂在**终态转换处**而不是等阈值清扫：终态即回收是主路径（阈值清扫降为兜底，
@@ -4840,6 +4861,100 @@ export interface TransientOverloadRetryOptions {
    * 缺省 = 可中止的 setTimeout 等待。
    */
   readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<boolean>;
+}
+
+/**
+ * 交付点验信号（@since task_1798251146645_4）—— 合同 deliverables 逐条核对工作树。
+ *
+ * 背景（本单要防的事故）：worker 只交付了合同 deliverables 里的一类文件却照样 completed
+ *   过审（2026-12-26 01:24 minimax run：仅 9 事件即 settle、交付只实现 1 类）⇒ 缺失
+ *   **无人知晓**。本单在 completed 收尾判定处加**点验信号**：逐条核对声明的交付物在不在
+ *   工作树里，缺失 ⇒ 留点验信号（mission 检查点 + 日志）。
+ *
+ * 纪律（SPEC 原文口径）：
+ *   ① 只加信号，不改完成判定语义 —— completed 判定本身一字不动，信号只走审计留痕 + 日志；
+ *   ② 信号消费另立单，本单不做（不据此改判定 / 不发 Notice / 不拒交付）；
+ *   ③ deliverables 为空 / 无可识别路径形态 ⇒ 零信号零开销（报告返回 null，不写任何键）；
+ *   ④ 存在性探测判不了（窄口未接 / 抛错）⇒ fail-open：按「在位」处理，绝不因信号逻辑
+ *      改变任务终态（同占位形态 fail-open 先例 task_1797504099445_16）。
+ *
+ * 提取口径与派单预检**同源**（gateway 的 extractDeliverablePaths：DELIVERABLE_PATH_TOKEN
+ * 家族 + 占位形态路径）—— 同一份合同两层看到同一批 token（scripts/stratix-dispatch.py
+ * 跨语言同口径先例）。占位形态路径按已知目录前缀归口探测（task_1797514271846_72 同款）。
+ */
+
+/**
+ * 工作树存在性探测窄口（缺省由组合根在装配处自建 Node 直连实现，同 `dispatchPolicy` /
+ * `cliEnvManifest` 纪律 —— Node 侧事实源在装配处自建注入，本模块不吃 node:fs）。
+ * 单测注入假探针钉信号三类，不碰真盘。
+ */
+export interface DeliverableExistenceProbe {
+  /**
+   * 路径在不在工作树里。命中口径：文件存在即命中；目录前缀（占位归口 / 尾缀目录）按
+   * 「目录存在且非空」命中（「或按模式命中」的原文口径）。抛错 ⇒ 接线层 fail-open。
+   */
+  readonly exists: (workspaceCwd: string, relPath: string) => boolean;
+}
+
+/** 一次点验的结论。missing 非空才成报告；无可识别交付物 / 全部在位 ⇒ null（零信号）。 */
+export interface DeliverableCheckpointReport {
+  /** 声明的交付物（提取口径同派单预检）。 */
+  readonly declared: readonly string[];
+  /** 工作树里找不到的声明路径（占位形态按已知目录前缀归口探测，报告仍报声明原文）。 */
+  readonly missing: readonly string[];
+}
+
+/**
+ * 探测目标归口（报告仍报声明原文）：
+ *   占位形态路径（`reports/weak-model/task_<id>.md`）⇒ 已知目录前缀（`reports/weak-model`）；
+ *   其余 ⇒ 字面（文件存在即命中；目录按「存在且非空」命中 —— 探测壳口径）。
+ *
+ * why 不折尾缀 glob：deliverables 文本里 glob 形态根本提不出来（DELIVERABLE_PATH_TOKEN
+ *   字符类不含 `*`，isRecognizablePath 也拒 `*.md` / `**` 段）—— glob 折叠只属写范围合同
+ *   （allowedPaths）的授权面，点验面没有这摞输入，不做死代码。
+ */
+const deliverableProbeTargetOf = (declaredPath: string): string => {
+  // 尾斜杠剥掉再探测：目录条目（`reports/perf/`）与裸目录前缀给探测壳的都是干净相对路径
+  //   （existsSync / readdirSync 对两种形态结论一致，但探测窄口的假件与实现都只认一种）。
+  const target = isPlaceholderPath(declaredPath)
+    ? placeholderDirectoryPrefix(declaredPath) ?? declaredPath
+    : declaredPath;
+  return target.replace(/\/+$/, '');
+};
+
+/**
+ * 逐条核对声明的交付物在不在工作树里（completed 收尾的点验判定本体，零 I/O）。
+ *
+ * @param deliverables 合同 deliverables 文本（mission brief；无 ⇒ null）
+ * @param workspaceCwd 工作树根（租约不在 ⇒ null：没有可核对的对象，不猜）
+ * @param probe 存在性探测窄口；未接 ⇒ 判不了 ⇒ null（不报缺失，fail-open）
+ * @returns 缺失清单报告；无可识别交付物 / 探测不了 / 全部在位 ⇒ null
+ */
+export function inspectDeliverableCheckpoints(
+  deliverables: unknown,
+  workspaceCwd: string | undefined,
+  probe?: DeliverableExistenceProbe,
+): DeliverableCheckpointReport | null {
+  if (typeof deliverables !== 'string' || deliverables.trim().length === 0) return null;
+  // 只点**写语义**这一摞（splitDeliverablePaths(...).writePaths）：deliverables 文本里的
+  //   「参考 docs/X.md / 先读 Y.md」是读语义路径，不是要交付的东西 —— 点验读路径会把
+  //   合法的参考引用误报成缺失（与派单预检判 allowedPaths 覆盖用的是同一把尺）。
+  const declared = splitDeliverablePaths(deliverables).writePaths;
+  if (declared.length === 0) return null;
+  if (workspaceCwd === undefined || workspaceCwd.trim().length === 0) return null;
+  if (probe === undefined) return null; // 没接窄口 ⇒ 判不了 ⇒ 不写信号（零开销路径）
+  const missing: string[] = [];
+  for (const declaredPath of declared) {
+    let found = true; // fail-open：单条探测抛错按「在位」处理
+    try {
+      found = probe.exists(workspaceCwd, deliverableProbeTargetOf(declaredPath));
+    } catch {
+      found = true;
+    }
+    if (!found) missing.push(declaredPath);
+  }
+  if (missing.length === 0) return null;
+  return { declared, missing };
 }
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
@@ -9046,6 +9161,38 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 交付点验信号（@since task_1798251146645_4）的发射器：把缺失清单写成编组检查点 +
+   *   一条日志。只留痕不改判定 —— 这条信号是给「交付完整性对不上合同」的场景留**点验
+   *   线索**的（既有事故：worker 只交付了合同里的一类文件却照样 completed 过审，缺失
+   *   无人知晓），消费（重派 / 拒收 / 提示）另立单。
+   *
+   * why 检查点而不是新键位：编组检查点是现成的 append-only 审计位（终态拒写、容量上限、
+   *   note 有界纪律都已在 core 侧），不另立存储形状；note 有界照失败检查点同款
+   *   （{@link MAX_MISSION_FAILURE_CHECKPOINT_NOTE_CODE_POINTS} = 300 码点，超限 `…` 截断）。
+   */
+  const emitDeliverableCheckpointSignal = (task: CharacterTask, lease: TaskWorkspaceLease): void => {
+    const missionId = task.missionId;
+    if (!missionId) return; // 无编组 ⇒ 无处留信号（pull 单天然零信号）
+    const report = inspectDeliverableCheckpoints(
+      deps.getState().missions?.find((mission) => mission.id === missionId)?.brief?.deliverables,
+      lease.cwd,
+      deps.deliverableExistenceProbe,
+    );
+    if (!report) return; // 无可识别交付物 / 探测不了 / 全部在位 ⇒ 零信号零开销
+    const missingText = report.missing.join('、');
+    const fullNote = `交付点验（${task.id}）：缺 ${report.missing.length}/${report.declared.length} 项交付物：${missingText}`;
+    const codePoints = Array.from(fullNote);
+    const note = codePoints.length <= MAX_MISSION_FAILURE_CHECKPOINT_NOTE_CODE_POINTS
+      ? fullNote
+      : `${codePoints.slice(0, MAX_MISSION_FAILURE_CHECKPOINT_NOTE_CODE_POINTS - 1).join('')}…`;
+    deps.missionReassign?.checkpointMission(missionId, note);
+    logger(
+      `[task-service] 交付点验信号（${task.id}）：声明 ${report.declared.length} 项，` +
+        `工作树缺失 ${report.missing.length} 项：${missingText}`,
+    );
+  };
+
+  /**
    * 父会话撤单的收尾（@since task_1798237110467_6 · mission_1798089710171_23）：
    *   落 **cancelled**（既有终态，不新增第七态）+ 撤单原因进任务 output（审计可见）
    *   + 编组检查点留痕 ⇒ **编组不连坐**（编组保持原相位，可对同一条编组任务原地重派）。
@@ -9185,6 +9332,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       staleNotice ? appendTaskArtifactNotice(output, staleNotice) : output,
     );
     recordDeliveryEvidence(task, review, settled.settlement);
+    // 交付点验信号（@since task_1798251146645_4）：G2 已通过、收尾已落盘（工作树还活着）、
+    //   血统证据已记 —— 这一拍编组尚未终态（completeTaskAndSettle 在调用方更后面），
+    //   检查点不会拒写。只加信号不改判定：上面的 G2 门禁 / 零改动门 / 证据完整性门与
+    //   下面调用方的关单时序一字未动；inspectDeliverableCheckpoints 无抛出路径、
+    //   窄口缺省不接 ⇒ 判不了 ⇒ 不写信号（fail-open 不猜）。
+    emitDeliverableCheckpointSignal(task, lease);
     if (review && (
       !settled.settlement || settled.settlement.error || !settled.settlement.artifactDirectory ||
       !review.auditPath || !review.audit.baseCommit || !review.audit.headCommit ||
