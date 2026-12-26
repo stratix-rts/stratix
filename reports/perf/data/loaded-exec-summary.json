@@ -1,0 +1,60 @@
+{
+  "label": "loaded-exec",
+  "root_pids": [
+    11470
+  ],
+  "started_at": "2026-12-26T14:34:51.937Z",
+  "ended_at": "2026-12-26T14:36:52.083Z",
+  "duration_s": 120.1,
+  "interval_s": 3,
+  "samples": 41,
+  "clock_ticks_per_s": 100,
+  "per_process": [
+    {
+      "pid": 11470,
+      "ppid": 1,
+      "process_name": "MainThread",
+      "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/tmp/perf-build-20261226-222428/dist/stratix-gateway/index.js",
+      "samples": 41,
+      "rss_mb_min": 132.6,
+      "rss_mb_avg": 139.38,
+      "rss_mb_max": 139.87,
+      "cpu_pct_avg": 0.22,
+      "cpu_pct_max": 5.66,
+      "cpu_ticks_total": 128
+    },
+    {
+      "pid": 12022,
+      "ppid": 11470,
+      "process_name": "git",
+      "cmdline": "/usr/bin/git worktree add -b stratix/task_1798295697359_1 /tmp/perf-loaded/stratix-perf-loaded-20261226-223430-11400/data/task-workspaces/task_1798295697359_1/worktree da8268a00cc3881bdbf6a51fcf6c8d211c6b277e",
+      "samples": 1,
+      "rss_mb_min": 9.63,
+      "rss_mb_avg": 9.63,
+      "rss_mb_max": 9.63,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": null,
+      "cpu_ticks_total": 0
+    },
+    {
+      "pid": 12024,
+      "ppid": 12022,
+      "process_name": "git",
+      "cmdline": "/usr/lib/git-core/git reset --hard --no-recurse-submodules",
+      "samples": 1,
+      "rss_mb_min": 153.38,
+      "rss_mb_avg": 153.38,
+      "rss_mb_max": 153.38,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": null,
+      "cpu_ticks_total": 52
+    }
+  ],
+  "tree_total": {
+    "rss_mb_avg": 143.36,
+    "rss_mb_max": 300.12,
+    "cpu_pct_avg": 0.22,
+    "cpu_pct_max": 5.66
+  },
+  "sampler_command": "node scripts/perf/sample-rss-cpu.mjs --label loaded-exec --root-pid 11470 --duration-s 120 --interval-s 3 --out /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-exec-rss-cpu.csv"
+}

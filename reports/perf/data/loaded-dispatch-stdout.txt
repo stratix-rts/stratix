@@ -1,0 +1,74 @@
+# 真源版本自查：入口真源落后于 origin/master（警示，非阻断，派单照常继续）
+#   真源路径: /home/hotjp/Work/stratix-autopilot
+#   HEAD: cf7be70
+#   origin/master: c3fac9e
+#   发版滞后：入口行为可能旧于 master，受影响缺省（如 timeout_ms=1800000）可能未生效
+{
+  "task_id": "task_1798297001055_1",
+  "character": {
+    "id": "character_1798296997902_1",
+    "name": "砌墨",
+    "agent_kind": "openclaw"
+  },
+  "status": "running",
+  "driver": "external:xunji",
+  "origin": "agent",
+  "idempotent_replay": false,
+  "timeout_ms": 120000,
+  "workspace": {
+    "base_ref": "origin/master",
+    "branch": "stratix/task_1798297001055_1",
+    "retain": true,
+    "allowed_paths": [
+      "reports/perf",
+      "reports/__tests__",
+      "docs/rubric",
+      "src/app/main/main-entry.ts",
+      "src/stratix-gateway/index.ts",
+      "src/stratix-gateway/service/boot.ts",
+      "src/stratix-gateway/service/task-execution.ts",
+      "src/stratix-gateway/mcp/registry.ts",
+      "src/stratix-gateway/mcp/copilot.ts",
+      "src/stratix-gateway/mcp/types.ts",
+      "src/stratix-gateway/mcp/tools/atlas.ts"
+    ],
+    "forbidden_paths": [],
+    "verification_commands": [
+      "bash -lc \"git rev-parse HEAD\""
+    ]
+  },
+  "fanout_cost_estimate": {
+    "subagent_count": 1,
+    "count_source": "default",
+    "unit_prices": {
+      "cached_hit_tokens": 7000,
+      "cache_miss_tokens": 98000
+    },
+    "estimated_cached_hit_tokens": 7000,
+    "estimated_cache_miss_tokens": 98000,
+    "estimated_total_tokens": 98000
+  },
+  "fanout_budget": {
+    "scope": "instance",
+    "instance_id": "wsp_sandbox",
+    "window_days": 7,
+    "consumed_tokens": 0,
+    "budget_tokens": 250000000,
+    "threshold_percent": 80,
+    "ratio": 0,
+    "status": "within_budget"
+  },
+  "queued_at": 1798297001055,
+  "wait": {
+    "tool": "stratix_task_wait",
+    "args": {
+      "taskId": "task_1798297001055_1"
+    }
+  }
+}
+task_id: task_1798297001055_1
+title: null
+allowed_paths (explicit): reports/perf
+allowed_paths (derived): reports/__tests__
+allowed_paths (rubric default): docs/rubric/**
+baselinePreflight: off

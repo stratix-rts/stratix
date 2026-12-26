@@ -1,0 +1,2 @@
+# MCP: http://127.0.0.1:7633/mcp
+# --character「砌墨」解析为 id: character_1798295691835_1

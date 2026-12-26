@@ -45,7 +45,11 @@ for (const name of fs.readdirSync('/proc')) {
     const ppid = Number.parseInt(rest[1], 10);
     const pgid = Number.parseInt(rest[2], 10);
     const sid = Number.parseInt(rest[3], 10);
-    const cmdline = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0').filter(Boolean).join(' ').trim();
+    // cmdline 里的换行要压平：这脚本的输出是**逐行表格**（下游按行 cut -f1 取 pid），
+    //   CLI 的命令行里带换行（派单 prompt 全文就在 argv 里）时，不压平会把一行拆成两行
+    //   ⇒ 下游拿到半行 pid（实测 2026-12-26 带载腿：出现 "--pid /" 的坏行）。
+    const cmdline = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8')
+      .split('\0').filter(Boolean).join(' ').replace(/\s*\n\s*/g, ' ').trim();
     rows.push({ pid, ppid, pgid, sid, cmdline: cmdline || '[' + pid + ']' });
   } catch {
     /* 进程已退出 */

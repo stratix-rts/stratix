@@ -1,0 +1,34 @@
+{
+  "label": "idle-control",
+  "root_pids": [
+    33564
+  ],
+  "started_at": "2026-12-26T14:59:06.756Z",
+  "ended_at": "2026-12-26T15:01:06.887Z",
+  "duration_s": 120.1,
+  "interval_s": 3,
+  "samples": 41,
+  "clock_ticks_per_s": 100,
+  "per_process": [
+    {
+      "pid": 33564,
+      "ppid": 1,
+      "process_name": "MainThread",
+      "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/tmp/perf-build-20261226-222428/dist/stratix-gateway/index.js",
+      "samples": 41,
+      "rss_mb_min": 141.2,
+      "rss_mb_avg": 141.42,
+      "rss_mb_max": 141.68,
+      "cpu_pct_avg": 0.01,
+      "cpu_pct_max": 0.33,
+      "cpu_ticks_total": 103
+    }
+  ],
+  "tree_total": {
+    "rss_mb_avg": 141.42,
+    "rss_mb_max": 141.68,
+    "cpu_pct_avg": 0.01,
+    "cpu_pct_max": 0.33
+  },
+  "sampler_command": "node scripts/perf/sample-rss-cpu.mjs --label idle-control --root-pid 33564 --duration-s 120 --interval-s 3 --out /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/idle-control-rss-cpu.csv"
+}
