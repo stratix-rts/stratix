@@ -1308,9 +1308,21 @@ mission_terminal 拒（只能新建编组 + confirm 再派：多 3 次调用 + �
 **守卫**：`packages/task-engine/tests/task-cancel.test.ts`（四件事：撤单落 cancelled 无连坐 /
 排队口径原样 / worker-fail 连坐不回归 / 编组 running 可原地重派）。
 
-**已知缺口（如实记）**：任务终态与编组检查点的**接线面在 src/**（app 层停止链、core 的在办撤单入口、
-网关工具的意图透传）—— 本单写范围只含 packages/task-engine/ 与本文档，接线待合同批准后补
-（过程与缺口见 reports/weak-model/task_1798237110467_6.md）。
+**接线面现状（@since task_1798245784271_1 · R3 续作 · 本节缺口已收口）**：
+
+| 接线面 | 落点 | 现状 |
+| --- | --- | --- |
+| core 在办撤单入口 | `src/core/task/manager.ts` 的 `cancelTaskInFlight(taskId, reason)` | running / awaiting_approval → **cancelled**（既有终态，不新增第七态）；撤单原因进任务 output（`父会话撤单：<原因>`，文案单源 = `packages/task-engine/src/task-cancel.ts` 的 `parentCancelTaskOutput`）；成功后发 `task.cancelled`（单位忙闲同收尾链回收）。**排队取消口径原样**（既有 `cancelTask` 不动）。 |
+| 网关工具意图透传 | `src/stratix-gateway/mcp/tools/task.ts` 的 `stratix_task_cancel` | 在办分支给停止原因加**判据前缀** `父会话撤单：`（`parentCancelStopReason`）⇒ app 层据此判「这次收尾是父会话撤单，不是跑砸了」；端口签名（`host.stopTask(taskId, reason)`）是既有契约，**不改签名 ⇒ 前缀即判据**。排队分支（core `task.cancel` 命令）逐字不动。 |
+| service 停止/撤单收尾链 | `src/app/services/task-service.ts` | 收尾链唯一汇聚点（`failTaskWithRescue`）按判据分岔：父会话撤单 ⇒ 落 cancelled（**不走 failed 连坐**，失败专用 machinery 不跑）⇒ **编组不连坐**（编组保持原相位，可原地重派）；服务关停 / 超时收尸 / 普通停止 ⇒ 落 failed，既有口径逐字不变。`awaiting_approval` 分支同样分岔（`stopTask` ④）；`task.cancelled` 事件处理器补挂单占位释放（否则角色被永久吊在 busy）。 |
+| 编组检查点留痕 | 同上（`checkpointParentCancel` → `missionReassign.checkpointMission`） | 编组检查点落 `父会话撤单（任务 cancelled）：原因=…；任务=…；操作者=driver；编组任务保持原相位（父会话撤单不连坐中止）`（文案单源 = `packages/task-engine/src/mission-machine.ts` 的 `missionParentCancelNote`）。**不进取消审计链**（编组没被取消）；`MissionCancelAuditSource` 三个既有来源一字不动。 |
+
+**守卫（src 侧）**：`src/app/__tests__/task-parent-cancel-wiring.test.ts`（三态：显式撤单落 cancelled 且
+编组不连坐 / worker 真失败连坐逐字照旧 / 撤单原因落检查点 + 普通停止仍落 failed）。
+**守卫（引擎侧）**：`packages/task-engine/tests/task-cancel.test.ts`（撤单落 cancelled 无连坐 / 排队口径原样 /
+worker-fail 连坐不回归 / 编组 running 可原地重派）。
+**过程与缺口**：R2 见 reports/weak-model/task_1798237110467_6.md（接线面待补的缺口记录）；
+R3 收口见 reports/weak-model/task_1798245784271_1.md。
 
 ## 挤出子任务读持久收尾台账（task_1797631872009_1）
 

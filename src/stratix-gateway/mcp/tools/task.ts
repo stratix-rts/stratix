@@ -23,10 +23,15 @@
  *   `stratix_task_cancel`（只认 queued）与 `stratix_session_interrupt`（只认 peer_chat），
  *   两个入口都停不住在跑的 worker ⇒ 只能等硬超时。
  *   现在排队取消仍是**原样**（core 的 task.cancel 命令，排队口径逐字保留），
- *   而 running / awaiting_approval 走**受控停止**：app 层 task-service 的 `stopTask`
+ *   而 running / awaiting_approval 走**父会话撤单**：app 层 task-service 的 `stopTask`
  *   （唯一权威实现 —— 它握着 AbortController 与 transport 现场）abort 那一轮 ⇒
- *   CLI 进程树被杀 ⇒ 任务按**既有**语义收尾为 failed（不新增状态；失败原因以「已中断：」
- *   开头 ⇒ 结果信封的 failureCode 仍是既有的 aborted）。
+ *   CLI 进程树被杀 ⇒ 任务落 **cancelled**（既有终态，不新增状态；撤单原因进任务 output）。
+ *   why 改口径（@since task_1798237110467_6 · mission_1798089710171_23）：撤单与失败是两件事 ——
+ *   撤单是「这单不要了」（父会话的判断），失败是「这单做砸了」（worker 的问题）⇒ 前者不该让
+ *   编组陪葬（旧口径按失败收尾 ⇒ 编组被连坐成 cancelled 墓碑 ⇒ 父会话带 missionId 重派被
+ *   mission_terminal 拒）。撤单判据单源 = @stratix/task-engine 的 task-cancel.ts。
+ *   意图透传面：本工具给停止原因加**判据前缀**（`父会话撤单：`）⇒ app 层据此判「这次收尾
+ *   是父会话撤单，不是跑砸了」（端口签名是既有契约，不改签名 ⇒ 前缀即判据）。
  *   停止路径另加三道闸：副本归属（只停当前副本的任务）、driver 归属（该项目的活跃 driver）、
  *   评估自循环边界（挂着进行中的自循环时拒 —— 自循环的停止仍走既有 evaluation halt，
  *   普通取消**不冒名**）。
@@ -131,6 +136,7 @@ import {
   isProxyRejectionExempted,
   missionBlocksTaskMount,
   missionTerminalMountRejection,
+  PARENT_CANCEL_REASON_PREFIX,
   pendingBlockingQuestionOfTask,
   proxyRejectionOutput,
   supplementTaskAllowedPaths,
@@ -4954,6 +4960,23 @@ function stopReasonFor(driver: string, note: string | undefined): string {
 }
 
 /**
+ * 父会话撤单的**停止原因**（@since task_1798237110467_6 · mission_1798089710171_23）——
+ * 「在办撤单」意图的**透传面**：本工具是父会话撤掉在办任务的那个入口 ⇒ 传给 app 层停止链的
+ * 原因必须带**判据前缀**（`父会话撤单：`），app 层据此判「这次收尾是父会话撤单，不是跑砸了」。
+ *
+ * why 用前缀而不是多传一个参数：停止面（`host.stopTask`）的端口签名是既有契约
+ * （`src/stratix-gateway/mcp/types.ts`），改签名会波及每一处注入点（组合根 / 残留收尾 / 单测替身）；
+ * 而「前缀即判据」在本仓是**既有**纪律（失败分类码就是这么判的）⇒ 判据仍只有一份
+ * （@stratix/task-engine 的 task-cancel.ts）。
+ *
+ * why 不改既有文案本体：`任务已被 driver「x」请求停止` 这句是既有的停止原因口径
+ * （单测与审计都认它）⇒ 这里只**加前缀**，不改一个字。
+ */
+function parentCancelStopReason(driver: string, note: string | undefined): string {
+  return `${PARENT_CANCEL_REASON_PREFIX}${stopReasonFor(driver, note)}`;
+}
+
+/**
  * 受控停止后的终态等待上限（ms）—— **有界**。
  *
  * why 要等：停止是「发起」（abort），收尾（进程退出 → 失败落库）是**异步**的 ——
@@ -5026,12 +5049,13 @@ export const taskCancelTool: ToolSpec = {
   verb: 'cancel',
   order: 4,
   description: [
-    '取消或停止一条角色任务：排队中的直接撤掉；在跑的**受控停止**（真的叫停 CLI 进程）。',
-    '何时用：派错了单、任务不再需要（排队中 → 撤掉）；任务卡住 / 长时间没产出，想让它停下来（在跑 → 受控停止）。',
+    '取消或停止一条角色任务：排队中的直接撤掉；在跑的**父会话撤单**（真的叫停 CLI 进程）。',
+    '何时用：派错了单、任务不再需要（排队中 → 撤掉）；任务卡住 / 长时间没产出，想让它停下来（在跑 → 撤单）。',
     '何时不用：任务已终态 —— 历史不改写（回 task_not_cancellable）；',
     '要停一条**评估自循环** —— 自循环走既有 evaluation halt（POST /api/tasks/:taskId/evaluation/halt），本工具不代劳、也不冒名。',
     '边界：queued → 撤掉（不产生结果输出，output 恒为「任务在排队时被取消」）；',
-    'running / awaiting_approval → 受控停止：中止那一轮执行 → CLI 进程树被杀 → 任务按既有语义收尾为 failed（不新增状态），现场（worktree / diff / log）保留；',
+    'running / awaiting_approval → 父会话撤单：中止那一轮执行 → CLI 进程树被杀 → 任务落 **cancelled**（既有终态，不新增状态），撤单原因进任务 output（审计可见），现场（worktree / diff / log）保留；',
+    '撤单**不连坐编组**（@since task_1798237110467_6）：这是「这单不要了」，不是「这单做砸了」⇒ 编组保持原相位，可对同一条编组任务原地重派；',
     '停止需要**当前副本的活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）；',
     '重复停止是幂等的 —— 第二次不会二次收尾，回执里 idempotent=true；',
     '评估自循环进行中时拒绝普通停止（task_not_cancellable）：自循环的停止归 evaluation halt。',
@@ -5045,7 +5069,7 @@ export const taskCancelTool: ToolSpec = {
       reason: {
         type: 'string',
         maxLength: 200,
-        description: '停止原因（一句话，会写进任务失败原因 ⇒ 审计可见）；缺省 = 「任务已被受控停止」。',
+        description: '撤单原因（一句话，会写进任务 output 的「父会话撤单：…」⇒ 审计可见）；缺省 = 只带 driver 名的停止说明。',
       },
       driver: {
         type: 'string',
@@ -5197,7 +5221,7 @@ export const taskCancelTool: ToolSpec = {
           { hint: '用 stratix_task_status 看当前相位与结果；终态任务只能新派一条' },
         );
       }
-      const outcome = await host.stopTask(taskId, stopReasonFor(driver, optionalString(args, 'reason')));
+      const outcome = await host.stopTask(taskId, parentCancelStopReason(driver, optionalString(args, 'reason')));
       if (!outcome.ok) {
         throw new McpToolError('task_not_cancellable', outcome.message, {
           retryable: false,
@@ -5225,7 +5249,7 @@ export const taskCancelTool: ToolSpec = {
         hint: '受控停止需要与执行环同进程（MCP 与 service 同进程时可用）',
       });
     }
-    const outcome = await host.stopTask(taskId, stopReasonFor(driver, optionalString(args, 'reason')));
+    const outcome = await host.stopTask(taskId, parentCancelStopReason(driver, optionalString(args, 'reason')));
     if (!outcome.ok) {
       if (outcome.code === 'not-found') {
         throw new McpToolError('task_not_found', outcome.message, {
