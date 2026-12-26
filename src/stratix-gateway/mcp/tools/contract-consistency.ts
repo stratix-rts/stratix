@@ -653,6 +653,38 @@ export function formatContractMismatchViolation(
 //   ⇒ 那是真写落点，**降噪不许吞**（真漏列仍要被抓到）；写标记**非支配**时
 //   （如「交付信封 changes=[]、workspace.diff 空」——「交付」支配的是「信封」，
 //   不是那个字段名）⇒ 交给引文档判。
+//
+// ── 只读标注降噪 R3（@since task_1798274844503_91 · mission_1798268895840_94）────
+//
+// 实证（2026-12-26 task_1798268852485_80，纯报告盘点单）：SPEC 的「干活位置」列
+//   全是**只读引用**（X 仓 docs/DEMO-MODE.md、world 仓 src/world/objects/ 等），
+//   合同 allowedPaths=reports/ 完全正确（零代码单本来就不该动那些文件），
+//   派单预检却产出 **7 条 declared_path 告警**并称「合同自相矛盾（要求动却禁改）」。
+//   告警每单必响＝噪音，且会误导派单方**错误扩域**。
+//
+// 根因（三条，合起来才误报）：
+//   ① **标注跨行**：SPEC 的只读标注写在**清单头**（「- **读源码（全部只读）**：」），
+//      路径在**下一行**的清单项里 ⇒ 子句按 \n 切分后标记作用域断了 ⇒ 路径回落成
+//      「默认写落点」；
+//   ② **默认写当证据**：「无标记 ⇒ 默认写落点」这条兜底，把「**没提**」当成了
+//      「要动」—— 但同一路径在别处有**显式只读标注** ⇒ 显式证据应压过兜底；
+//   ③ **英文标注不认**：`read-only reference` 这类标注词不在任何词表里。
+//
+// 本轮口径（**只收窄 declared_path 误报面**，不动既有各档对外语义）：
+//   1. **只读标注作用域**（新增一档判据，与红线档**不同源**）：
+//      路径所在**片段**带只读标注（只读 / 只引用 / 禁碰 / 禁改 / read-only …）⇒
+//      该片段的路径判**只读引用**（进 readReferences，不进 declared_path 触点集）；
+//      标注在**清单头**时，作用域**延伸**到它引入的那串清单项（缩进更深者）。
+//   2. **显式写证据压过只读标注**：写标记在路径**之前**（同子句），或**紧跟在**
+//      路径之后（「src/x.ts 要改」）⇒ 那是真写落点 ⇒ 仍然进 declared_path
+//      （降噪不许降过头 ⇒ 真漏列仍要被抓到）。
+//   3. **合并优先级**（唯一改动的对外行为）：只读标注 > **默认**写落点；
+//      显式写落点 > 只读标注；其余各档之间的相对关系**一字不动**。
+//
+// why 与红线档不同源：红线（「不许动」）是派单方的**禁区**，它进 readReferences
+//   时带 `redline` 标记、且**绝不**进补写域建议；只读标注（「只看不改」）是
+//   **修饰性**标注 —— 出现在**肯定句**里（「干活位置：X（只读引用）」），
+//   语义是「这不是落点」，不是「这是禁区」。
 
 /** 一条**强制触点**的成因分类。 */
 export type ContractAcceptanceTouchKind =
@@ -1050,6 +1082,14 @@ export interface DeclaredReadReference {
    *   （纯读引用那一摞没有形态判据，标不出来）。
    */
   readonly citation?: boolean;
+  /**
+   * 这一条是不是**只读标注**（肯定句里的修饰性只读标注）降下来的
+   *   （@since task_1798274844503_91 · mission_1798268895840_94）。
+   *
+   * why 带这个标记：只读标注是**一种独立的降噪理由**（与引文 / 红线 / 纯读引用
+   *   分开）⇒ 降噪降了什么、为什么降，要能核对（「这条为什么没报」答得上来）。
+   */
+  readonly readonlyAnnotation?: boolean;
   /**
    * 这一条是不是**红线**（禁改声明里的路径）降下来的
    *   （@since task_1797926196239_11 · m17 SPEC）。
@@ -1565,6 +1605,221 @@ function isHistoricalCitation(
   return hasCitationContext(clauseText, markers, tokenStart);
 }
 
+// ══════════════════════════════════════════════════════════════════════════
+// 只读标注（肯定句里的**修饰性**只读标注）—— declared_path 降噪 R3 的判据
+// ══════════════════════════════════════════════════════════════════════════
+
+/**
+ * **只读标注**词表（肯定句里的修饰性标注 —— 与红线档**不同源**）。
+ *
+ * why 单列一表（不塞进 REDLINE / READ 标记表）：红线（「不许动」）是**禁区**，
+ *   只读标注（「只看不改」）是**修饰语** —— 它出现在**肯定句**里
+ *   （「干活位置：X 仓 docs/DEMO-MODE.md（只读引用）」），语义是「这不是落点」。
+ *   两者的**作用域**也不同：红线靠「禁改：A、B、C」清单链回溯，只读标注还要能
+ *   **跨行**管辖清单头引入的那串清单项（见 collectReadonlyAnnotatedClauses）。
+ *
+ * why 带英文形态：实证 SPEC 里 `read-only reference` 这类写法不认 ⇒ 整句回落成
+ *   默认写落点（实测 src/world/objects 被判必动触点 ⇒ 反判合同自相矛盾）。
+ */
+const READONLY_ANNOTATION_MARKERS: readonly string[] = [
+  // 中文：只读 / 只引用 / 禁碰 / 禁改 一簇。
+  '只读', '只引用', '仅引用', '只查看', '只参照', '禁碰', '禁改',
+  // 英文：read-only 一簇（大小写不敏感匹配）。
+  'read-only', 'readonly', 'read only', 'reference only', 'no-write',
+  'do not modify', "don't modify",
+];
+
+/** 这个片段（子句）里有没有**只读标注**。 */
+function hasReadonlyAnnotation(clauseText: string): boolean {
+  const lower = clauseText.toLowerCase();
+  return READONLY_ANNOTATION_MARKERS.some((word) => lower.includes(word.toLowerCase()));
+}
+
+/** 列表项形态（`- ` / `* ` / `+ ` / `1. ` 开头）。 */
+const LIST_ITEM_PATTERN = /^\s*(?:[-*+•]|\d+[.)])\s+/;
+
+/** 这个片段是不是**列表项**。 */
+function isListItemClause(clauseText: string): boolean {
+  return LIST_ITEM_PATTERN.test(clauseText);
+}
+
+/** 片段的**缩进宽度**（前导空白长度）。 */
+function measureClauseIndent(clauseText: string): number {
+  const match = /^\s*/.exec(clauseText);
+  return match === null ? 0 : match[0].length;
+}
+
+/**
+ * 这个片段是不是以**清单引导符**收尾（`：` / `:`）⇒ 它引入一串清单。
+ *
+ * why 只认**行尾**：正文里的冒号（「主仓 /path：docs/A.md、docs/B.md」）不引入
+ *   清单，只有点头（`…（全部只读）**：`）才是。
+ */
+function endsWithListIntroducer(clauseText: string): boolean {
+  const trimmed = clauseText.trimEnd();
+  return trimmed.endsWith('：') || trimmed.endsWith(':');
+}
+
+/**
+ * 算出**被只读标注管辖**的子句下标集合。
+ *
+ * 两条作用域规则（缺一不可）：
+ *   ① **同片段**：带只读标注的那一句本身（肯定句里的修饰性标注）；
+ *   ② **清单延伸**：标注所在片段以**清单引导符**收尾（清单头）⇒ 它引入的那串
+ *      清单项也在作用域内 —— 直到出现**非列表项**片段为止；标注片段本身是
+ *      列表项时，遇到**缩进不深于**它的列表项就停（同级的下一条是兄弟条目，
+ *      不归它管）。
+ *
+ * why 要规则②（实证 task_1798268852485_80）：SPEC 的只读标注写在清单头
+ *   （`- **读源码（全部只读）**：`），路径在下一行的清单项里 —— 子句按 \n 切分后
+ *   标记作用域断了 ⇒ 整串清单回落成「默认写落点」⇒ 7 条误报告警。
+ *
+ * why 停得这么窄（只停同级 / 非列表项）：作用域一旦放宽，就会把**真落点**一起
+ *   吞掉（降噪不许降过头）—— 清单头之后的兄弟条目（「- **改**：src/x.ts」）必须
+ *   留在作用域外。
+ */
+function collectReadonlyAnnotatedClauses(
+  clauses: readonly { readonly start: number; readonly end: number }[],
+  text: string,
+): Set<number> {
+  const annotated = new Set<number>();
+  for (let index = 0; index < clauses.length; index += 1) {
+    const clauseText = text.slice(clauses[index].start, clauses[index].end);
+    if (!hasReadonlyAnnotation(clauseText)) continue;
+    annotated.add(index);
+    if (!endsWithListIntroducer(clauseText)) continue;
+    const headerIndent = measureClauseIndent(clauseText);
+    const headerIsListItem = isListItemClause(clauseText);
+    for (let next = index + 1; next < clauses.length; next += 1) {
+      const nextText = text.slice(clauses[next].start, clauses[next].end);
+      if (nextText.trim().length === 0) {
+        // 空行：清单项**之间**的空行不终止作用域（清单头与清单项常隔一个空行）；
+        //   标注片段**不是**列表项时，空行即终止（那不是清单，是段落）。
+        if (!headerIsListItem) break;
+        continue;
+      }
+      if (!isListItemClause(nextText)) break;
+      if (headerIsListItem && measureClauseIndent(nextText) <= headerIndent) break;
+      annotated.add(next);
+    }
+  }
+  return annotated;
+}
+
+/**
+ * **落点声明词**（「落点：X」= 被点名要动的落点）。
+ *
+ * why 单列、不进写标记表：写标记表是**全局**词表（进了就把所有提到「落点」的
+ *   句子都判成写意图 —— 「每条带范围 / 落点 / 数据源」这类正文会误伤）；
+ *   而「落点：X」这种形态**只**在「只读标注 vs 写意图」这条赛道上需要分辨 ⇒
+ *   收窄成**显式写证据**的一种形态（降噪不许降过头）。
+ */
+const WRITE_TARGET_DECLARATION_MARKERS: readonly string[] = ['落点'];
+
+/** 后置写动词与路径之间的**填充词**（「要改 / 需要修改」里的连接语气）。 */
+const POSTPOSED_WRITE_GAP_PATTERN = /^[\s要需须得会将要应给我去再是则]{0,4}$/;
+
+/** 后置写动词与路径之间的**最大间隔**（字符数）。 */
+const POSTPOSED_WRITE_WINDOW = 6;
+
+/**
+ * 这个路径有没有**显式写证据**（⇒ 真写落点，降噪不许吞）。
+ *
+ * 三条形态：
+ *   ① **前置**：写标记在路径**之前**（同一子句）——「改 src/x.ts」「产出
+ *      reports/x.md」「只写：reports/x.md」；
+ *   ② **落点声明**：「落点：src/x.ts」—— 直接支配该路径；
+ *   ③ **后置**：写标记**紧跟**在路径之后（「src/x.ts 要改」）—— 间隔只隔着
+ *      填充词。
+ *
+ * why 要有显式写证据这一档：只读标注与「默认写落点」相遇时，前者该赢（显式
+ *   证据压过「没提」的兜底），但**显式写**必须赢过只读标注（否则真落点被吞
+ *   ⇒ 真漏列不再被抓到 ⇒ 降噪降过头）。
+ */
+function hasExplicitWriteEvidence(
+  clauseText: string,
+  tokenStart: number,
+  tokenEnd: number,
+  markers: readonly DeclaredIntentMarker[],
+): boolean {
+  for (const marker of markers) {
+    if (marker.intent !== 'write') continue;
+    if (marker.end > tokenStart) continue;
+    return true;
+  }
+  // **落点声明词**（「落点：X」= 被点名要动的落点）—— 只在这条赛道上起作用：
+  //   它不进写标记表（那会把所有提到「落点」的句子都判成写），但「落点：X」这种
+  //   形态**就是**写意图的明证 ⇒ 只读标注不许把它降成只读引用。
+  for (const word of WRITE_TARGET_DECLARATION_MARKERS) {
+    let index = clauseText.indexOf(word);
+    while (index >= 0) {
+      if (index + word.length <= tokenStart
+        && isDirectlyGoverned(clauseText, index + word.length, tokenStart)) {
+        return true;
+      }
+      index = clauseText.indexOf(word, index + word.length);
+    }
+  }
+  for (const marker of markers) {
+    if (marker.intent !== 'write') continue;
+    if (marker.index < tokenEnd) continue;
+    if (marker.index > tokenEnd + POSTPOSED_WRITE_WINDOW) break;
+    if (!POSTPOSED_WRITE_GAP_PATTERN.test(clauseText.slice(tokenEnd, marker.index))) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 一个路径词的**定档裁决**（意图档 + 写语义强度）。
+ *
+ * why 不只回一个意图档（@since task_1798274844503_91）：合并同一路径词在全文
+ *   里的多次出现时，需要知道「这一次的写是**显式写**还是**默认落点**」——
+ *   没有这一条就分不出「显式证据压过兜底」与「降噪不许降过头」。
+ */
+interface DeclaredIntentVerdict {
+  /** 意图档（红线 / 读 / 写域声明 / 引文 / 写）。 */
+  readonly intent: DeclaredIntent;
+  /** 写语义是**显式写**（写标记授权）还是**默认落点**（无标记的兜底）。 */
+  readonly explicitWrite: boolean;
+}
+
+/** 红线档裁决。 */
+const REDLINE_VERDICT: DeclaredIntentVerdict = {
+  intent: 'redline',
+  explicitWrite: false,
+};
+
+/** 普通读引用裁决（非引文）。 */
+const READ_VERDICT: DeclaredIntentVerdict = {
+  intent: 'read',
+  explicitWrite: false,
+};
+
+/** 引文（历史证据引用）裁决。 */
+const CITATION_VERDICT: DeclaredIntentVerdict = {
+  intent: 'citation',
+  explicitWrite: false,
+};
+
+/** 只读标注（肯定句里的修饰性只读标注）裁决。 */
+const READONLY_ANNOTATION_VERDICT: DeclaredIntentVerdict = {
+  intent: 'read',
+  explicitWrite: false,
+};
+
+/** 显式写落点裁决（写标记授权 ⇒ 真落点，降噪不许吞）。 */
+const WRITE_VERDICT: DeclaredIntentVerdict = {
+  intent: 'write',
+  explicitWrite: true,
+};
+
+/** 默认写落点裁决（无任何标记的兜底 ⇒ 证据最弱）。 */
+const DEFAULT_WRITE_VERDICT: DeclaredIntentVerdict = {
+  intent: 'write',
+  explicitWrite: false,
+};
+
 /**
  * 给一个路径词定意图档（红线 / 读 / 引文 / 写）。
  *
@@ -1582,6 +1837,10 @@ function isHistoricalCitation(
  *   「交付信封 changes=[]、workspace.diff 空」——「交付」支配的是「信封」）
  *   ⇒ 这条路径可能是实证句里的**字段名提及** ⇒ 交给引文档判。
  *   口径**只在写标记这一档**分叉，其余各档与 v1.86 逐字一致（零回归）。
+ *
+ * @since task_1798274844503_91（只读标注降噪 R3）多一参 `readonlyAnnotated`：
+ *   所在**片段**带只读标注时，该路径判**只读引用**（除非有**显式写证据** ——
+ *   写标记在它之前、或紧跟在它之后 ⇒ 真写落点，降噪不许吞）。
  */
 function classifyDeclaredIntent(
   clauseText: string,
@@ -1591,7 +1850,8 @@ function classifyDeclaredIntent(
   token: string,
   resolvedPath: string | null,
   trailingRedline: boolean,
-): DeclaredIntent {
+  readonlyAnnotated: boolean,
+): DeclaredIntentVerdict {
   let before: DeclaredIntentMarker | undefined;
   for (const marker of markers) {
     if (marker.end <= tokenStart) before = marker;
@@ -1605,9 +1865,11 @@ function classifyDeclaredIntent(
     break;
   }
   const after = nearestAfter?.backwardApplies === true ? nearestAfter : undefined;
+  /** 显式写证据（写标记在路径之前，或紧跟在它之后）。 */
+  const explicitWrite = hasExplicitWriteEvidence(clauseText, tokenStart, tokenEnd, markers);
 
-  if (before?.intent === 'redline') return 'redline';
-  if (before === undefined && after?.intent === 'redline') return 'redline';
+  if (before?.intent === 'redline') return REDLINE_VERDICT;
+  if (before === undefined && after?.intent === 'redline') return REDLINE_VERDICT;
   // 「X 禁改」清单作用域（@since task_1797926196239_11 · m17 SPEC）：红线标记管住
   //   它前面的**整串清单** —— 后向 24 字窗口只够管住短清单（实测「禁改：package.json、
   //   vendor、src/core 禁改」刚好够），长清单（m18 r4 实证：五六个文件一串）里
@@ -1616,28 +1878,32 @@ function classifyDeclaredIntent(
   //   但**写标记直接支配**的路径不算红线（那是被点名要改的落点，禁改与它矛盾时
   //   保守按写处理 ⇒ 不吞真落点）。
   if (trailingRedline && !isDirectlyGovernedByWrite(clauseText, markers, tokenStart)) {
-    return 'redline';
+    return REDLINE_VERDICT;
   }
-  if (isDocLikeToken(token) && isPrecededByAny(clauseText, tokenStart, ['按'])) return 'read';
-  if (before?.intent === 'read' || before?.intent === 'scope') return 'read';
+  if (isDocLikeToken(token) && isPrecededByAny(clauseText, tokenStart, ['按'])) return READ_VERDICT;
+  if (before?.intent === 'read' || before?.intent === 'scope') return READ_VERDICT;
   if (before?.intent === 'write') {
     // 写标记**直接支配**这个路径 ⇒ 真写落点（引文降噪不许吞）。
-    if (isDirectlyGoverned(clauseText, before.end, tokenStart)) return 'write';
+    if (isDirectlyGoverned(clauseText, before.end, tokenStart)) return WRITE_VERDICT;
     // 写标记**非支配**（中间隔着别的词）⇒ 这条路径可能是实证句里的**字段名提及**
     //   （m4 实证：「交付信封 changes=[]、workspace.diff 空」）⇒ 交给引文档判；
     //   判不中（形态 / 语气不成立）⇒ 仍是写落点（其余口径一字不动）。
     if (isHistoricalCitation(clauseText, markers, tokenStart, token, resolvedPath)) {
-      return 'citation';
+      return CITATION_VERDICT;
     }
-    return 'write';
+    return WRITE_VERDICT;
   }
-  if (after?.intent === 'read' || after?.intent === 'scope') return 'read';
-  if (isCommandArgument(clauseText, tokenStart, markers)) return 'read';
+  if (after?.intent === 'read' || after?.intent === 'scope') return READ_VERDICT;
+  if (isCommandArgument(clauseText, tokenStart, markers)) return READ_VERDICT;
   // 无前驱写标记 ⇒ 也可能是引文（历史工件形态 + 实证/背景/只读作用域语境）。
   if (isHistoricalCitation(clauseText, markers, tokenStart, token, resolvedPath)) {
-    return 'citation';
+    return CITATION_VERDICT;
   }
-  return 'write';
+  // 只读标注作用域（@since task_1798274844503_91 · mission_1798268895840_94）：
+  //   所在**片段**带只读标注（肯定句里的修饰性标注）⇒ 该路径是**只读引用**，
+  //   不是必动触点。**显式写证据**压过它（真写落点不许被吞 ⇒ 真漏列仍被抓到）。
+  if (readonlyAnnotated && !explicitWrite) return READONLY_ANNOTATION_VERDICT;
+  return explicitWrite ? WRITE_VERDICT : DEFAULT_WRITE_VERDICT;
 }
 
 /** 一个被分析过的路径词（已定档）。 */
@@ -1660,6 +1926,71 @@ interface AnalyzedDeclaredPath {
    *   禁改的东西授权出去）—— 它进引用档留痕，但带标记区分于普通读引用。
    */
   readonly redline: boolean;
+  /**
+   * 这一条是不是**只读标注**（肯定句里的修饰性只读标注）降下来的
+   *   （@since task_1798274844503_91 · mission_1798268895840_94）。
+   *
+   * why 单独带一个标记：只读标注是**一种独立的降噪理由**（与红线 / 引文 /
+   *   纯读引用分开）⇒ 降噪降了什么、为什么降，要能核对。
+   */
+  readonly readonlyAnnotation: boolean;
+  /**
+   * 写语义是**显式写**（写标记授权）还是**默认落点**（无任何标记的兜底）
+   *   （@since task_1798274844503_91）。
+   *
+   * why 要分这一档：只读标注压过「默认落点」（显式证据压过「没提」的兜底），
+   *   但**压不过**显式写（真落点不许被吞 ⇒ 真漏列仍要被抓到）。两档不分开，
+   *   这条「不许降过头」的底线就没地方钉。
+   */
+  readonly explicitWrite: boolean;
+}
+
+/**
+ * 一条定档的**优先级**（大者胜；同档先到先得 —— 与旧口径一致）。
+ *
+ * 唯一的对外行为变化（@since task_1798274844503_91）：**只读标注（3）压过
+ *   默认写落点（2）**。其余各档之间的相对关系与旧口径**一字不动**
+ *   （显式写 5 > 默认写 2 > 纯读引用 1）。
+ */
+function declaredIntentRank(entry: AnalyzedDeclaredPath): number {
+  if (entry.intent === 'write') return entry.explicitWrite ? 5 : 2;
+  return entry.readonlyAnnotation ? 3 : 1;
+}
+
+/**
+ * 合并两条同路径词的定档（跨全文）。
+ *
+ * why 合并规则要**显式排名**而不是「写优先」一句话：只读标注这一档必须能压过
+ *   「默认写落点」，又必须被「显式写」压住 —— 两头都要钉死。
+ */
+function mergeAnalyzedDeclaredPaths(
+  existing: AnalyzedDeclaredPath,
+  incoming: AnalyzedDeclaredPath,
+): AnalyzedDeclaredPath {
+  const existingRank = declaredIntentRank(existing);
+  const incomingRank = declaredIntentRank(incoming);
+  if (incomingRank < existingRank) return existing;
+  if (incomingRank > existingRank) {
+    if (incoming.intent === 'write') {
+      // 写语义盖过读语义 ⇒ 读那一摞的标记（引文 / 红线 / 只读标注）全部作废
+      //   （旧口径同款：写盖读时 citation / redline 归零）。
+      return {
+        ...incoming,
+        citation: false,
+        redline: false,
+        readonlyAnnotation: false,
+      };
+    }
+    // 读语义盖过读语义 ⇒ 标记取并集（红线 / 引文 / 只读标注都留痕）。
+    return {
+      ...incoming,
+      citation: incoming.citation || existing.citation,
+      redline: incoming.redline || existing.redline,
+      readonlyAnnotation: incoming.readonlyAnnotation || existing.readonlyAnnotation,
+    };
+  }
+  // 同档 ⇒ 先到先得（旧口径同款）。
+  return existing;
 }
 
 /**
@@ -1817,8 +2148,10 @@ function analyzeDeclaredPaths(
   readonly writes: AnalyzedDeclaredPath[];
   readonly reads: AnalyzedDeclaredPath[];
 } {
-  const writes = new Map<string, AnalyzedDeclaredPath>();
-  const reads = new Map<string, AnalyzedDeclaredPath>();
+  // 全文**一份**最优定档表（@since task_1798274844503_91）：旧口径用「writes /
+  //   reads 两个 Map + 写优先」表达档位关系，本轮要表达的是「只读标注压过
+  //   **默认**写落点、但压不过**显式**写」—— 两档要分开 ⇒ 合并改成**排名**。
+  const best = new Map<string, AnalyzedDeclaredPath>();
 
   for (const text of texts) {
     if (!text) continue;
@@ -1828,22 +2161,30 @@ function analyzeDeclaredPaths(
       readonly intent: 'read' | 'write';
       readonly citation: boolean;
       readonly redline: boolean;
+      readonly readonlyAnnotation: boolean;
+      readonly explicitWrite: boolean;
       readonly evidence: string;
       readonly isFileForm: boolean;
     }[] = [];
-    for (const clause of splitDeclaredClauses(text)) {
+    const clauses = splitDeclaredClauses(text);
+    // 只读标注作用域（@since task_1798274844503_91 · mission_1798268895840_94）：
+    //   带只读标注的片段 + 它引入的那串清单项 ⇒ 路径判只读引用。
+    const readonlyAnnotatedClauses = collectReadonlyAnnotatedClauses(clauses, text);
+    for (let clauseIndex = 0; clauseIndex < clauses.length; clauseIndex += 1) {
+      const clause = clauses[clauseIndex];
       const clauseText = text.slice(clause.start, clause.end);
       if (clauseText.length === 0) continue;
       const markers = scanDeclaredIntentMarkers(clauseText);
       const clauseItems = collectRawPathTokens(clauseText);
       // 「X 禁改」清单作用域（m17 SPEC）：红线标记管住它前面的整串清单。
       const trailingRedline = collectTrailingRedlineScope(clauseText, markers, clauseItems);
+      const readonlyAnnotated = readonlyAnnotatedClauses.has(clauseIndex);
       for (const item of clauseItems) {
         // 裸路径词 ⇒ 查仓内唯一同名的文件（引文档的候选路径）；带斜杠的 ⇒ 它自己。
         const resolvedPath = item.token.includes('/')
           ? null
           : (resolver?.(item.token) ?? null);
-        const intent = classifyDeclaredIntent(
+        const verdict = classifyDeclaredIntent(
           clauseText,
           item.start,
           item.end,
@@ -1851,14 +2192,19 @@ function analyzeDeclaredPaths(
           item.token,
           resolvedPath,
           trailingRedline.has(item.start),
+          readonlyAnnotated,
         );
         perText.push({
           token: item.token,
-          intent: intent === 'write' ? 'write' : 'read',
-          citation: intent === 'citation',
+          intent: verdict.intent === 'write' ? 'write' : 'read',
+          citation: verdict.intent === 'citation',
           // 红线档（禁改声明里的路径）也进引用档留痕 —— 但带标记区分，
           //   且**绝不**进补写域建议（那是红线的底线）。
-          redline: intent === 'redline',
+          redline: verdict.intent === 'redline',
+          // 只读标注标记：**片段落在只读标注作用域内** + 该路径判读语义 +
+          //   不是红线档（红线有自己那一档标记，不混在一起）。
+          readonlyAnnotation: readonlyAnnotated && verdict.intent === 'read',
+          explicitWrite: verdict.explicitWrite,
           evidence: makeDeclaredEvidence(text, clause.start + item.start, clause.start + item.end),
           isFileForm: item.isFileForm,
         });
@@ -1879,36 +2225,30 @@ function analyzeDeclaredPaths(
       narrowedTokens.add(item.token);
     }
     for (const item of perText) {
-      const intent = narrowedTokens.has(item.token) ? 'read' : item.intent;
-      const bucket = intent === 'write' ? writes : reads;
-      const existing = bucket.get(item.token);
-      if (existing !== undefined) {
-        // 写语义优先于读语义（同一路径在别处被点名要改 ⇒ 仍是落点）。
-        if (intent === 'write' && existing.intent === 'read') {
-          writes.set(item.token, {
-            token: item.token,
-            intent: 'write',
-            evidence: item.evidence,
-            citation: false,
-            redline: false,
-          });
-          reads.delete(item.token);
-        }
-        continue;
-      }
-      bucket.set(item.token, {
+      const narrowed = narrowedTokens.has(item.token);
+      const intent = narrowed ? 'read' : item.intent;
+      const entry: AnalyzedDeclaredPath = {
         token: item.token,
         intent,
         evidence: item.evidence,
         // 目录级收窄（narrowedTokens）把写语义降成读语义时，**不算**引文
         //   （它是「目录提及被精确文件收窄」，与引文两码事）。
-        citation: item.citation && !narrowedTokens.has(item.token),
+        citation: item.citation && !narrowed,
         redline: item.redline,
-      });
+        readonlyAnnotation: item.readonlyAnnotation && intent === 'read',
+        explicitWrite: intent === 'write' && item.explicitWrite,
+      };
+      const existing = best.get(item.token);
+      best.set(
+        item.token,
+        existing === undefined ? entry : mergeAnalyzedDeclaredPaths(existing, entry),
+      );
     }
   }
 
-  return { writes: [...writes.values()], reads: [...reads.values()] };
+  const writes = [...best.values()].filter((entry) => entry.intent === 'write');
+  const reads = [...best.values()].filter((entry) => entry.intent === 'read');
+  return { writes, reads };
 }
 
 /**
@@ -1944,6 +2284,8 @@ export function extractDeclaredReadReferences(
     evidence: entry.evidence,
     // 引文（历史证据引用）额外带标记 ⇒ 降噪降了什么、为什么降，可核对。
     ...(entry.citation ? { citation: true } : {}),
+    // 只读标注（肯定句里的修饰性只读标注）额外带标记 ⇒ 同上，可核对。
+    ...(entry.readonlyAnnotation ? { readonlyAnnotation: true } : {}),
     // 红线（禁改声明里的路径）额外带标记 ⇒ 「这条是禁改的」也看得见，
     //   但它**绝不**进补写域建议（m17 SPEC 的底线）。
     ...(entry.redline ? { redline: true } : {}),
