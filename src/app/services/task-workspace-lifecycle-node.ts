@@ -29,6 +29,10 @@ import {
   settleTaskEngineDistStaleness,
 } from './task-engine-source-fingerprint-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
+import {
+  mergeAcceptedAllowedPaths,
+  readAcceptedPathAuthorizations,
+} from './task-path-authorization-ledger';
 import type {
   TaskWorkspaceLease,
   TaskWorkspaceLeaseRef,
@@ -40,6 +44,7 @@ import type {
   TaskDeliveryAuditRecord,
   TaskWorkspaceDeliveryReview,
 } from './task-workspace-lifecycle';
+import { archiveTaskScratchDirectory } from './task-scratch-archive';
 import { ensureStratixLinkFamily } from './task-workspace-stratix-links-node';
 import { ledgerWorkspaceClaimed, ledgerWorkspaceDestroyed } from './workspace-lifecycle-ledger-node';
 import { resolveWorldPath } from './world-path';
@@ -1656,9 +1661,37 @@ export function createNodeTaskWorkspaceLifecycle(
     let review: Promise<TaskWorkspaceDeliveryReview | null> | null = null;
     let settlement: Promise<TaskWorkspaceSettlement> | null = null;
     let postMortemReview: Promise<TaskWorkspaceDeliveryReview | null> | null = null;
+    /**
+     * 把「已受理的增量授权」并进生效合同（缺陷一修面 · task_1798292085197_5）。
+     *
+     * why 落在租约这一层（而不是在 G2 门禁里各写一份）：
+     *   交付复核（reviewDelivery）、验尸复核（postMortem）、收尾暂存范围（settle）
+     *   三处吃的是**同一份生效合同** —— 补授权必须「既放行又入册」（同「合同派生写范围」
+     *   那条既有纪律：派生出来的贯通面文件不进 WIP 提交，就压根不在交付里）。
+     *   只并一份 ⇒ 三处口径天然一致，不会出现「门禁放行但收尾不收」的裂缝。
+     *
+     * why 读审计账而不只读登记处那份合同快照：
+     *   登记处那份是**派单合同**的投影，可能没跟上运行中的补授权（实证
+     *   task_1798285067365_129：审计账里有补授权、结算快照里没有 ⇒ 好交付被判死）。
+     *   审计账是**受理事实**的单一出处（append-only；坏行跳过，不放宽门禁）。
+     *
+     * 门禁严格度：只往 allowedPaths 追加已受理的增量；forbiddenPaths 与合同其余键
+     *   逐字不动 ⇒ forbidden 仍优先、表外文件仍必须拒收。
+     */
+    const applyAcceptedAuthorizations = async (): Promise<void> => {
+      if (!current.delivery) return;
+      const ledger = await readAcceptedPathAuthorizations({
+        dataDir,
+        taskId: current.taskId,
+        ...(options.logger ? { logger: options.logger } : {}),
+      });
+      if (ledger.addedPaths.length === 0) return;
+      current = { ...current, delivery: mergeAcceptedAllowedPaths(current.delivery, ledger.addedPaths) };
+    };
     const refreshCurrent = async (): Promise<void> => {
       const registry = await readRegistry(registryPath);
       current = registry.tasks.find((item) => item.taskId === current.taskId) ?? current;
+      await applyAcceptedAuthorizations();
     };
     const withReferenceFiles = async (
       result: TaskDeliveryReview,
@@ -1757,6 +1790,9 @@ export function createNodeTaskWorkspaceLifecycle(
       postMortem: (): Promise<TaskWorkspaceDeliveryReview | null> => {
         if (!current.delivery) return Promise.resolve(null);
         postMortemReview ??= mutate(async () => {
+          // 生效合同并入已受理的增量授权（缺陷一修面）：failed 单（write_scope_violation）
+          //   也能补授权补正 ⇒ 验尸门禁必须按补正后的合同判，否则照样误杀好交付。
+          await applyAcceptedAuthorizations();
           // 工作区已回收（retain=false）⇒ 没有现场保存提交可审。
           if (!(await pathExists(current.directory))) return null;
           const dependency = await resolveDependency();
@@ -1830,12 +1866,25 @@ export function createNodeTaskWorkspaceLifecycle(
     let indexLockRetries = 0;
     let indexLockWaitMs = 0;
     try {
-      // 脚手架临时目录先清空（@since task_1797609965342_7）：该目录「允许产生、不入交付」，
-      // 收尾必须在写范围审计与 WIP 快照**之前**删掉它 —— 留到后面会被 rescueTaskArtifacts
-      // 的 includeClean 现场保存误收，甚至被 `add -A` 腿扫进 WIP 提交污染交付树。
-      // 删除失败如实抛出，走既有收尾失败路径（工作区转保留），不静默吞错。
-      // force: true 自带 ENOENT 容忍（目录根本没产生 = 已是期望终态）；
-      // sourceRoot 永不动 —— 该目录约定只落 worktree 仓根。
+      // 脚手架临时目录**先归档再清空**（缺陷二修面 · task_1798292085197_5）：
+      //   归档 —— scratch 里的**非 git 交付物**（world-side.patch / WORLD-HANDOFF.md /
+      //   world-mirror/）既不进 git、也不进 WIP 快照 ⇒ 直接删就是**丢证据**
+      //   （下游拿不到补丁与交接件 ⇒ 被迫 R3 重做）。全量副本落
+      //   `<dataDir>/task-artifacts/<taskId>/scratch-archive/`（与交付审计、补授权账同目录）。
+      //   归档失败 ⇒ 抛错走既有收尾失败路径（工作区转保留、失败原因如实留痕），
+      //   且 scratch **不删**（证据还在盘上）—— 绝不吞掉原始错误静默继续。
+      // 清空 —— 该目录「允许产生、不入交付」，收尾必须在写范围审计与 WIP 快照**之前**删掉它：
+      //   留到后面会被 rescueTaskArtifacts 的 includeClean 现场保存误收，
+      //   甚至被 `add -A` 腿扫进 WIP 提交污染交付树。
+      //   删除失败如实抛出，走既有收尾失败路径（工作区转保留），不静默吞错。
+      //   force: true 自带 ENOENT 容忍（目录根本没产生 = 已是期望终态）；
+      //   sourceRoot 永不动 —— 该目录约定只落 worktree 仓根。
+      await archiveTaskScratchDirectory({
+        dataDir,
+        taskId,
+        workspaceDirectory: directory,
+        ...(options.logger ? { logger: options.logger } : {}),
+      });
       await fs.rm(path.join(directory, STRATIX_SCRATCH_DIR), { recursive: true, force: true });
       // 物化拥有面归一化（@since task_1797788719833_63）：收尾快照的「改动清单」在下面采集，
       //   采集前先把物化纯改写对 git 隐形、把有意改动恢复可见 ⇒
