@@ -1,0 +1,122 @@
+# tick 2026-12-26T22:51:21+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	160332	113532	103472	56860	103472	103488	11	0.3
+# tick 2026-12-26T22:51:25+08:00 | scripts/perf/proc-sample.sh --pid 25821 --pid 26351 --pid 26353 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	159908	111505	102992	56916	102992	103012	11	1.3
+# tick 2026-12-26T22:51:29+08:00 | scripts/perf/proc-sample.sh --pid 25821 --pid 26422 --pid 26423 --pid 26424 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	159940	113082	103024	56916	103024	103044	11	0.0
+loaded	26422	25821	bwrap	2168	129	152	2016	100	48	1	0.0
+loaded	26423	26422	bwrap	1292	115	156	1136	104	52	1	0.0
+loaded	26424	26423	openclaw	187496	140603	130504	56992	130504	130520	11	0.3
+# tick 2026-12-26T22:51:33+08:00 | scripts/perf/proc-sample.sh --pid 25821 --pid 26422 --pid 26423 --pid 26424 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	163632	116775	106716	56916	106716	106740	11	6.3
+# tick 2026-12-26T22:51:37+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	163660	116803	106744	56916	106744	106768	11	0.0
+# tick 2026-12-26T22:51:41+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	163892	116122	106976	56916	106976	107000	11	0.3
+# tick 2026-12-26T22:51:46+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	163892	117027	106976	56916	106976	107000	11	0.0
+# tick 2026-12-26T22:51:50+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	163936	115778	107020	56916	107020	107044	11	0.0
+# tick 2026-12-26T22:51:54+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	163936	114040	107020	56916	107020	107044	11	0.0
+# tick 2026-12-26T22:51:58+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	163996	113216	107080	56916	107080	107104	11	0.0
+# tick 2026-12-26T22:52:02+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	163996	114100	107080	56916	107080	107104	11	0.0
+# tick 2026-12-26T22:52:06+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	163996	114100	107080	56916	107080	107104	11	0.0
+# tick 2026-12-26T22:52:10+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164032	117167	107116	56916	107116	107140	11	0.0
+# tick 2026-12-26T22:52:14+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164032	117167	107116	56916	107116	107140	11	0.0
+# tick 2026-12-26T22:52:18+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164128	113940	107212	56916	107212	107236	11	0.0
+# tick 2026-12-26T22:52:22+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164128	113878	107212	56916	107212	107236	11	0.0
+# tick 2026-12-26T22:52:27+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164128	113878	107212	56916	107212	107236	11	0.0
+# tick 2026-12-26T22:52:31+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164164	113914	107248	56916	107248	107272	11	0.0
+# tick 2026-12-26T22:52:35+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164164	113914	107248	56916	107248	107272	11	0.0
+# tick 2026-12-26T22:52:39+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164200	117335	107284	56916	107284	107308	11	0.0
+# tick 2026-12-26T22:52:43+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164200	117335	107284	56916	107284	107308	11	0.0
+# tick 2026-12-26T22:52:47+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164236	117371	107320	56916	107320	107344	11	0.0
+# tick 2026-12-26T22:52:51+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164236	117371	107320	56916	107320	107344	11	0.0
+# tick 2026-12-26T22:52:55+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164236	117371	107320	56916	107320	107344	11	0.0
+# tick 2026-12-26T22:52:59+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164288	117423	107372	56916	107372	107396	11	0.3
+# tick 2026-12-26T22:53:03+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164288	117423	107372	56916	107372	107396	11	0.0
+# tick 2026-12-26T22:53:08+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164320	117455	107404	56916	107404	107428	11	0.0
+# tick 2026-12-26T22:53:12+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164320	114979	107404	56916	107404	107428	11	0.0
+# tick 2026-12-26T22:53:16+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaded	25821	1	MainThread	164320	117455	107404	56916	107404	107428	11	0.0
+# tick 2026-12-26T22:53:20+08:00 | scripts/perf/proc-sample.sh --pid 25821 --interval 3 --label loaded
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-

@@ -1,0 +1,1 @@
+{"ok": false, "error": {"code": "task_not_cancellable", "message": "任务「task_1798297001055_1」当前是 failed 相位，没有可停止的执行", "retryable": false, "hint": "先查 stratix_task_status 看当前相位；终态任务不改写历史"}}

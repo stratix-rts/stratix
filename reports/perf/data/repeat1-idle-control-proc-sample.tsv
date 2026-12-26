@@ -1,0 +1,119 @@
+# tick 2026-12-26T22:53:51+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132016	83080	75144	56872	75144	75160	11	0.0
+# tick 2026-12-26T22:53:55+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132016	83075	75144	56872	75144	75160	11	0.0
+# tick 2026-12-26T22:53:59+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132048	85247	75176	56872	75176	75192	11	0.3
+# tick 2026-12-26T22:54:03+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132048	85247	75176	56872	75176	75192	11	0.0
+# tick 2026-12-26T22:54:07+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132076	85275	75204	56872	75204	75220	11	0.0
+# tick 2026-12-26T22:54:11+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132076	85275	75204	56872	75204	75220	11	0.0
+# tick 2026-12-26T22:54:15+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132076	85275	75204	56872	75204	75220	11	0.0
+# tick 2026-12-26T22:54:20+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132104	84005	75232	56872	75232	75248	11	0.0
+# tick 2026-12-26T22:54:24+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132104	85303	75232	56872	75232	75248	11	0.0
+# tick 2026-12-26T22:54:28+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132152	85351	75280	56872	75280	75296	11	0.0
+# tick 2026-12-26T22:54:32+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132152	85351	75280	56872	75280	75296	11	0.0
+# tick 2026-12-26T22:54:36+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132152	85342	75280	56872	75280	75296	11	0.0
+# tick 2026-12-26T22:54:40+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132176	85366	75304	56872	75304	75320	11	0.0
+# tick 2026-12-26T22:54:44+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132176	85366	75304	56872	75304	75320	11	0.0
+# tick 2026-12-26T22:54:48+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132204	85394	75332	56872	75332	75348	11	0.0
+# tick 2026-12-26T22:54:52+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132204	85394	75332	56872	75332	75348	11	0.0
+# tick 2026-12-26T22:54:56+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132204	85394	75332	56872	75332	75348	11	0.0
+# tick 2026-12-26T22:55:01+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132348	85538	75476	56872	75476	75492	11	0.0
+# tick 2026-12-26T22:55:05+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132348	85538	75476	56872	75476	75492	11	0.0
+# tick 2026-12-26T22:55:09+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132380	85570	75508	56872	75508	75524	11	0.0
+# tick 2026-12-26T22:55:13+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132380	85572	75508	56872	75508	75524	11	0.0
+# tick 2026-12-26T22:55:17+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132408	85599	75536	56872	75536	75552	11	0.0
+# tick 2026-12-26T22:55:21+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132408	85599	75536	56872	75536	75552	11	0.0
+# tick 2026-12-26T22:55:25+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132408	85599	75536	56872	75536	75552	11	0.0
+# tick 2026-12-26T22:55:29+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132448	81956	75576	56872	75576	75592	11	0.0
+# tick 2026-12-26T22:55:33+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132448	81493	75576	56872	75576	75592	11	0.0
+# tick 2026-12-26T22:55:37+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132468	81425	75596	56872	75596	75612	11	0.0
+# tick 2026-12-26T22:55:41+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132468	85663	75596	56872	75596	75612	11	0.0
+# tick 2026-12-26T22:55:46+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+idle-control	28510	1	MainThread	132468	85663	75596	56872	75596	75612	11	0.0
+# tick 2026-12-26T22:55:50+08:00 | scripts/perf/proc-sample.sh --pid 28510 --interval 3 --label idle-control
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-

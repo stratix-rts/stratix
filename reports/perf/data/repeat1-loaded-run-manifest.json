@@ -1,0 +1,43 @@
+{
+  "leg": "loaded",
+  "run_id": "stratix-perf-loaded-20261226-225059-25785",
+  "node_binary": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node",
+  "node_version": "v23.11.1",
+  "repo_root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree",
+  "ports": {
+    "gateway": 7631,
+    "ws": 7632
+  },
+  "data_dir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/tmp/perf-runtime/stratix-perf-loaded-20261226-225059-25785/data",
+  "log_dir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/tmp/perf-runtime/stratix-perf-loaded-20261226-225059-25785/logs",
+  "prod_root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/tmp/perf-build-20261226-222428",
+  "start_command": "node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/tmp/perf-build-20261226-222428/dist/stratix-gateway/index.js (cwd=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree PORT=7631 WS_PORT=7632 DATA_DIR=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/tmp/perf-runtime/stratix-perf-loaded-20261226-225059-25785/data)",
+  "started_at": "2026-12-26T22:50:59+08:00",
+  "health_ok_at": "2026-12-26T22:51:01+08:00",
+  "health_body": "{\"status\":\"ok\",\"booted\":true,\"version\":\"0.1.3\",\"commit\":\"da8268a00cc3881bdbf6a51fcf6c8d211c6b277e\",\"timestamp\":1798296661073,\"adapters\":{\"dsh\":{\"endpoint\":{\"status\":\"ok\"}}}}",
+  "settle_s": 20,
+  "sampled_at": "2026-12-26T22:53:21+08:00",
+  "duration_s": 120,
+  "interval_s": 3,
+  "load": {
+    "mode": "real-dispatch",
+    "character_name": "砌墨",
+    "character_id": "character_1798296681141_1",
+    "character_kind": "openclaw",
+    "task_id": "task_1798296684553_1",
+    "dispatch_exit": 0,
+    "load_started_at": "2026-12-26T22:51:23+08:00",
+    "load_accepted_at": "2026-12-26T22:51:24+08:00",
+    "dispatch_command": "STRATIX_MCP_URL=http://127.0.0.1:7631/mcp python3 /home/hotjp/Work/stratix-docs/scripts/stratix-dispatch.py assign --instance wsp_sandbox --character 砌墨 --allowed-path reports/perf --timeout-ms 120000 --baseline-preflight off --driver external:xunji",
+    "dispatch_stdout": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-dispatch-stdout.txt",
+    "dispatch_stderr": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-dispatch-stderr.txt"
+  },
+  "sample_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-rss-cpu.csv",
+  "tree_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-tree.csv",
+  "summary_json": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-summary.json",
+  "proc_sample_tsv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-proc-sample.tsv",
+  "ps_crosscheck_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-ps-crosscheck.csv",
+  "proc_tree_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-proc-tree.txt",
+  "task_poll_csv": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-task-poll.csv",
+  "teardown_evidence": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/reports/perf/data/loaded-teardown.txt"
+}

@@ -1,0 +1,3 @@
+# 进程树证据 @ 2026-12-26T22:34:55+08:00（仓库既有只读工具 scripts/perf/proc-tree.sh --root <pid> --cmd）
+--- root 11470 ---
+11470 (ppid=1) MainThread :: /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798294786579_14/worktree/tmp/perf-bui

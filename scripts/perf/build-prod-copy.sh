@@ -29,10 +29,15 @@ mkdir -p "${DEST}"
 # ① 复制工作树内容（排除 node_modules / dist / tmp / .git 内容，.git 文件本身保留：运行时身份要读 HEAD）
 # 只拷后端构建面（src/packages/scripts/assets + 根配置）：reports/ 等大件与后端构建无关，
 # 且 /tmp 的 inode 已 100% 占满（ENOSPC 实测）⇒ 副本落 /home，且不拷无关大目录。
+# 注意：顶层 spike/ **必须**跟过来（实测 2026-12-26 带载腿：少这一份 ⇒ 副本里
+#   packages/contracts 的 tsc 报 TS2307「找不到 spike/vendor/ply2d/package/…」⇒
+#   build:contracts 失败 ⇒ build:backend 链断在第二步 ⇒ 产出的 dist 缺 tsc-alias 改写，
+#   运行时直接 MODULE_NOT_FOUND（require('@stratix-core/budget/BudgetController') 未改写）。
+#   spike/ 整份才 ~0.9 MB，带过来不心疼。
 tar -C "${ROOT}" \
   --exclude='./node_modules' --exclude='./dist' --exclude='./tmp' --exclude='./.git' \
   --exclude='./reports' --exclude='./docs' --exclude='./tests' --exclude='./evidence' \
-  --exclude='./fixtures' --exclude='./e2e-tests' --exclude='./spike' --exclude='./playwright-report' \
+  --exclude='./fixtures' --exclude='./e2e-tests' --exclude='./playwright-report' \
   --exclude='./.stratix-scratch' \
   -cf - . | tar -C "${DEST}" -xf -
 
