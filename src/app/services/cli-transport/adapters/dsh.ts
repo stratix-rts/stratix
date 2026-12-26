@@ -173,7 +173,7 @@ import {
   type SpawnOptions,
   type TransportEvent,
 } from '../transport';
-import { checkExtraWritablePath } from '../sandbox-whitelist';
+import { checkExtraWritablePath, resolveExtraWritableGitDirs } from '../sandbox-whitelist';
 
 import {
   compatFixture,
@@ -1027,6 +1027,12 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
           return [];
         }
       });
+      // —— 链接 worktree 的 git 目录也要进 dsh 的可写根（@since task_1798297993019_29）——
+      //   点名的附加仓若本身是链接 worktree（`.git` 是文件 ⇒ gitdir 在主检出 `.git/worktrees/<名字>`），
+      //   外层 bwrap 放行了 git 目录而 dsh 自带的第二层沙箱没放行 ⇒ commit 仍在这一层撞 EROFS。
+      //   派生路径追加在滤网**之后**（那把尺拒 `.git` 段，防的是派单面把 git 目录当仓根点名）；
+      //   普通仓 / 主检出 ⇒ 空数组 ⇒ argv 逐字不变（零回归）。
+      extraDirsForArgs = [...extraDirsForArgs, ...resolveExtraWritableGitDirs(extraDirsForArgs)];
       // 第二层沙箱接线覆盖层的落盘（@since task_1797973256428_18）：与 buildArgs 的推层条件
       //   同一开关（过滤后列表非空）⇒ IO 只在有附加根时发生；失败 ⇒ runtime 报
       //   error{code:'spawn_failed'}，绝不假成功。写入语义（幂等 / 原子 / 0o644）与端点层同一套。
