@@ -266,8 +266,15 @@ import {
   taskErrorText,
   WALL_CLOCK_TIMEOUT_FAILURE_CODE,
   WALL_CLOCK_TIMEOUT_FAILURE_PREFIX,
+  // 附加仓交付血统（@since task_1798317732446_1 · mission_38）：纯判据单源在 task-engine，
+  //   本模块只做「证据搬运 + 守门闭包合并」—— 不另抄一份判据。
+  evaluateMissionExtraRepoLineage,
+  extraRepoDeliveryOf,
+  toLineageViolationShape,
   type CliCrashButGatesGreen,
   type ExecutionSiteState,
+  type ExtraRepoLineageProbe,
+  type MissionExtraRepoDelivery,
   type TaskDeliveryExtraRwChange,
   type MissionDeferralResult,
   type MissionView,
@@ -3084,6 +3091,27 @@ export interface TaskServiceDeps {
    */
   readonly deliveryLineageProbe?: MissionLineageProbe;
   /**
+   * **附加仓**交付血统探针（@since task_1798317732446_1；缺省 = 在该附加仓里真跑 `git merge-base --is-ancestor`，
+   *   主链优先 `origin/master`、没有远端主链退本地 `master`）。
+   *
+   * 用途：编组任务关单前除了问主仓交付快照，还要问「附加仓 HEAD 相对登记基点有新 commit 的那些，
+   *   在不在**该仓**主链血统上」—— 主仓探针在主仓里跑，对附加仓提交天然判不出（mission_38 漏检的根因）。
+   *   探针给定 (repo, commit) 回答 ancestor / off-master / unknown（判不了 ⇒ 跳过校验，不误杀）。
+   * 缺省实现在**服务侧**跑 git（渲染层没有 child_process ⇒ 恒 unknown ⇒ 跳过校验）。
+   * 单测注入假探针 ⇒ 不必造真仓库。
+   */
+  readonly extraRepoDeliveryLineageProbe?: ExtraRepoLineageProbe;
+  /**
+   * 合并台账的「任务 id → 并回提交」读口（@since task_1798317732446_1；可选，rescue 补录进台账道）。
+   *
+   * 用途：附加仓交付头不在该仓主链上时，再问一次台账 —— 台账记了这条任务的并回提交、且该提交
+   *   也在该仓主链上 ⇒ 认已并回（cherry-pick / 手工合并后补录都认得出）；没接这个口 ⇒ 不问台账，
+   *   只认探针直判。返回 null = 本次读不到台账（按「没有账」处理，不假绿）。
+   * why 是读口而不是现成的映射：台账住在网关侧（`<dataDir>/delivery-merges-audit.jsonl`），
+   *   与服务侧不在同一条构造链上 —— 由组合根按需注入（与收尾台账端口同一条分层纪律）。
+   */
+  readonly extraRepoMergedDeliveries?: () => ReadonlyMap<string, string> | null;
+  /**
    * 收尾台账端口（@since task_1797631872009_1；可选）。
    *
    * 给出即：本服务把它登记进 core 的模块级登记处 —— 终态迁移（done / cancelled）实时记账 +
@@ -4476,6 +4504,11 @@ const MAX_DELIVERY_LINEAGE_MISSIONS = 64;
 const MAX_DELIVERY_LINEAGE_TASKS_PER_MISSION = 64;
 /** 血统探针的 git 超时（毫秒）—— 超时算「判不了」⇒ 跳过校验（不误杀）。 */
 const DELIVERY_LINEAGE_GIT_TIMEOUT_MS = 5_000;
+/**
+ * 附加仓主链引用的解析序（@since task_1798317732446_1）：先远端 `origin/master`（与主仓探针同基线），
+ *   该仓没有远端主链（本地资源仓 / 没配 origin）才退本地 `master`。改序 = 改「并回」的口径，慎动。
+ */
+const EXTRA_REPO_LINEAGE_BASE_REFS: readonly string[] = ['origin/master', 'master'];
 
 /**
  * 交付血统证据台账：missionId → (taskId → 证据)。
@@ -4486,6 +4519,15 @@ const DELIVERY_LINEAGE_GIT_TIMEOUT_MS = 5_000;
  */
 export class MissionDeliveryLineageLedger {
   private readonly byMission = new Map<string, Map<string, MissionDeliveryEvidence>>();
+  /**
+   * 附加仓交付证据（@since task_1798317732446_1）：missionId → (taskId → 该任务在各附加仓的差量条目)。
+   *
+   * why 另一张表而不是并进 MissionDeliveryEvidence：那份证据的 headCommit / changedFiles 都是**主仓**语义
+   *   （core 的 evaluateMissionDeliveryLineage 拿它去问主仓探针）—— 附加仓的提交混进去会被当成主仓提交
+   *   再判一遍（判不出 ⇒ 被当成「判不了」跳过 ⇒ 静默失明，正是 mission_38 的形状）。
+   *   两张表同一套有界纪律（编组数上限共用；随主表一起淘汰）。
+   */
+  private readonly extraRepoByMission = new Map<string, Map<string, MissionExtraRepoDelivery[]>>();
 
   constructor(
     private readonly maxMissions: number = MAX_DELIVERY_LINEAGE_MISSIONS,
@@ -4502,6 +4544,8 @@ export class MissionDeliveryLineageLedger {
         const oldest = this.byMission.keys().next();
         if (oldest.done) break;
         this.byMission.delete(oldest.value);
+        // 附加仓证据随主表同一轮淘汰（两张表记的是同一批编组任务的事实，不许一张在一张不在）。
+        this.extraRepoByMission.delete(oldest.value);
       }
     }
     tasks.set(evidence.taskId, evidence);
@@ -4509,6 +4553,7 @@ export class MissionDeliveryLineageLedger {
       const oldest = tasks.keys().next();
       if (oldest.done) break;
       tasks.delete(oldest.value);
+      this.extraRepoByMission.get(missionId)?.delete(oldest.value);
     }
   }
 
@@ -4516,6 +4561,35 @@ export class MissionDeliveryLineageLedger {
   forMission(missionId: string): readonly MissionDeliveryEvidence[] {
     const tasks = this.byMission.get(missionId);
     return tasks ? [...tasks.values()] : [];
+  }
+
+  /**
+   * 记一条角色任务的**附加仓**差量（@since task_1798317732446_1；同一条任务重复记 = 覆盖，幂等）。
+   *
+   * why 空数组也记：审计里 `extraRwChanges` 存在但全是「没有新 commit」的仓 ⇒ 用空集覆盖旧账
+   *   （返修重交后附加仓改动已撤回的场景），不留上一轮的旧条目。
+   */
+  recordExtraRepo(missionId: string, taskId: string, deliveries: readonly MissionExtraRepoDelivery[]): void {
+    // 淘汰与 record 同一轮：先确保主表有这条编组（没有就按有界纪律腾位）。
+    if (!this.byMission.has(missionId) && this.byMission.size >= this.maxMissions) {
+      const oldest = this.byMission.keys().next();
+      if (!oldest.done) {
+        this.byMission.delete(oldest.value);
+        this.extraRepoByMission.delete(oldest.value);
+      }
+    }
+    let tasks = this.extraRepoByMission.get(missionId);
+    if (!tasks) {
+      tasks = new Map<string, MissionExtraRepoDelivery[]>();
+      this.extraRepoByMission.set(missionId, tasks);
+    }
+    tasks.set(taskId, deliveries.map((item) => ({ ...item, committedPaths: [...item.committedPaths] })));
+  }
+
+  /** 这条编组任务已记的附加仓差量（按记入顺序；没有 ⇒ 空集 = 附加仓这一维没有要判的交付）。 */
+  extraRepoForMission(missionId: string): readonly MissionExtraRepoDelivery[] {
+    const tasks = this.extraRepoByMission.get(missionId);
+    return tasks ? [...tasks.values()].flat() : [];
   }
 
   /**
@@ -4761,6 +4835,213 @@ export function createGitDeliveryLineageProbe(
     );
     return 'unknown';
   };
+}
+
+/**
+ * 附加仓血统探针（服务侧真跑 git，@since task_1798317732446_1 · mission_38）：
+ *   `git -C <附加仓> merge-base --is-ancestor <commit> <主链>`。
+ *
+ * why 单独一个工厂而不是复用 createGitDeliveryLineageProbe：那个探针的 cwd 是**主仓**（派发 cwd 取值口），
+ *   附加仓的提交在主仓里根本不存在 ⇒ 必被判「判不了」⇒ 静默失明（mission_38 正是这么漏的）。
+ *   本探针按 repo 参数逐仓问。
+ *
+ * 主链口径：**优先该仓的 `origin/master`**（与主仓探针同一基线 —— 推上远端之后结论才会翻），
+ *   该仓没有远端主链（本地仓 / 没配 origin）⇒ 退该仓本地 `master`。
+ *   why 要退本地：stratix-sprites 这类本地资源仓没有远端，「等一次不会发生的 push」等于永远不关单；
+ *   有远端主链的仓**不**退本地（本地 master 领先 origin 时不能算并回 —— 与主仓纪律同宽）。
+ *   主链解析按仓缓存（仓的主链引用名不会中途变）。
+ *
+ * 正结论缓存与主仓探针同款：主链只会往前走 ⇒「是祖先」单调有效；「不是祖先」不缓存（每次重判，
+ *   父会话合并之后下一次读面就能翻绿）。
+ */
+export function createGitExtraRepoDeliveryLineageProbe(
+  options: DeliveryLineageProbeOptions = {}
+): ExtraRepoLineageProbe {
+  const logger = options.logger ?? ((): void => {});
+  const runGit = options.runGit ?? runGitForLineage;
+  const baseRefByRepo = new Map<string, string | null>();
+  const ancestors = new Set<string>();
+  const resolveBaseRef = (repo: string): string | null => {
+    const cached = baseRefByRepo.get(repo);
+    if (cached !== undefined) return cached;
+    let resolved: string | null = null;
+    for (const ref of EXTRA_REPO_LINEAGE_BASE_REFS) {
+      if (runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], repo).status === 0) {
+        resolved = ref;
+        break;
+      }
+    }
+    if (resolved === null) {
+      logger(
+        `[task-service] 附加仓血统校验跳过（${repo}）：该仓没有 ${EXTRA_REPO_LINEAGE_BASE_REFS.join(' / ')} 主链引用 —— 不误杀`
+      );
+    }
+    baseRefByRepo.set(repo, resolved);
+    return resolved;
+  };
+  return (repo: string, commit: string): MissionLineageProbeResult => {
+    const key = commit.trim();
+    const cacheKey = `${repo}\0${key}`;
+    if (key.length === 0) return 'unknown';
+    if (ancestors.has(cacheKey)) return 'ancestor';
+    const baseRef = resolveBaseRef(repo);
+    if (baseRef === null) return 'unknown';
+    const result = runGit(['merge-base', '--is-ancestor', key, baseRef], repo);
+    if (result.status === 0) {
+      ancestors.add(cacheKey);
+      return 'ancestor';
+    }
+    if (result.status === 1) return 'off-master';
+    logger(
+      `[task-service] 附加仓血统校验跳过（${repo} commit ${key}）：git merge-base 判不了` +
+        `（${result.stderr.trim() || '未知原因'}）—— 该仓主链缺失或 git 不可用，不误杀`
+    );
+    return 'unknown';
+  };
+}
+
+/**
+ * 按合同声明的验收工作位，发现附加仓 **linked worktree** 里的交付
+ * （@since task_1798317732446_1 · mission_1798297965352_38 实证补洞）。
+ *
+ * 为什么要这一步（真机取证）：mission_38 的 worker 按任务要求在 world 仓里新建 linked worktree
+ *   `worktrees/r2-types-baseline`（分支 stratix/r2-types-baseline）提交 0f9eac3；world **主检出**的 HEAD
+ *   纹丝不动（一直在基点 0a46fe1c）⇒ 附加仓审计 scanExtraRwRepo 只看主检出 `rev-parse HEAD` ⇒
+ *   交付审计 `extraRwChanges` 记成「基点 → 基点，无提交」⇒ 守门装好了也**没有事实可拦**。
+ *   合同 verificationCommands 里有 `cd <world worktree 路径> && …` —— 那是**父会话自己写进合同的工作位**，
+ *   按它去找不是猜（归属键 = 合同声明；不是分支名 / 时间窗那种启发式归属）。
+ *
+ * 口径（逐步都是「不猜」；任一步判不了 ⇒ 该候选不记，行为与此前一致）：
+ *   ① 从验收命令里抠 `cd <绝对路径>`（裸路径 / 单双引号；`$VAR` / `~` / 相对路径抠不出来 ⇒ 不发现）；
+ *   ② 该路径必须是与某个**已登记附加仓**同一个仓的**另一个 worktree**（git-common-dir 相同且 toplevel 不同）
+ *      —— 同仓主检出 ⇒ 审计已覆盖，不重复记；别的仓 / 不是 git 仓 ⇒ 不记；
+ *   ③ 该 worktree 的 HEAD 相对登记基点有新 commit，且基点是它的祖先（分支从基点长出来）⇒ 才算本单的交付；
+ *      基点不是祖先（无关的旧分支）/ git 判不了 ⇒ 不记（fail-open，与审计 known=false 同宽）；
+ *   ④ 提交面 = `git diff --name-only <基点>..<HEAD>`（在该 worktree 里问）。
+ *   审计已记下同一个 HEAD 的仓 ⇒ 不重复（审计那条已够）。
+ *
+ * why 在**结算那一刻**发现（而不是关单那一刻再找）：worker 的交付分支随后会被父会话合并 + 清理
+ *   （mission_38 的 worktree 并回后就删了）⇒ 关单时再找就找不到；与 recordDeliveryEvidence 同一条理由。
+ */
+export function discoverContractDeclaredExtraRepoDeliveries(input: {
+  readonly taskId: string;
+  readonly verificationCommands: readonly string[];
+  readonly extraRwChanges: readonly TaskDeliveryExtraRwChange[];
+  readonly runGit: (args: readonly string[], cwd: string) => DeliveryLineageGitResult;
+  readonly logger?: (line: string) => void;
+}): {
+  readonly deliveries: readonly MissionExtraRepoDelivery[];
+  readonly skipped: readonly string[];
+} {
+  const deliveries: MissionExtraRepoDelivery[] = [];
+  const skipped: string[] = [];
+  const log = input.logger ?? ((): void => {});
+  // 已登记附加仓（按仓去重）：基点不是合法提交号的仓不参与（没有基点就没有「相对基点的新提交」）。
+  const repos: { readonly repo: string; readonly baseline: string; readonly auditHeads: Set<string> }[] = [];
+  for (const change of input.extraRwChanges) {
+    const repo = change.repo.trim();
+    const baseline = change.headCommitFrom?.trim() ?? '';
+    let entry = repos.find((item) => item.repo === repo);
+    if (!entry) {
+      if (!/^[0-9a-f]{7,64}$/i.test(baseline)) continue;
+      entry = { repo, baseline, auditHeads: new Set<string>() };
+      repos.push(entry);
+    }
+    const auditHead = change.headCommitTo?.trim() ?? '';
+    if (/^[0-9a-f]{7,64}$/i.test(auditHead)) entry.auditHeads.add(auditHead);
+  }
+  if (repos.length === 0) return { deliveries, skipped };
+  const targets = extractContractCdTargets(input.verificationCommands);
+  if (targets.length === 0) return { deliveries, skipped };
+
+  const run = (args: readonly string[], cwd: string): DeliveryLineageGitResult => {
+    try {
+      return input.runGit(args, cwd);
+    } catch (error) {
+      return { status: null, stderr: `runGit 抛错：${describe(error)}` };
+    }
+  };
+  const gitOut = (args: readonly string[], cwd: string): string | null => {
+    const result = run(args, cwd);
+    return result.status === 0 ? (result.stdout ?? '').trim() : null;
+  };
+  /** 仓主目录：`--git-common-dir` 在主检出里是相对的 `.git`、在 linked worktree 里是绝对路径 ⇒ 归一到「.git 所在目录」。 */
+  const repoHomeOf = (cwd: string): string | null => {
+    const out = gitOut(['rev-parse', '--git-common-dir'], cwd);
+    if (!out) return null;
+    const absolute = out.startsWith('/') ? out : `${cwd.replace(/\/+$/, '')}/${out}`;
+    return absolute.replace(/\/\.git\/?$/, '').replace(/\/+/g, '/') || null;
+  };
+
+  const repoHomes = new Map<string, string | null>();
+  const repoTops = new Map<string, string | null>();
+  for (const target of targets) {
+    const top = gitOut(['rev-parse', '--show-toplevel'], target);
+    const home = repoHomeOf(target);
+    if (!top || !home) {
+      skipped.push(`任务 ${input.taskId}：合同验收命令声明的工作位 ${target} 不是 git 仓（或 git 不可用）⇒ 不发现`);
+      continue;
+    }
+    for (const entry of repos) {
+      if (!repoHomes.has(entry.repo)) repoHomes.set(entry.repo, repoHomeOf(entry.repo));
+      if (!repoTops.has(entry.repo)) repoTops.set(entry.repo, gitOut(['rev-parse', '--show-toplevel'], entry.repo));
+      // 同一个仓（git-common-dir 相同）且不是主检出自己（toplevel 不同）⇒ 这是一份 linked worktree。
+      if (repoHomes.get(entry.repo) !== home || repoTops.get(entry.repo) === top) continue;
+      const head = gitOut(['rev-parse', 'HEAD'], top);
+      if (!head || !/^[0-9a-f]{7,64}$/i.test(head)) {
+        skipped.push(`任务 ${input.taskId}：附加仓 ${entry.repo} 的合同工作位 ${top} 读不出 HEAD ⇒ 不发现`);
+        continue;
+      }
+      if (head === entry.baseline) continue; // 没有新提交 ⇒ 不是一条附加仓交付。
+      const ancestry = run(['merge-base', '--is-ancestor', entry.baseline, head], top);
+      if (ancestry.status !== 0) {
+        skipped.push(
+          `任务 ${input.taskId}：附加仓 ${entry.repo} 的合同工作位 ${top}（HEAD ${head}）` +
+            (ancestry.status === 1
+              ? `不从登记基点 ${entry.baseline} 长出来 ⇒ 不归属本单，不记`
+              : `相对登记基点 ${entry.baseline} 的血统判不了 ⇒ 不记`)
+        );
+        continue;
+      }
+      if (entry.auditHeads.has(head)) continue; // 审计那条已经记下同一个 HEAD。
+      const diff = gitOut(['diff', '--name-only', '--no-renames', `${entry.baseline}..${head}`], top) ?? '';
+      const committedPaths = diff.split('\n').map((line) => line.trim()).filter((line) => line.length > 0).sort();
+      deliveries.push({
+        taskId: input.taskId,
+        repo: entry.repo,
+        headCommitFrom: entry.baseline,
+        headCommitTo: head,
+        committedPaths,
+        known: true,
+        attributable: true,
+        detail: `合同验收命令声明的工作位 ${top}`,
+      });
+      log(
+        `[task-service] 附加仓交付按合同工作位发现（${input.taskId}）：${entry.repo} 基点 ${entry.baseline} → ${head}` +
+          `（${committedPaths.length} 条提交路径；工作位 ${top}）`
+      );
+    }
+  }
+  return { deliveries, skipped };
+}
+
+/**
+ * 从验收命令里抠 `cd <绝对路径>` 的目标（去重；顺序保留）。只认字面绝对路径：`$VAR` / `~` / 相对路径
+ * 抠不出来 ⇒ 调用方按「没声明」处理（不猜、不展开）。
+ * `cd` 必须在**命令位**（串首 / `;` `&&` `||` `|` `(` `{` 之后）—— `echo cd /x` 里的 cd 不是命令，不抠。
+ */
+export function extractContractCdTargets(commands: readonly string[]): readonly string[] {
+  const targets: string[] = [];
+  const pattern = /(?:^|[;&|({])\s*cd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s&|;<>()"'\\]+))/g;
+  for (const command of commands) {
+    for (const match of command.matchAll(pattern)) {
+      const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+      if (!raw.startsWith('/')) continue;
+      const normalized = `/${raw.replace(/\/+/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')}`;
+      if (normalized !== '/' && !targets.includes(normalized)) targets.push(normalized);
+    }
+  }
+  return targets;
 }
 
 // ============================================================================
@@ -5133,6 +5414,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       cwd: () => resolveDispatchCwd(cwdProvider, logger),
       logger,
     });
+  // 附加仓血统探针（@since task_1798317732446_1 · mission_38）：按附加仓路径逐仓问主链。
+  //   主仓探针的 cwd 是派发 cwd —— 附加仓的提交在主仓里不存在 ⇒ 必判「判不了」⇒ 静默失明。
+  const extraRepoDeliveryLineageProbe =
+    deps.extraRepoDeliveryLineageProbe ?? createGitExtraRepoDeliveryLineageProbe({ logger });
   // 收尾台账（@since task_1797631872009_1）：组合根注入了端口才登记（渲染侧 / 单测
   //   不给 ⇒ 不登记，行为与此前逐字一致）。核心两件事：
   //   ① 写口 —— core 的终态迁移经它落一行（<dataDir>/mission-settlements.jsonl，只追加）；
@@ -5149,9 +5434,37 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   // 登记守门：core 的关单守门端口缺省时问登记处（见 core/mission/lineage.ts 的登记处说明）。
   // why 在服务创建时登记：证据与 git 探针住在**服务侧**，而 mission manager 在组合根里构造 ——
   //   两者不在同一条构造链上（组合根不在本次改动范围内）。
-  setMissionDeliveryLineageGuard((mission) =>
-    evaluateMissionDeliveryLineage(deliveryLineageLedger.forMission(mission.id), deliveryLineageProbe)
-  );
+  //
+  // 附加仓维度（@since task_1798317732446_1 · mission_1798297965352_38）：守门是 completeMission 的**单点**，
+  //   显式关单（stratix_mission_complete）/ 豁免重评（mission-exempt-settle 的读面与 merge 回调）/
+  //   血统重评（reevaluateDeliveryLineage）三条路都必经这里 ⇒ 附加仓越线并进同一份 verdict，
+  //   「主仓纯报告豁免」就掩盖不了附加仓未并回的代码交付。结算那一刻 noteDeliveryLineageOnSettle
+  //   也吃这同一份 verdict ⇒ 附加仓越线自动落「交付血统检查：」检查点，并回后两条读面重评都能接上。
+  //   合并纪律：主仓 verdict 的 ok / violations / skipped / onMaster / onExternalHome **原样保留**，
+  //   只把附加仓的越线追加进 violations、判不了的追加进 skipped（两份判据各自单源，这里只合并）。
+  setMissionDeliveryLineageGuard((mission) => {
+    const main = evaluateMissionDeliveryLineage(
+      deliveryLineageLedger.forMission(mission.id),
+      deliveryLineageProbe,
+    );
+    const extraDeliveries = deliveryLineageLedger.extraRepoForMission(mission.id);
+    if (extraDeliveries.length === 0) return main;
+    let mergedLedger: ReadonlyMap<string, string> | null = null;
+    try {
+      mergedLedger = deps.extraRepoMergedDeliveries?.() ?? null;
+    } catch (error) {
+      // 台账读口炸了 = 本次读不到账（按「没有账」处理）—— 不假绿，也不因读口故障把守门搞炸。
+      logger(`[task-service] 附加仓合并台账读口抛错（按没有账处理）：${describe(error)}`);
+    }
+    const extra = evaluateMissionExtraRepoLineage(extraDeliveries, extraRepoDeliveryLineageProbe, mergedLedger);
+    if (extra.violations.length === 0 && extra.skipped.length === 0) return main;
+    return {
+      ...main,
+      ok: main.ok && extra.ok,
+      violations: [...main.violations, ...extra.violations.map(toLineageViolationShape)],
+      skipped: [...main.skipped, ...extra.skipped],
+    };
+  });
   // 登记**血统证据覆盖回写口**（@since mission_1798120739837_122）：并回成功那一刻，
   //   按**实际并入基线的末端提交**覆盖台账里那条证据 —— 父会话 rebase 后旧 sha 不在血统上，
   //   不覆盖回写就会让关单门误拒（真机 2026-12-24 两案：mission_97 / mission_34 R4）。
@@ -9571,6 +9884,30 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       changedFiles: [...review.audit.changes],
       allowEmptyDelivery: task.workspace?.delivery?.allowEmptyDelivery === true,
     });
+    // 附加仓交付证据（@since task_1798317732446_1 · mission_38）：同一拍把审计里的 `extraRwChanges`
+    //   搬进台账（基点 / 交付头 / 提交面 / known / attributable 原样带过，不变形不筛）——
+    //   守门闭包据此问「附加仓 HEAD 相对登记基点有新 commit 的那些在不在该仓主链上」。
+    //   审计里没有这个键（合同没声明附加仓）⇒ 记空集（没有要判的附加仓交付，守门按主仓判据原样走）。
+    //
+    // 再按合同声明的验收工作位发现 linked worktree 里的交付（mission_38 实证补洞）：审计只扫附加仓
+    //   **主检出**的 HEAD，worker 在该仓 linked worktree 里提交时审计是失明的（0f9eac3 就是这么漏的）。
+    //   发现失败 / 判不了 ⇒ 只少记一条（守门那一维按「没有要判的」走），绝不影响结算。
+    const auditExtra = (review.audit.extraRwChanges ?? []).map((change) => extraRepoDeliveryOf(task.id, change));
+    let discovered: readonly MissionExtraRepoDelivery[] = [];
+    if (auditExtra.length > 0) {
+      try {
+        discovered = discoverContractDeclaredExtraRepoDeliveries({
+          taskId: task.id,
+          verificationCommands: task.workspace?.delivery?.verificationCommands ?? [],
+          extraRwChanges: review.audit.extraRwChanges ?? [],
+          runGit: runGitForLineage,
+          logger,
+        }).deliveries;
+      } catch (error) {
+        logger(`[task-service] 附加仓交付按合同工作位发现抛错（不影响结算）：${describe(error)}`);
+      }
+    }
+    deliveryLineageLedger.recordExtraRepo(missionId, task.id, [...auditExtra, ...discovered]);
   };
 
   /**
