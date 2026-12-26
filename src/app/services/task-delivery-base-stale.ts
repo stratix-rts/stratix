@@ -20,6 +20,13 @@
  *   ⑤ 复核落点**装不下**（磁盘预检全落点不足 / worktree add 撞 ENOSPC）⇒ 明确拒绝，
  *      分类码 `disk_short`（契约面见 `./task-delivery-base-stale-disk.ts`）——
  *      人话出口同样要带这个码，不许把「磁盘满」错挂成「判不了」。
+ *   ⑥ **「已排除」必须有 git 证据**（@since task_1798278306812_102 · 事故 task_1798265281839_67）：
+ *      复核在临时 worktree 里并基线，用完即删 ⇒ 仓库里原本一点痕迹都不留 ⇒ 审计上只剩
+ *      一句 mergedHead（还常常与 masterHead 同 sha，快进合并时分不清「并过」与「没并过」）。
+ *      now：并基线那一段留**可追溯的 git 证据**（合并提交 + 树哈希 + 父提交 + 证据引用），
+ *      `base_stale_excluded` **仅在**证据成立（两侧血统都在复跑现场里）**且**复跑仍红时
+ *      才允许出现；证据不成立 ⇒ 死因保持基线相关分类（`base_stale_unavailable`），
+ *      **不许**断言「已排除」。
  *
  * why 本文件**零 import**（纯契约面）：它要被 `task-service.ts` 引用（任务回执与失败原因
  *   都要那一行人话），而 task-service 在**客户端入口的静态 import 图**里 ——
@@ -61,6 +68,46 @@ export const BASE_STALE_EXCLUDED_CODE = 'base_stale_excluded';
 /** 分类码：复核判不了（合不上 / 建不出复核工作区 / 现场不可复现）—— 不下结论，维持原判定。 */
 export const BASE_STALE_UNAVAILABLE_CODE = 'base_stale_unavailable';
 
+/**
+ * **并基线的 git 证据**（@since task_1798278306812_102 · 事故 task_1798265281839_67）。
+ *
+ * 事故形状：复核在**临时 worktree** 里并基线、复跑，结束时把临时 worktree 删了 ⇒
+ *   仓库里**一点痕迹都没留下**：审计里只有一句「mergedHead」，而 mergedHead 与
+ *   masterHead 常常是同一个 sha（快进合并）⇒ 从审计上根本分不清「并基线真发生了」
+ *   与「并基线没发生 / 快进到集成分支头」。于是「基线漂移已排除（base_stale_excluded）」
+ *   这句断言可以**零证据**地出现在失败原因里 —— 审计失真。
+ *
+ * 本形状就是那份**可追溯的 git 证据**：
+ *   - `mergedHead` / `mergedTree` / `mergedParents` = 并基线之后那个提交及其树、父提交
+ *     （父提交 ≥ 2 ⇒ 是**真合并提交**，不是快进 ⇒ 「并集成分支」这件事在 git 里看得见）；
+ *   - `sceneHead` / `sceneTree` = **复跑命令实际跑的那棵树**（把未提交现场落成提交后
+ *     的头与树；现场本来就干净时为 null —— 此时 sceneTree = mergedTree）；
+ *   - `deliveryHeadIncluded` / `integrationHeadIncluded` = 两侧的血统都在复核现场里
+ *     （合并真的把「本单交付」与「集成分支」合到一起了）；
+ *   - `evidenceRef` / `evidenceCommit` = 落进仓库的证据引用（`refs/stratix/…`）——
+ *     临时 worktree 删掉后，证据对象**仍然可复核**（`git show <ref>` 看得到复跑现场）。
+ */
+export interface BaseStaleMergeEvidence {
+  /** 并基线之后的提交（复核工作区 HEAD）。 */
+  readonly mergedHead: string;
+  /** 并基线提交的树哈希。 */
+  readonly mergedTree: string;
+  /** 并基线提交的父提交清单（长度 ≥ 2 ⇒ 真合并提交；1 ⇒ 快进）。 */
+  readonly mergedParents: readonly string[];
+  /** 复核现场提交（把未提交现场落成提交后的头；现场本来干净 ⇒ null）。 */
+  readonly sceneHead: string | null;
+  /** 复核现场树哈希（**复跑命令实际跑的那棵树**；现场本来干净 ⇒ = mergedTree）。 */
+  readonly sceneTree: string | null;
+  /** 交付头是否在复核现场的血统里。 */
+  readonly deliveryHeadIncluded: boolean;
+  /** 集成分支头是否在复核现场的血统里。 */
+  readonly integrationHeadIncluded: boolean;
+  /** 证据引用（`refs/stratix/base-stale-recheck/…`）—— 可用 git 直接复核。 */
+  readonly evidenceRef: string | null;
+  /** 证据引用指向的提交（= 复核现场提交；没落引用 ⇒ null）。 */
+  readonly evidenceCommit: string | null;
+}
+
 /** 复核跑过的一条命令（含判定口径）。 */
 export interface BaseStaleRecheckCommand {
   /** 命令类别：合同命令 / 类型耦合扫（与交付审计里的 kind 同名，便于对照）。 */
@@ -93,8 +140,39 @@ export interface BaseStaleEvidence {
   readonly mergedHead: string | null;
   /** 复核跑过的命令与判定。 */
   readonly recheck: readonly BaseStaleRecheckCommand[];
+  /**
+   * 并基线的 git 证据（@since task_1798278306812_102）。
+   *
+   * 形状不变纪律：**键只在并基线真的发生过时出现**（没并上 / 压根没走到并基线 ⇒ 键不出现）；
+   *   证据不完整时键也在（留痕：合并过了，但证据缺哪一环写进 reason）。
+   *   有了它，「基线漂移已排除」才是一句**有 git 证据**的断言（见 `baseStaleExclusionIsEvidenced`）。
+   */
+  readonly merge?: BaseStaleMergeEvidence;
   /** 判不了 / 未通过的原因（人话）。 */
   readonly reason?: string;
+}
+
+/**
+ * 「基线漂移已排除」这句断言**有没有 git 证据**（@since task_1798278306812_102）。
+ *
+ * 判据（缺一即不算数）：
+ *   ① 分类码本身是 `base_stale_excluded`；
+ *   ② 证据键在（`merge` 存在）；
+ *   ③ 并基线提交与树哈希都在（空串 = 没并上）；
+ *   ④ 交付头与集成分支头**两侧**都在复核现场的血统里（合并真把两边合到一起了）；
+ *   ⑤ 证据**留在仓里**（`evidenceRef` / `evidenceCommit` 在）—— 追不回来的 sha 不算证据。
+ *
+ * why 要有这道闸：事故 task_1798265281839_67 里「基线漂移已排除」是在**零 git 证据**下
+ *   写进失败原因的（复核的临时 worktree 用完即删，仓库里一点痕迹都没留下）——
+ *   断言一旦无证据，「基线漂移」与「本单交付做砸了」就再也分不开。
+ */
+export function baseStaleExclusionIsEvidenced(evidence: BaseStaleEvidence): boolean {
+  if (evidence.code !== BASE_STALE_EXCLUDED_CODE) return false;
+  const merge = evidence.merge;
+  if (!merge) return false;
+  if (merge.mergedHead.length === 0 || merge.mergedTree.length === 0) return false;
+  if (!merge.deliveryHeadIncluded || !merge.integrationHeadIncluded) return false;
+  return merge.evidenceRef !== null && merge.evidenceCommit !== null;
 }
 
 /**
@@ -118,7 +196,15 @@ export function baseStaleNotice(evidence: BaseStaleEvidence | undefined): string
     return `交付门禁基线漂移复核（${BASE_STALE_RESOLVED_CODE}）：并上集成分支复跑通过（${drift}）`;
   }
   if (evidence.code === BASE_STALE_EXCLUDED_CODE) {
-    return `基线漂移已排除（${BASE_STALE_EXCLUDED_CODE}）：并上集成分支复跑仍红（${drift}）`;
+    // 「已排除」是**断言**：没有 git 证据支撑时绝不断言（审计失真修复 · @since task_1798278306812_102）。
+    //   正常路径下证据由复核本体保证（excluded 只在证据成立时落）；这里是**第二道防线** ——
+    //   任何别的产出者把码写成 excluded 而没带证据时，这行人话不许跟着说「已排除」。
+    if (!baseStaleExclusionIsEvidenced(evidence)) {
+      return `基线漂移复核判不了（${BASE_STALE_UNAVAILABLE_CODE}）：复跑仍红，但并基线的 git 证据不成立（${evidence.reason ?? '见审计'}）`;
+    }
+    const merge = evidence.merge!;
+    const scene = merge.sceneHead ?? merge.mergedHead;
+    return `基线漂移已排除（${BASE_STALE_EXCLUDED_CODE}）：并上集成分支复跑仍红（${drift}；并基线提交 ${merge.mergedHead.slice(0, 8)}；复跑现场 ${scene.slice(0, 8)}）`;
   }
   if (evidence.code === BASE_STALE_DISK_SHORT_CODE) {
     // 磁盘满是「判得出、拒绝做」而不是「判不了」：复述 reason（磁盘满 + 余量读数 + 清理线索），
