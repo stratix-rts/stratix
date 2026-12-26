@@ -268,6 +268,40 @@ describe('failed ⇒ 编组任务 cancelled（mission_32 · 真机形状回归�
     }
   });
 
+  it('mission_32 实证形状：rate_limited failed + 交付快照已成形 ⇒ 编组落 awaiting_review（不连坐）', async () => {
+    // 第二例实证（mission_1798297955116_32 · task_1798308183915_58，2026-12-27 02:44）：R1 那单
+    //   自己在验收前死于上游 429（Token Plan 上限）⇒ 任务 failed（rate_limited），但 WIP 快照
+    //   已成形（head dde260db ≠ 基点）⇒ 判据 ⑤ 交付状态维先于 ⑥ 运营死因命中 ⇒ 编组落
+    //   awaiting_review 等复核 —— **不是** cancelled（连坐只认门禁红 / 人为否决，上游限流
+    //   留下了可复核的快照就不越权烧单）。本用例照真机形状钉住这一档，防「failed ⇒ cancelled
+    //   新口径」被扩到把可复核交付也连坐掉。
+    const h = makeHarness({
+      headCommit: 'dde260dbac18484a171ce0aea5f12ebb92be4ad4',
+      changes: ['reports/weak-model/task_x.md'],
+      events: [
+        { type: 'error', code: 'rate_limited', message: '429 已达到 Token Plan 用量上限，请稍后再试（2056）' },
+      ],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('failed');
+      // ① 相位断言落在**编组相位**上：待复核（快照可复核），不是 cancelled 墓碑。
+      const mission = h.store.getState().missions[0];
+      expect(mission?.phase).toBe('awaiting_review');
+      expect(mission?.phase).not.toBe('cancelled');
+      // ② 落点出自「快照已成形」档（settleMissionForDeliveryReview 的检查点点名死因与 head），
+      //    不是宿主回报面那一路（宿主被叫到 = missionReports 非空）。
+      const checkpoints = mission?.checkpoints ?? [];
+      expect(checkpoints.some((entry) => entry.note.includes('rate_limited'))).toBe(true);
+      expect(checkpoints.some((entry) => entry.note.includes('dde260dbac18484a171ce0aea5f12ebb92be4ad4'))).toBe(true);
+      expect(h.missionReports).toHaveLength(0);
+    } finally {
+      h.stop();
+    }
+  });
+
   it('语义红线：steer 死信族失败（execution_body_lost）⇒ 编组 hold 不连坐（判据层）', async () => {
     // 死信族（任务级前缀「执行体失联」⇒ failureCode=execution_body_lost）⇒ hold 档：
     //   编组**留原相位**、不连坐 cancelled（mission_61 落的语义，@since task_1798304567922_52）。
