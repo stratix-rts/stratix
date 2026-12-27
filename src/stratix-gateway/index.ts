@@ -186,7 +186,12 @@ import {
 } from './service/retained-workspace-reclaim-config';
 import { createRootDiscoveryRoutes } from './service/root-discovery-routes';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
-import { createServiceStorage, type ServiceStorage } from './service/storage';
+import {
+  createNodeSessionEventArchiveReader,
+  createServiceStorage,
+  toReadableSessionEventView,
+  type ServiceStorage,
+} from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
 import { createRequirementGateCompletionGuard } from './service/stratix-service';
 import {
@@ -569,6 +574,11 @@ export async function startGatewayService(
     resolveInstanceRoot: createInstanceRootResolver(instanceRegistry),
     appender: createNodeArchiveAppender(),
   });
+  // 归档读回件（task_1798406605886_1 · SPEC m4）：守门搬走的最老事件从 history/ 落回读面 ——
+  //   与守门**同一份**实例根解析口（写在哪、就读哪，不另猜路径）。
+  const sessionEventArchiveReader = createNodeSessionEventArchiveReader({
+    resolveInstanceRoot: createInstanceRootResolver(instanceRegistry),
+  });
   // 存储件 = service 侧 SQLite 的 owner（写口 + 读口；建表兜底在这一步跑）。
   // 开库是进程内单例（stratix-database），这里传同一个 dataDir —— 不会开第二个连接。
   // logger 穿线（task_1797552281228_25）：容量护栏归档行这类周期类目经降噪门窗口合并；
@@ -577,6 +587,7 @@ export async function startGatewayService(
   const baseStorage = await createServiceStorage({
     dataDir,
     sessionEventGuard,
+    sessionEventArchive: sessionEventArchiveReader,
     logger: (line) => {
       if (logNoiseGate.observePeriodic(line)) console.warn(line);
     },
@@ -594,6 +605,13 @@ export async function startGatewayService(
       outputActivity.observe(record);
       baseStorage.persistTask(record);
     },
+  };
+  // 归档读回口（task_1798406605886_1）：MCP 会话读面（stratix_session_get）从存储件取「热表 + 归档落回」
+  //   的事件流与归档报告 —— 与 REST / core 会话管理器同一个数据面（storage），公共端点与副驾端点同一把尺子。
+  const sessionEventArchiveRead = {
+    readSessionEvents: (sessionId: string, options: { readonly beforeSeq?: number; readonly limit: number }) =>
+      serviceStorage.readSessionEvents(sessionId, options).map(toReadableSessionEventView),
+    readSessionEventArchive: (sessionId: string) => serviceStorage.readSessionEventArchive(sessionId),
   };
 
   // ===== 启动 service（A4 / task_080）——**先 boot，后挂业务路由** =====
@@ -1303,6 +1321,8 @@ export async function startGatewayService(
   const mcpHost = { ...createCoreMcpHost({
     store: service.store,
     taskResults,
+    // 归档读回口（task_1798406605886_1）：公共端点与副驾端点同一把尺子。
+    sessionEventArchive: sessionEventArchiveRead,
     // 未裁决合同提问读口（@since task_1797841297758_5）：公共端点与副驾端点同一个实例。
     pendingContractQuestions,
     // 输出活动读口（@since task_1797857393388_25）：公共端点与副驾端点同一个实例。
@@ -1412,6 +1432,8 @@ export async function startGatewayService(
   const copilotMcpHost = { ...createCoreMcpHost({
     store: service.store,
     taskResults,
+    // 归档读回口（task_1798406605886_1）：副驾端点与公共端点同一把尺子。
+    sessionEventArchive: sessionEventArchiveRead,
     // 同一个读口实例（@since task_1797841297758_5）：副驾端点 stratix_task_status 与公共端点同一把尺子。
     pendingContractQuestions,
     // 同一个读口实例（@since task_1797857393388_25）：副驾端点的 output_activity 段与公共端点同一把尺子。

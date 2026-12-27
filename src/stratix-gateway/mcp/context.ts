@@ -87,7 +87,7 @@ import type {
 } from '../service/task-path-authorization';
 
 import type { ReconcileReportSnapshot } from './reconcile-report';
-import type { DeliveryCommitGateProbe , ExtraRepoAuditProbe, ExtraRepoBaselineCapture, EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, TaskOrphanSettleOutcome, WipBaseProbe, WipTouchedFilesProbe } from './types';
+import type { DeliveryCommitGateProbe , ExtraRepoAuditProbe, ExtraRepoBaselineCapture, EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, SessionEventArchiveReadPort, TaskReferenceFileProbe, TaskOrphanSettleOutcome, WipBaseProbe, WipTouchedFilesProbe } from './types';
 
 
 export interface CoreMcpHostOptions {
@@ -361,6 +361,11 @@ export interface CoreMcpHostOptions {
    * 会话读口（会话摘要列表 / 单条 / 事件流）；缺省 = 同进程直读 SQLite（见 readSessionsFromDatabase）。
    */
   readonly readSessions?: SessionReadPort;
+  /**
+   * 会话事件归档读回口（@since task_1798406605886_1）；缺省 = 不接（读面只给热表行、无 archive 段）。
+   *   why 不给缺省：读回要实例根目录（归档文件在副本根下），只有接了存储件的组合根才知道。
+   */
+  readonly sessionEventArchive?: SessionEventArchiveReadPort;
   /** 项目级上下文存储；只有接了 dataDir 的 gateway 装配。 */
   readonly contextFile?: ContextFileStore;
   /** 缺口账本；只有接了 dataDir 的 gateway 装配。 */
@@ -843,6 +848,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.authorizeTaskPaths ? { authorizeTaskPaths: options.authorizeTaskPaths } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
+    // 归档读回口（task_1798406605886_1）：缺省不挂这个键 —— 没接的宿主读面与改动前逐字一致。
+    ...(options.sessionEventArchive ? { sessionEventArchive: options.sessionEventArchive } : {}),
     ...(atlas ? { atlas } : {}),
     ...(contextFile ? { contextFile } : {}),
     ...(gapLedger ? { gapLedger } : {}),

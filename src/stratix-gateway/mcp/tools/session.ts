@@ -39,7 +39,7 @@ import {
   PERSISTED_SESSION_KINDS,
   PERSISTED_SESSION_STATUSES,
 } from '../../../app/services/persistence/session-dao';
-import { readRoutedSessionEvents } from '../../../core/session';
+import { readRoutedSessionEvents, type SessionEventReadLike } from '../../../core/session';
 import type { SessionEventView } from '../../../core/session/types';
 import type { SessionKind } from '../../../core/types';
 import { optionalBoolean, optionalEnum, optionalInteger, requireString } from '../args';
@@ -181,6 +181,10 @@ export const sessionGetTool: ToolSpec = {
     '默认读到的是「压缩摘要 + 近期原文」（被折叠的老原文默认不出现）；',
     'compressed=true 表示这条会话折叠过，compressed_ranges 给出被折叠的 seq 区间；',
     '要看原段就带 include_raw=true（原文一条不少，按同样的 before_seq / limit 分页）。',
+    '归档读回（@since task_1798406605886_1）：会话事件被容量护栏搬进 .stratix/history/session-events-YYYYMM.jsonl 后，',
+    '这里仍读得回 —— 归档行带 archived=true（archived_returned 是本页条数），archive 段如实报告',
+    'status（recovered / partial / missing）、归档文件路径、取回范围与取不回的 seq（unreadable）；',
+    '宿主没接归档读回口时没有 archive 段（事件只有热表里的那部分）。',
     '错误：session_not_found（会话 id 不存在）/ invalid_arguments（session_id 为空 / before_seq 非正整数 /',
     'limit 越界 / include_raw 非布尔）/ internal_error。',
   ].join('\n'),
@@ -232,12 +236,25 @@ export const sessionGetTool: ToolSpec = {
 
     // 读取路由（@since v3.48，task_106 / v3.2b-B7）：默认给「压缩摘要 + 近期原文」，
     //   include_raw=true 时展开被折叠的原段（口径与 REST 的 ?includeRaw=1 同一份路由）。
-    const route = readRoutedSessionEvents(reader, sessionId, {
+    // 归档读回（@since task_1798406605886_1）：宿主接了归档读回口 ⇒ 事件流从它取（热表 + 归档落回，
+    //   同一窗口口径；向前读仍走原读口 —— 压缩取料不碰归档）；没接 ⇒ 与改动前逐字一致。
+    const archiveRead = host.sessionEventArchive;
+    const read: SessionEventReadLike = archiveRead
+      ? {
+          readSessionEvents: (id, options) => archiveRead.readSessionEvents(id, options),
+          ...(reader.readSessionEventsAfter ? { readSessionEventsAfter: reader.readSessionEventsAfter.bind(reader) } : {}),
+        }
+      : reader;
+    const route = readRoutedSessionEvents(read, sessionId, {
       limit,
       ...(beforeSeq === undefined ? {} : { beforeSeq }),
       ...(includeRaw ? { includeRaw: true } : {}),
     });
     const events = route.items;
+    // 归档报告（已归档 / 归档路径 / 取回范围 / 取不回的 seq）：只有接了读回口的宿主才有这个段；
+    //   null = 查过、这条会话没碰过归档（两件事分开说，不拿 null 冒充「没查」）。
+    const archive = archiveRead ? archiveRead.readSessionEventArchive(sessionId) : undefined;
+    const archivedReturned = events.filter(isArchivedEvent).length;
 
     return toToolResult({
       ok: true,
@@ -271,8 +288,13 @@ export const sessionGetTool: ToolSpec = {
           })),
           // 更早还有**可见**事件 = 本页不是可见事件的第一段。
           has_more: route.hasMore,
+          // 本页里从归档落回的条数（这些条目带 archived=true；取不回的不在这里，看 archive 段）。
+          archived_returned: archivedReturned,
           items: events.map(presentEvent),
         },
+        // 归档报告段：宿主没接读回口 ⇒ 整个键不存在（本进程不读归档，如实）；
+        //   接了 ⇒ 报告对象或 null（null = 这条会话没碰过归档）。
+        ...(archive !== undefined ? { archive } : {}),
         // 会话在推进时，再调一次就能看到新事件（读面的"查法"）。
         poll: {
           tool: 'stratix_session_get',
@@ -697,17 +719,29 @@ function requireSessionReader(host: McpHost): NonNullable<McpHost['readSessions'
   return reader;
 }
 
-/** 事件 → 工具返回里的一条（payload 原样透传 —— 不加工、不总结）。 */
+/** 事件带 archived 标记的形状（归档落回的行；热表行没有这个键）。 */
+interface ArchivedEventView extends SessionEventView {
+  readonly archived?: true;
+}
+
+function isArchivedEvent(event: SessionEventView): event is ArchivedEventView {
+  return (event as { archived?: unknown }).archived === true;
+}
+
+/** 事件 → 工具返回里的一条（payload 原样透传 —— 不加工、不总结；归档行多一个 archived=true）。 */
 function presentEvent(event: SessionEventView): {
   readonly seq: number;
   readonly type: string;
   readonly payload: unknown;
   readonly at: number;
+  readonly archived?: true;
 } {
   return {
     seq: event.seq,
     type: event.type,
     payload: event.payload,
     at: event.createdAt,
+    // 归档落回的行显式打标（不许伪造未归档假象）；热表行与改动前逐字同形（没有这个键）。
+    ...(isArchivedEvent(event) ? { archived: true as const } : {}),
   };
 }

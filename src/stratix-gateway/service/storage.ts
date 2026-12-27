@@ -46,6 +46,7 @@
  *   v3.43（task_093 / v3.2a S3）追加会话两张表的写口（persistSession / persistSessionEvent）。
  */
 
+import { existsSync, readdirSync, readFileSync } from 'fs';
 import path from 'path';
 
 // 时间线版本盖章（task-214 §10-2 · R3）：包/配方版本号随事件落库 —— 与 app 侧写口共用同一份合并实现。
@@ -103,19 +104,28 @@ import {
   ensureSessionsTable,
   listSessionRecords,
   upsertSessionRecord,
+  SESSIONS_TABLE,
   type PersistedSessionRecord,
   type SessionListFilter,
 } from '../../app/services/persistence/session-dao';
-import type { SessionEventCapacityGuard } from '../../app/services/persistence/session-event-archive';
+import {
+  SESSION_EVENT_ARCHIVE_KIND,
+  type SessionEventArchivePayload,
+  type SessionEventCapacityGuard,
+} from '../../app/services/persistence/session-event-archive';
 import {
   ensureSessionEventsTable,
   listSessionEvents,
   listSessionEventsFrom,
   appendSessionEvent,
+  lookupSessionInstanceId,
   type PersistedSessionEvent,
   type SessionEventInsert,
   type SessionEventPageOptions,
 } from '../../app/services/persistence/session-event-dao';
+// 归档读回的视图映射（task_1798406605886_1）：热表行 → core 视图沿用 app 的同一份映射，不另写。
+import { toSessionEventView } from '../../app/services/persistence/session-reader';
+import type { SessionEventView } from '../../core/session/types';
 import {
   aggregateTaskStatusCounts,
   ensureCharacterTasksTable,
@@ -131,7 +141,7 @@ import {
 } from '../../app/services/persistence/task-timeline-dao';
 // 落库行 → 投影输入行的映射只认 core（同一真相，防两处口径漂移）。
 import { ledgerTaskRowFromRecord } from '../../core/ledger/ledger-projection';
-import { MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
+import { DEFAULT_INSTANCE_ID, MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
 import type { ManualPlacementRecord, ProjectInstanceId, TaskTimelineEntry } from '../../core/types';
 import { getDatabase, initializeDatabase } from '../../stratix-database';
 
@@ -246,20 +256,38 @@ export interface ServiceStorage {
   readonly loadGrowthOverview: () => PersistedActivityRow[];
   /** 读会话摘要列表（kind / status 过滤 + 分页；创建时间倒序）。 */
   readonly readSessions: (filter: SessionListFilter) => PersistedSessionRecord[];
-  /** 读某会话的事件流（seq 正序；beforeSeq 游标切片）。 */
+  /**
+   * 读某会话的事件流（seq 正序；beforeSeq 游标切片）。
+   *
+   * 归档读回（@since task_1798406605886_1）：被容量护栏搬进 `.stratix/history/session-events-*.jsonl`
+   *   的最老事件从归档落回、按既有窗口语义合并（带 `archived: true`）—— 窗口读不携带报告，
+   *   要报告走 {@link readSessionEventsDetailed}。
+   */
   readonly readSessionEvents: (
     sessionId: string,
     options: SessionEventPageOptions
-  ) => PersistedSessionEvent[];
+  ) => ReadableSessionEvent[];
   /**
    * **向前读**某会话的事件流（seq 大于 afterSeq 的最早 limit 条；seq 正序）。
    * @since v3.48，task_106 —— 长会话压缩取"要折的那一段"用（窗口口径读放大）。
+   *   **只读热表**（故意不并归档行：压缩若看见归档行会把它们再折一遍）。
    */
   readonly readSessionEventsAfter: (
     sessionId: string,
     afterSeq: number,
     limit: number
   ) => PersistedSessionEvent[];
+  /**
+   * 带归档报告的读（@since task_1798406605886_1）：events 与 {@link readSessionEvents} 同一窗口，
+   *   `archive` 段如实报告「已归档 + 归档文件路径 + 取回范围 + 取不回的 seq」；
+   *   这条会话没碰过归档（或本存储件没接读回端口）⇒ archive=null。
+   */
+  readonly readSessionEventsDetailed: (
+    sessionId: string,
+    options?: SessionEventPageOptions
+  ) => SessionEventsDetailedRead;
+  /** 只取归档报告（MCP 读面在翻页之外单独要这一段时用）。 */
+  readonly readSessionEventArchive: (sessionId: string) => SessionEventArchiveReport | null;
   /**
    * 落一条会话摘要快照（sessions 表；upsert 语义）。
    * @since v3.43，task_093 —— 组合根把它包成 core/session 的持久化口注入 SessionManager
@@ -296,6 +324,275 @@ export interface ServiceStorage {
   readonly upsertCharacters?: (records: readonly PersistedCharacterRecord[]) => number;
 }
 
+// ============================================================================
+// 会话事件归档读回（@since task_1798406605886_1 · SPEC m4）
+// ============================================================================
+
+/**
+ * 读面事件行：热表行原样；从归档落回的行多一个 `archived: true`（**不许伪造未归档假象**）。
+ */
+export interface ReadableSessionEvent extends PersistedSessionEvent {
+  readonly archived?: true;
+}
+
+/** core 的事件视图 + archived 标记（MCP 读面透传用；热表行与改动前逐字同形）。 */
+export type ArchiveTaggedSessionEventView = SessionEventView & { readonly archived?: true };
+
+/** 一个归档分片的扫描结果（path = 相对副本根的 `.stratix/history/<file>`，与护栏 outcome.archivePath 同口径）。 */
+export interface SessionEventArchiveFileReport {
+  readonly path: string;
+  /** 非空行数。 */
+  readonly lines: number;
+  /** JSON 坏了 / 是归档事件但形状不对的行数（这些行的事件取不回）。 */
+  readonly corrupt_lines: number;
+  /** 文件读不了（EACCES 等）时的原因；读到了就没有这个键。 */
+  readonly error?: string;
+}
+
+/** 一次归档扫描：这条会话在所有归档分片里能找回来的事件 + 分片报告。 */
+export interface SessionEventArchiveScan {
+  readonly events: readonly ReadableSessionEvent[];
+  readonly files: readonly SessionEventArchiveFileReport[];
+  /** 归档目录绝对路径（副本根解析不到 ⇒ null：没地方可找）。 */
+  readonly archiveDir: string | null;
+}
+
+/** 归档读回端口（与容量守门同一纪律：实例根目录是组合根的事，存储件不猜路径）。 */
+export interface SessionEventArchiveReader {
+  readForSession(sessionId: string, instanceId: ProjectInstanceId): SessionEventArchiveScan;
+}
+
+export type SessionEventArchiveStatus = 'recovered' | 'partial' | 'missing';
+
+/**
+ * 归档报告（读面显式携带 —— **不许空数组无提示**）：
+ *   recovered = 归档行全部取回；partial = 取回一部分（损坏 / 被清理）；missing = 一行都没取回
+ *   （归档文件不在了）。缺口按 `unreadable.seqs` 如实列出。
+ */
+export interface SessionEventArchiveReport {
+  readonly status: SessionEventArchiveStatus;
+  /** 从归档取回的事件条数。 */
+  readonly archived_count: number;
+  /** 取回范围（seq 闭区间）；一条都没取回 ⇒ null。 */
+  readonly recovered: { readonly from_seq: number; readonly to_seq: number } | null;
+  readonly files: readonly SessionEventArchiveFileReport[];
+  readonly archive_dir: string | null;
+  /** 期望存在（seq 连续：1..expected_max_seq）却既不在热表也不在归档的 seq —— 取不回的那些。 */
+  readonly unreadable: { readonly count: number; readonly seqs: readonly number[] } | null;
+  /** 期望的最大 seq（热表最大 seq / 会话摘要计数 / 归档最大 seq 三者取大）。 */
+  readonly expected_max_seq: number | null;
+}
+
+/** 带报告的读（MCP / REST 读面用；窗口读 `readSessionEvents` 只取 events）。 */
+export interface SessionEventsDetailedRead {
+  readonly events: readonly ReadableSessionEvent[];
+  /** null = 这条会话没碰过归档（头部无缺口）或本存储件没接读回端口。 */
+  readonly archive: SessionEventArchiveReport | null;
+}
+
+/** 报告里最多列多少个取不回的 seq（count 永远是准确数，seqs 只是样本）。 */
+export const SESSION_EVENT_ARCHIVE_UNREADABLE_SEQ_CAP = 100;
+/** 归档分片文件名（`session-events-YYYYMM.jsonl`，与 session-event-archive.ts 的命名同口径）。 */
+const SESSION_EVENT_ARCHIVE_FILE_PATTERN = /^session-events-\d{6}\.jsonl$/;
+
+/** 解析出的一条归档事件（行内 payload 的最小合法形状）。 */
+export interface ParsedArchivedEvent {
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly type: string;
+  readonly payload: unknown;
+  readonly createdAt: number;
+}
+
+function parseArchivedEvent(value: unknown): ParsedArchivedEvent | null {
+  if (!value || typeof value !== 'object') return null;
+  const line = value as { kind?: unknown; payload?: unknown };
+  if (line.kind !== SESSION_EVENT_ARCHIVE_KIND) return null;
+  const payload = line.payload as Partial<SessionEventArchivePayload> | null | undefined;
+  if (!payload || typeof payload !== 'object') return null;
+  if (typeof payload.sessionId !== 'string' || payload.sessionId.length === 0) return null;
+  if (typeof payload.seq !== 'number' || !Number.isSafeInteger(payload.seq) || payload.seq < 1) return null;
+  if (typeof payload.type !== 'string') return null;
+  if (typeof payload.createdAt !== 'number' || !Number.isFinite(payload.createdAt)) return null;
+  return {
+    sessionId: payload.sessionId,
+    seq: payload.seq,
+    type: payload.type,
+    payload: payload.payload,
+    createdAt: payload.createdAt,
+  };
+}
+
+/**
+ * 解析一段归档文本（纯函数，零 IO）：每个非空行一条 JSON；`kind` 是归档事件且形状合法 ⇒ 取回，
+ * JSON 坏了 / 是归档事件但形状不对 ⇒ 计入 corruptLines（这些行的事件取不回）；
+ * 别的 kind（将来扩展）⇒ 不算损坏，跳过。
+ */
+export function parseSessionEventArchiveText(text: string): {
+  readonly events: readonly ParsedArchivedEvent[];
+  readonly lines: number;
+  readonly corruptLines: number;
+} {
+  const events: ParsedArchivedEvent[] = [];
+  let lines = 0;
+  let corruptLines = 0;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (line.length === 0) continue;
+    lines += 1;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      corruptLines += 1;
+      continue;
+    }
+    const looksLikeArchiveEvent =
+      !!value && typeof value === 'object' && (value as { kind?: unknown }).kind === SESSION_EVENT_ARCHIVE_KIND;
+    const event = parseArchivedEvent(value);
+    if (event) events.push(event);
+    else if (looksLikeArchiveEvent) corruptLines += 1;
+  }
+  return { events, lines, corruptLines };
+}
+
+/** 读面的有效 limit（与 DAO 的 clampLimit 同口径：缺省 50，收紧到 [1, 200]）。 */
+export function effectiveSessionEventWindowLimit(limit: number | undefined): number {
+  if (typeof limit !== 'number' || !Number.isFinite(limit)) return 50;
+  return Math.max(1, Math.min(Math.floor(limit), 200));
+}
+
+/**
+ * 把归档行并进窗口（纯函数）：**既有排序 / 分页语义不变** —— 窗口仍是「seq < beforeSeq 的最新 limit 条」。
+ *   归档行只会比热表行更老（护栏搬的是最老的），所以只在热表不足 limit 条时从归档补最新的那几条。
+ */
+export function mergeArchivedIntoWindow(
+  hot: readonly ReadableSessionEvent[],
+  archived: readonly ReadableSessionEvent[],
+  options: { readonly beforeSeq?: number; readonly limit?: number }
+): ReadableSessionEvent[] {
+  const limit = effectiveSessionEventWindowLimit(options.limit);
+  if (hot.length >= limit || archived.length === 0) return hot.slice();
+  const beforeSeq =
+    typeof options.beforeSeq === 'number' && Number.isFinite(options.beforeSeq)
+      ? Math.floor(options.beforeSeq)
+      : null;
+  const hotSeqs = new Set(hot.map((event) => event.seq));
+  const fill = archived
+    .filter((event) => !hotSeqs.has(event.seq) && (beforeSeq === null || event.seq < beforeSeq))
+    .slice(-(limit - hot.length));
+  return [...fill, ...hot].sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * 归档报告（纯函数）：把「期望存在的 seq（1..expectedMax）」减去「热表有的 ∪ 归档取回的」，
+ *   剩下的就是取不回的；有归档行且没缺口 = recovered，有归档行但有缺口 = partial，
+ *   一行都没取回但有缺口 = missing（归档文件被清理 / 从未落盘）。两者皆无 ⇒ null（没什么可报）。
+ */
+export function buildSessionEventArchiveReport(input: {
+  readonly scan: SessionEventArchiveScan;
+  readonly hotSeqs: ReadonlySet<number>;
+  readonly expectedMax: number;
+}): SessionEventArchiveReport | null {
+  let archivedMin = 0;
+  let archivedMax = 0;
+  const have = new Set<number>(input.hotSeqs);
+  for (const event of input.scan.events) {
+    have.add(event.seq);
+    if (archivedMin === 0 || event.seq < archivedMin) archivedMin = event.seq;
+    if (event.seq > archivedMax) archivedMax = event.seq;
+  }
+  const archivedCount = input.scan.events.length;
+  const expectedMax = Math.max(0, Math.floor(input.expectedMax), archivedMax);
+  const missing: number[] = [];
+  for (let seq = 1; seq <= expectedMax; seq += 1) {
+    if (!have.has(seq)) missing.push(seq);
+  }
+  if (archivedCount === 0 && missing.length === 0) return null;
+  return {
+    status: archivedCount > 0 ? (missing.length > 0 ? 'partial' : 'recovered') : 'missing',
+    archived_count: archivedCount,
+    recovered: archivedCount > 0 ? { from_seq: archivedMin, to_seq: archivedMax } : null,
+    files: input.scan.files,
+    archive_dir: input.scan.archiveDir,
+    unreadable:
+      missing.length > 0
+        ? { count: missing.length, seqs: missing.slice(0, SESSION_EVENT_ARCHIVE_UNREADABLE_SEQ_CAP) }
+        : null,
+    expected_max_seq: expectedMax > 0 ? expectedMax : null,
+  };
+}
+
+/**
+ * node 侧归档读回件：扫副本根下 `.stratix/history/session-events-YYYYMM.jsonl` 的**全部分片**
+ *   （同一会话的事件可能跨月落在不同分片），只取这条会话的行（seq 正序）。
+ *   why 读全部分片而不记索引：归档是 append-only 账本，索引是第二份真相（会漂）；分片数按月有界。
+ *   读不了的文件如实记在 files[].error 里；目录都读不了 ⇒ 记一条目录级的 error 条目。
+ */
+export function createNodeSessionEventArchiveReader(deps: {
+  readonly resolveInstanceRoot: (instanceId: ProjectInstanceId) => string | undefined;
+}): SessionEventArchiveReader {
+  return {
+    readForSession(sessionId, instanceId) {
+      const root = deps.resolveInstanceRoot(instanceId);
+      // 副本根解析不到 ⇒ 没地方可找：如实回空（archiveDir=null），不猜路径（与守门同一纪律）。
+      if (!root) return { events: [], files: [], archiveDir: null };
+      const dir = path.join(root, '.stratix', 'history');
+      const events: ReadableSessionEvent[] = [];
+      const files: SessionEventArchiveFileReport[] = [];
+      let names: string[];
+      try {
+        names = existsSync(dir)
+          ? readdirSync(dir).filter((name) => SESSION_EVENT_ARCHIVE_FILE_PATTERN.test(name)).sort()
+          : [];
+      } catch (error) {
+        files.push({
+          path: '.stratix/history/',
+          lines: 0,
+          corrupt_lines: 0,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { events, files, archiveDir: dir };
+      }
+      for (const name of names) {
+        const relative = `.stratix/history/${name}`;
+        let text: string;
+        try {
+          text = readFileSync(path.join(dir, name), 'utf8');
+        } catch (error) {
+          files.push({
+            path: relative,
+            lines: 0,
+            corrupt_lines: 0,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+        const parsed = parseSessionEventArchiveText(text);
+        files.push({ path: relative, lines: parsed.lines, corrupt_lines: parsed.corruptLines });
+        for (const event of parsed.events) {
+          if (event.sessionId !== sessionId) continue;
+          events.push({
+            sessionId: event.sessionId,
+            seq: event.seq,
+            type: event.type,
+            payload: event.payload,
+            createdAt: event.createdAt,
+            archived: true,
+          });
+        }
+      }
+      events.sort((a, b) => a.seq - b.seq);
+      return { events, files, archiveDir: dir };
+    },
+  };
+}
+
+/** 持久化行 → core 视图（archived 标记透传；热表行与改动前逐字同形）。 */
+export function toReadableSessionEventView(row: ReadableSessionEvent): ArchiveTaggedSessionEventView {
+  return { ...toSessionEventView(row), ...(row.archived === true ? { archived: true as const } : {}) };
+}
+
 /** 存储件的创建参数。 */
 export interface ServiceStorageOptions {
   /**
@@ -314,6 +611,12 @@ export interface ServiceStorageOptions {
    * 缺省 = 不归档（缺省即缺省范式：单测与嵌入式用法不写文件）。
    */
   readonly sessionEventGuard?: SessionEventCapacityGuard;
+  /**
+   * 会话事件的**归档读回**（可选；@since task_1798406605886_1）—— 与守门件成对：守门把最老的事件
+   *   搬进 `history/`，读回件把它们落回读面。why 是注入口：与守门同一条纪律（实例根目录归组合根）。
+   *   缺省 = 不读回（与改动前逐字一致：只有热表行）。
+   */
+  readonly sessionEventArchive?: SessionEventArchiveReader;
   /**
    * 任务账本投影（SAC 域一 L1）：任务落库成功后 best-effort 重渲染 `<dataDir>/ledger/tasks/<id>.md`。
    * 缺省 = dataDir 给了就起（`<dataDir>/ledger`，owner 已定 dataDir 不进 git）；`false` = 显式关
@@ -847,10 +1150,79 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     }
   };
 
-  const readSessionEvents = (
+  // ── 会话事件归档读回（@since task_1798406605886_1 · SPEC m4）──────────────────────────
+  //   事故：task_1798366969699_57 在途 run 的 event_count 1→16，读面回空数组 —— 最老行被容量护栏
+  //   搬进 history/ 后没人读得回来。读回只在「热表头部有缺口（或热表空而摘要计数 > 0）」时才翻
+  //   归档文件：没归档过的会话零文件 IO（闸门按缺口开，不按会话开）。
+  //   向前读（readSessionEventsAfter）**故意不并归档行**：压缩取料若看见归档行会把它们再折一遍。
+  const sessionEventArchive = options.sessionEventArchive ?? null;
+
+  /** 会话在热表里的 seq 范围（lo / hi；没有行 ⇒ null）。 */
+  const hotSeqRange = (sessionId: string): { lo: number | null; hi: number | null } => {
+    const row = db
+      .prepare(`SELECT MIN(seq) AS lo, MAX(seq) AS hi FROM session_events WHERE session_id = ?`)
+      .get(sessionId) as { lo?: number | null; hi?: number | null } | undefined;
+    return {
+      lo: row?.lo === null || row?.lo === undefined ? null : Number(row.lo),
+      hi: row?.hi === null || row?.hi === undefined ? null : Number(row.hi),
+    };
+  };
+
+  /** 会话在热表里的全部 seq（头部有缺口时才调；每会话上限 512 行，有界）。 */
+  const hotSeqSet = (sessionId: string): Set<number> => {
+    const rows = db
+      .prepare(`SELECT seq FROM session_events WHERE session_id = ? ORDER BY seq ASC`)
+      .all(sessionId) as Array<{ seq?: number | null }>;
+    return new Set(rows.map((row) => Number(row.seq)));
+  };
+
+  /** 会话摘要计数（sessions.event_count；seq 连续 ⇒ 它就是期望的最大 seq）。 */
+  const summaryEventCount = (sessionId: string): number => {
+    const row = db.prepare(`SELECT event_count AS n FROM ${SESSIONS_TABLE} WHERE id = ?`).get(sessionId) as {
+      n?: number | null;
+    } | undefined;
+    return Number(row?.n ?? 0);
+  };
+
+  /**
+   * 该不该翻归档、翻了拿到什么：头部无缺口 ⇒ null（零 IO）；有缺口 ⇒ 扫描结果 + 报告。
+   *   归属口径与守门同一条（会话归属 ?? 默认沙盒）。
+   */
+  const consultSessionArchive = (
     sessionId: string,
-    options: SessionEventPageOptions
-  ): PersistedSessionEvent[] => {
+    scopeInstanceId: ProjectInstanceId | null | undefined
+  ): { scan: SessionEventArchiveScan; report: SessionEventArchiveReport | null } | null => {
+    if (!sessionEventArchive) return null;
+    const range = hotSeqRange(sessionId);
+    const expectedMax = Math.max(range.hi ?? 0, summaryEventCount(sessionId));
+    // 热表空：摘要计数 > 0 才可能有事件被整段搬走；热表非空：最老一行不是 seq 1 就是头部缺了。
+    const hasHeadGap = range.lo === null ? expectedMax > 0 : range.lo > 1;
+    if (!hasHeadGap) return null;
+    const instanceId = lookupSessionInstanceId(db, sessionId) ?? DEFAULT_INSTANCE_ID;
+    // 显式副本过滤与这条会话的归属不同 ⇒ 热表行本来就为空，归档行也不并（与 instanceScopeWhere
+    //   同一口径：不串副本）。归档按会话归属落在它自己副本的 history/ 下，读回也只认那一处。
+    if (scopeInstanceId !== undefined && scopeInstanceId !== null && scopeInstanceId !== instanceId) return null;
+    let scan: SessionEventArchiveScan;
+    try {
+      scan = sessionEventArchive.readForSession(sessionId, instanceId);
+    } catch (error: unknown) {
+      // 读回炸了不许绑架读面：热表行照回，报告如实说归档没读成（与读口其余失败同一口径）。
+      logger(
+        `[ServiceStorage] 会话事件归档读取失败（${sessionId}）：${error instanceof Error ? error.message : String(error)}`
+      );
+      scan = { events: [], files: [], archiveDir: null };
+    }
+    return {
+      scan,
+      report: buildSessionEventArchiveReport({
+        scan,
+        hotSeqs: hotSeqSet(sessionId),
+        expectedMax,
+      }),
+    };
+  };
+
+  const readHotSessionEvents = (sessionId: string, options: SessionEventPageOptions): ReadableSessionEvent[] => {
     try {
       return listSessionEvents(db, sessionId, options);
     } catch (error: unknown) {
@@ -860,6 +1232,36 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
       return [];
     }
   };
+
+  // 窗口读：热表窗口已满 ⇒ 归档行只会更老、不在窗口内，连锁门查询都省掉（与改动前同一工作量）。
+  const readSessionEvents = (
+    sessionId: string,
+    options: SessionEventPageOptions
+  ): ReadableSessionEvent[] => {
+    const hot = readHotSessionEvents(sessionId, options);
+    if (!sessionEventArchive || hot.length >= effectiveSessionEventWindowLimit(options.limit)) return hot;
+    const consulted = consultSessionArchive(sessionId, options.instanceId);
+    if (!consulted) return hot;
+    return mergeArchivedIntoWindow(hot, consulted.scan.events, options);
+  };
+
+  // 带报告的读：窗口 + 「已归档 / 归档路径 / 取回范围 / 取不回的 seq」（MCP / REST 读面用）。
+  const readSessionEventsDetailed = (
+    sessionId: string,
+    options: SessionEventPageOptions = {}
+  ): SessionEventsDetailedRead => {
+    const hot = readHotSessionEvents(sessionId, options);
+    const consulted = consultSessionArchive(sessionId, options.instanceId);
+    if (!consulted) return { events: hot, archive: null };
+    return {
+      events: mergeArchivedIntoWindow(hot, consulted.scan.events, options),
+      archive: consulted.report,
+    };
+  };
+
+  // 只取报告（不并窗口）：读面在翻页之外单独要这一段时用。
+  const readSessionEventArchive = (sessionId: string): SessionEventArchiveReport | null =>
+    consultSessionArchive(sessionId, undefined)?.report ?? null;
 
   // 向前读（@since v3.48 / task_106）：长会话压缩取"要折的那一段"用 ——
   //   窗口口径（取最后 limit 条）得从最新往回翻页穿过整段历史（读量随会话长度增长）。
@@ -1015,6 +1417,8 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     loadGrowthOverview: readGrowthOverview,
     readSessions: readSessions,
     readSessionEvents: readSessionEvents,
+    readSessionEventsDetailed: readSessionEventsDetailed,
+    readSessionEventArchive: readSessionEventArchive,
     readSessionEventsAfter: readSessionEventsAfter,
     persistSession,
     persistSessionEvent,
