@@ -345,19 +345,28 @@ describe('附加仓交付血统 · 服务侧接线 + 读面复现（mission_38�
       expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
 
       // 读面豁免重评（mission_38 当初就是这条路把编组推成 done 的）：现在关不了。
+      //   关单裁决收敛（@since task_1798364400389_41，R2 task_1798366405069_47 落地；本段断言由 R3
+      //   task_1798368295601_60 对齐）：读面先量 core 那道门，有未并回 ⇒ **不提交**注定被拒的 complete，
+      //   只落一条去重的「未关单」留痕点名未并回清单（任务 id ↔ commit）。
       const outcomes = await settleExemptDeliveriesOnStatusRead(h.host, h.store.getState().missions, MISSION_ID);
       expect(outcomes).toHaveLength(1);
       expect(outcomes[0].closed).toBe(false);
       expect(outcomes[0].detail).toContain('awaiting_review');
       expect(phaseOf(h.store)).toBe('awaiting_review');
-      // core 守门拒绝时落的越线留痕也在：点名附加仓 commit。
+      // 读面留痕 = 去重的「纯报告豁免交付并回重评未关单」检查点：点名未并回的附加仓 commit 与仓路径。
       const afterRead = checkpointNotes(h.store);
-      expect(afterRead).toContain('交付血统越线，关单被拒');
+      expect(afterRead).toContain('纯报告豁免交付并回重评未关单');
       expect(afterRead).toContain(WORLD_DELIVERED);
+      expect(afterRead).toContain(WORLD_REPO);
+      // 读面不再向 core 提交注定被拒的关单尝试 ⇒ 「关单被拒」这条痕此刻还没落（它改由显式关单被拒时写）。
+      expect(afterRead).not.toContain('交付血统越线，关单被拒');
 
-      // 显式关单同样被拒（不因为换了入口就放宽）。
+      // 显式关单同样被拒（不因为换了入口就放宽）—— core 拒判路径留的越线痕在这里落：点名附加仓 commit。
       expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
       expect(phaseOf(h.store)).toBe('awaiting_review');
+      const afterRejectedClose = checkpointNotes(h.store);
+      expect(afterRejectedClose).toContain('交付血统越线，关单被拒');
+      expect(afterRejectedClose).toContain(WORLD_DELIVERED);
       const warnText = h.store
         .getState()
         .notices.filter((notice) => notice.level === 'warn')
