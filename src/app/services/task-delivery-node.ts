@@ -245,6 +245,36 @@ export type TaskDeliveryAuditWithBaseStale = TaskDeliveryAudit & {
 };
 
 /**
+ * 验收竞态的**重跑原因**（@since task_1798364379952_39 · 事故 task_1798359827164_21）。
+ *
+ * 事故形状（真机 2026-12-27 17:21 · task_1798359827164_21）：交付门禁跑合同验收命令的
+ *   **验收窗口**内 HEAD 挪了（收尾 WIP 提交落定 / worker 自行提交）⇒ 首跑结论判的是
+ *   **旧现场** ⇒ 本次验收结果作废 ⇒ 按最终提交态**重跑一次**再裁决。
+ *
+ * why 用固定文案：审计里要能一眼分辨「重跑是因为验收窗口内 HEAD 移动」与其它重跑
+ *   （偶发红复跑那条口径把两次运行嵌在同一条记录里，不改判定口径）。
+ */
+export const VERIFICATION_RERUN_HEAD_MOVED_REASON = 'HEAD moved during verification';
+
+/**
+ * 验收竞态重跑的留痕字段（@since task_1798364379952_39 · 事故 task_1798359827164_21）。
+ *
+ * 仅在**确有重跑**时出现（形状不变纪律：没重跑 ⇒ 键不出现，同 baseStale / sizeGuard）。
+ * why 必须留痕：重跑意味着「首跑的结论没算数」—— 父会话复核时得一眼看见「这次不是
+ *   首跑判红的，是验收窗口里 HEAD 挪了、按最终提交态重跑过」，否则误判与救回都无从追溯。
+ */
+export type TaskDeliveryAuditWithVerificationRerun = TaskDeliveryAudit & {
+  readonly verificationRerun?: {
+    /** 重跑原因（当前唯一取值：{@link VERIFICATION_RERUN_HEAD_MOVED_REASON}）。 */
+    readonly reason: string;
+    /** 验收窗口起点的 HEAD（合同命令执行**前**取的快照）。 */
+    readonly headBefore: string;
+    /** 验收窗口终点的 HEAD（合同命令执行**后**取的快照）。 */
+    readonly headAfter: string;
+  };
+};
+
+/**
  * 附加可写仓差量在审计里的形状（@since task_1797950282510_19）：仅声明过附加仓时
  * 出现 `extraRwChanges` 键，零改动也如实记 —— 审计形状不变纪律，同 typeCouplingSweep。
  */
@@ -411,6 +441,20 @@ function git(cwd: string, args: readonly string[], maxBuffer: number): Promise<s
 
 function nulLines(text: string): string[] {
   return text.split('\0').filter((item) => item.length > 0);
+}
+
+/**
+ * 当前 HEAD（验收窗口的边界快照用）。
+ *
+ * why 读不出就返回空串而不是抛：验收窗口边界判不了 ⇒ **不重跑**（判不了 ≠ 用重跑掩盖），
+ *   也不许把「读不出」变成整单失败（读不出时后续证据采集会照旧按既有口径处理）。
+ */
+async function readHeadCommit(cwd: string, maxBuffer: number): Promise<string> {
+  try {
+    return (await git(cwd, ['rev-parse', 'HEAD'], maxBuffer)).trim();
+  } catch {
+    return '';
+  }
 }
 
 // ── 附加可写仓（extra_rw_paths）交付时差量（@since task_1797950282510_19）────────────
@@ -1614,7 +1658,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     input: NodeTaskDeliveryReviewInput,
   ): Promise<TaskDeliveryReview & {
     readonly audit: TaskDeliveryAuditWithBaselineDrift & TaskDeliveryAuditWithBaseStale
-      & TaskDeliveryAuditWithObservedUntracked;
+      & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithVerificationRerun;
   }> => {
     const startedAt = new Date().toISOString();
     let contract: TaskDeliveryContract;
@@ -1659,6 +1703,12 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         : resolveTaskExecutionEnv(hostEnv, input.executionEnvironment),
       input.taskId,
     );
+    // ── 验收竞态守卫（@since task_1798364379952_39 · 事故 task_1798359827164_21）────────
+    //   验收窗口 = 合同命令执行**前后**各取一次 HEAD。窗口内 HEAD 挪了（收尾提交落定 /
+    //   worker 自行提交）⇒ 首跑结论判的是**旧现场** ⇒ 本次验收结果作废
+    //   ⇒ 按最终提交态**重跑一次**再裁决（重跑仍按合同判，判定口径一字不动）。
+    //   取不到 HEAD（空串）⇒ 判不了窗口边界 ⇒ 不重跑（判不了 ≠ 用重跑掩盖）。
+    const headBeforeVerification = await readHeadCommit(input.cwd, maxBuffer);
     for (const command of contract.verificationCommands) {
       // 合同命令失败 ⇒ 同环境自动复跑一次（偶发红留证；判定取第二次）。
       verification.push(await runContractCommand(
@@ -1669,6 +1719,39 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         maxBuffer,
         maxOutputChars,
       ));
+    }
+    const headAfterVerification = await readHeadCommit(input.cwd, maxBuffer);
+    let verificationRerun: TaskDeliveryAuditWithVerificationRerun['verificationRerun'];
+    if (
+      contract.verificationCommands.length > 0
+      && headBeforeVerification.length > 0
+      && headAfterVerification.length > 0
+      && headBeforeVerification !== headAfterVerification
+    ) {
+      // 首跑结论作废 ⇒ 按最终提交态重跑一次（同一现场、同一 env；判定取重跑结果）。
+      const rerunRecords: TaskDeliveryVerificationRecordWithKind[] = [];
+      for (const command of contract.verificationCommands) {
+        rerunRecords.push(await runContractCommand(
+          command,
+          input.cwd,
+          executionEnv,
+          timeoutMs,
+          maxBuffer,
+          maxOutputChars,
+        ));
+      }
+      // 用重跑结果替换首跑结果（位置不变：合同命令在前，内置检查在后）。
+      verification.splice(0, contract.verificationCommands.length, ...rerunRecords);
+      verificationRerun = {
+        reason: VERIFICATION_RERUN_HEAD_MOVED_REASON,
+        headBefore: headBeforeVerification,
+        headAfter: headAfterVerification,
+      };
+      logger(
+        `[task-delivery] 验收窗口内 HEAD 移动（${input.taskId}）：`
+          + `${headBeforeVerification.slice(0, 8)} → ${headAfterVerification.slice(0, 8)}`
+          + ` ⇒ 首跑结论作废，按最终提交态重跑一次`,
+      );
     }
 
     const baseCommit = input.baseCommit;
@@ -2165,7 +2248,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck
       & TaskDeliveryAuditWithExtraRwChanges & TaskDeliveryAuditWithDerivedScope
       & TaskDeliveryAuditWithWriteScopeAttribution & TaskDeliveryAuditWithPresetPathExclusions
-      & TaskDeliveryAuditWithSideEffectExclusions & TaskDeliveryAuditWithScopeDecisions & TaskDeliveryAuditWithVerificationEnvironment = {
+      & TaskDeliveryAuditWithSideEffectExclusions & TaskDeliveryAuditWithScopeDecisions & TaskDeliveryAuditWithVerificationEnvironment
+      & TaskDeliveryAuditWithVerificationRerun = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -2197,6 +2281,9 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         : {}),
       ...(whitespaceCheck ? { whitespaceCheck } : {}),
       ...(baseStale ? { baseStale } : {}),
+      // 验收竞态重跑（@since task_1798364379952_39）：仅在**确有重跑**时写键
+      //   （形状不变纪律：没重跑 ⇒ 键不出现，同 baseStale / sizeGuard）。
+      ...(verificationRerun ? { verificationRerun } : {}),
       // 验收环境自持（单 A · @since task_1798239073346_14）：**仅在补不齐时**写键
       //   （形状不变纪律：环境齐备 ⇒ 键永不出现）。判不了也要留痕：父会话复核时得一眼
       //   看见「这次不是这单做砸了，是现场没备齐」。
