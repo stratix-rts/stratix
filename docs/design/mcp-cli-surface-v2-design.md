@@ -1,0 +1,136 @@
+# MCP/CLI 表面 v2 设计：角色视图 + omakase 双通道
+
+> 状态：**设计稿，待 owner 评审**（评审通过后才拆实施任务）。
+> 作者：寻迹，2026-12-27。触发：owner「保持所有功能，把 MCP 数量砍一半」→「结合 CLI 想清楚 CLI/MCP 各给谁用」→「人类不用 CLI 也不用 MCP，它们都是给 Agent 的——但 Agent 有很多种：副驾和一堆 Worker」。
+> 实测基线：现役 MCP 87 工具（tools/list @7724，2026-12-27）。
+
+## 0. 一句话结论
+
+**MCP 87 → 并集约 20、单角色视图 ≤17；CLI 长出全量命令树作为 Agent 的零配置通道；人类只走看板/飞书（不在本设计范围内）。** 功能零损失：87 个旧工具逐一映射到新面，无删功能只有换形态。
+
+## 1. 消费者分型（谁在用什么）
+
+| Agent 角色 | 实例 | 通道 | 需要什么 | 不需要什么 |
+|---|---|---|---|---|
+| **编排者（copilot）** | 副驾/自动驾驶父会话 | MCP | mission/task 生命周期、dispatch、driver、delivery 结算、steer、探针——**编排决策面** | 域工具细节（camera 焦点等） |
+| **执行 Worker** | 垒青/试墨/执矩/照野/试锋/dsh | MCP | 领单、心跳、进度提问、交卷——**运行时最小面** | 编排面（cancel 别人、merge 交付——**最小权限缺口**，现在能看到） |
+| **域 Worker**（美术/世界工种） | 未来 character/world 工种 | MCP | camera/character/world/vision **域面** | 编排面 |
+| **纯 Shell Agent** | 任何只有 shell 的 agent | CLI | `stratix <域> <动词>` 全量镜像——**零配置入门面** | — |
+| **人类** | owner | 看板 + 飞书 | ——（不在本设计范围） | 不用 CLI 也不用 MCP |
+
+**消费者分析的核心结论**：MCP 的纪律是「少而正交」（模型无渐进学习，全量 schema 常驻上下文，选择靠一次前向推理）；CLI 的纪律是「全而分层」（人/agent 可查 `--help`、可犯错重试，git 160+ 子命令是先例）。**两者不是镜像，是同一能力模型的两条传输通道。**
+
+## 2. 病根诊断
+
+现役 87 工具 = 服务内部模块结构**一比一泄漏**成模型上下文：
+- `task_*` 19 个、`mission_*` 13 个：同域动词各起一个工具（内部域 ≠ 模型决策单元）；
+- 31 个单件长尾（label/eval/usage/registry…）：低频能力与高频编排同权重摆在模型面前；
+- 角色无视图：worker 能看到 delivery_merge/cancel 他人任务（最小权限缺口 + 上下文浪费）。
+
+## 3. 目标面设计
+
+### 3.1 形态规范：域级单工具 + action 枚举
+
+同域动词合并为「单工具 + `action` 枚举 + 按 action 校验的参数」。理由：
+- 模型选择精度：19 个相近名（task_cancel/task_fail/task_pull）比 1 个工具 + 清晰枚举更易选混；
+- 上下文成本：87 份 schema 常驻每会话 → 合并后大幅下降；
+- 先例：OpenClaw 自身 message 工具即 action 枚举形态。
+
+### 3.2 MCP 并集（20 个域工具，各角色取子视图）
+
+#### 编排视图（copilot，17 个）
+
+| # | 新工具 | action 枚举 | 收编旧工具 |
+|---|---|---|---|
+| 1 | `stratix_mission` | create/confirm/decompose/dualtrack/checkpoint/complete/cancel/halt/reopen/withdraw/update/status/ready | mission_* 13 个 |
+| 2 | `stratix_task`（编排面） | enqueue/assign/approve/reject/cancel/steer/discard_delivery/list/status/result/events/wait/attach_link/question | task_* 14 个（编排动词） |
+| 3 | `stratix_pipeline` | create/advance/query | pipeline_* 3 |
+| 4 | `stratix_program` | create/advance/get | program_* 3 |
+| 5 | `stratix_goal` | propose/advance/get | goal_* 3 |
+| 6 | `stratix_project` | register/list/update/archive | project_* 4 |
+| 7 | `stratix_session` | fork/get/interrupt/list/resume | session_* 5 |
+| 8 | `stratix_driver` | claim/status | driver_* 2 |
+| 9 | `stratix_dispatch` | policy_get/policy_set | dispatch_* 2 |
+| 10 | `stratix_release` | deploy/drift | release_* 2 |
+| 11 | `stratix_delivery` | merge/unmerged | delivery_merge + unmerged_deliveries |
+| 12 | `stratix_executor` | probe/verify | executor_* 2 |
+| 13 | `stratix_team` | bootstrap/create | team_* 2 |
+| 14 | `stratix_context` | append/compact/get | context_* 3 |
+| 15 | `stratix_observe` | registry/capability_get/queue_status/reconcile_report/usage_list/copilot_status | registry/capability_get/queue_status/reconcile_report/usage_list/copilot_status 6 |
+| 16 | `stratix_admin` | label_define/worker_profile_set/eval_confirm/dualtrack_synthesize/review_submit/escalate_report | label/worker_profile/eval/dualtrack/review/escalate 6 |
+| 17 | `stratix_vision` | describe | vision_describe（副驾看图复核也用） |
+
+#### Worker 运行时视图（2 个核心 + 域选配）
+
+| # | 新工具 | action 枚举 | 收编旧工具 |
+|---|---|---|---|
+| W1 | `stratix_work` | claim/heartbeat/status(self)/complete/fail | task_claim/task_heartbeat/task_status(self)/task_complete/task_fail |
+| W2 | `stratix_task_ask_progress` | ——（语义独立：暂停+向 owner 提问，保留独立工具） | task_ask_progress |
+| W3+ | 域选配（按工种发放）：`stratix_camera`（center/enter_overview/exit_overview/focus_unit）、`stratix_character`（create/edit/delete）、`stratix_world`（snapshot） | 各自 action | camera_* 4、character_* 3、world_snapshot |
+
+Worker 视图标准发放 = **2 个**；域工种 +最多 3 个。**worker 不再看到任何编排工具（最小权限修复）。**
+
+#### 汇总
+
+- MCP 工具**并集 = 22**（编排 17 + work 2 + ask 1 + 域 3 类）；
+- copilot 视图 17、worker 标准视图 2、域工种 ≤6；
+- 87 → 22 并集（**-75%**），单角色所见 ≤17（**-80%**）——超过「砍一半」目标。
+
+### 3.3 CLI：全量命令树（Agent 零配置通道 + 人类可读）
+
+`stratix <域> <动词> [参数]`，与 MCP **同一动词词表**（单一能力模型，两条传输通道）：
+
+```
+stratix mission create|confirm|status|...
+stratix task pull          # worker 零配置领单（omakase 入口：装二进制→领单→干活）
+stratix task status|output|ask ...
+stratix board              # 人类可读的看板摘要（唯一面向「人眼」的命令）
+stratix serve              # 起服务
+```
+
+- CLI 面可以**全量**（可 `--help`、可试错、按域分层学习——git 先例）；MCP 面保持最小。两者不互为镜像；
+- Shell-only agent 的完整工作流：`npm i -g stratix && stratix task pull`——零 MCP 配置。
+
+### 3.4 REST：内部结算面
+
+`delivery_merge` 的重活、审计 ledger、孤儿结算等**只被服务自身/父会话基础设施调用**的部分走 REST 直调，不再以任何 Agent 面出现（MCP/CLI 都不留）。
+
+## 4. 实现机制
+
+1. **角色解析**：服务端已有 bearer-auth + driver 身份基础设施；`tools/list` 按 caller 角色过滤（copilot/worker/域工种三档），未识别 caller = worker 最小视图（安全缺省）；
+2. **action 校验**：服务端按 action 分派到既有内部处理函数（87 个旧实现原样保留为内部函数，只是不再一一暴露）；
+3. **兼容视图**：迁移期保留 `stratix_legacy_*` 兼容视图（默认关闭，显式开启给未迁移消费者），0.3.0 删除；
+4. **门禁重写**：MCP-TOOL-MATRIX、agent-compat-matrix、registry.test 从映射表重新生成（映射表是唯一事实源，测试由它派生）。
+
+## 5. 迁移顺序
+
+| 阶段 | 内容 | 出口条件 |
+|---|---|---|
+| P1 | 本设计文档 owner 评审通过 | 映射表无异议 |
+| P2 | 服务端实现域工具 + 角色过滤 + legacy 兼容视图；全量回归 | 旧消费者在兼容视图上全绿 |
+| P3 | 消费者迁移：副驾（本会话）+ 自动驾驶会话切新面；worker 模板改 `stratix_work` | 调用点零 legacy 残留（grep 门禁） |
+| P4 | 默认视图切换为角色视图；发布 0.2.0 | 真装 boot + 弱模型选工具实测达标 |
+| P5 | 删除 legacy 视图（0.3.0） | 无消费者 |
+
+## 6. 风险与缓解
+
+| 风险 | 缓解 |
+|---|---|
+| 弱模型（qwen 车道）对 action 枚举选择不准 | 弱模型车道实测选工具准确率；不达标 ⇒ 高频域（task/work）保留细分工具，只合并长尾 |
+| 巨 schema 体积 | 平铺公共参数 + action 专属参数进 description；必要时 anyOf 分 action schema |
+| 迁移期消费者踩空 | 兼容视图兜底 + 消费者全在自己手里（副驾/自动驾驶协同 flip） |
+| 门禁重写工作量（500+ 用例） | 映射表派生生成测试骨架，人工只补语义断言 |
+
+## 7. 功能零损失验收（硬标准）
+
+- 87 个旧工具**逐一**在映射表中标注去向（本文 §3.2 已全覆盖，实施时逐条对账）；
+- 每个旧能力在新面可达成同等效果（端到端用例由映射表派生）；
+- 角色视图越权测试：worker 视图调用编排 action 必须被拒；
+- 干净安装 boot + registry 真装双形态验收（0.1.5 教训入发版纪律）。
+
+## 8. 待 owner 裁决点
+
+1. §3.2 的 20 个域工具切分粒度是否认可（尤其 `stratix_observe`/`stratix_admin` 两个聚合桶）；
+2. worker 视图是否接受「2 个核心工具」的极简形态（现状 worker 视图 ≈ 8 个）；
+3. 兼容视图的存续期（本设计：0.2.0 引入、0.3.0 删除）；
+4. CLI 是否进 0.2.0（工作量第二大头；也可 P3 单独立项）。
