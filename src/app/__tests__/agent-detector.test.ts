@@ -36,7 +36,6 @@ import {
 } from '../services/cli-transport';
 
 const APP_DIR = path.join(__dirname, '..');
-const MAIN_ENTRY = path.join(APP_DIR, 'main', 'main-entry.ts');
 const ELECTRON_MAIN = path.join(APP_DIR, '..', 'electron', 'main.ts');
 const ELECTRON_PRELOAD = path.join(APP_DIR, '..', 'electron', 'preload.ts');
 
@@ -464,7 +463,11 @@ describe('检测结果 → WorldState.detectedAgents', () => {
 });
 
 // ============================================================================
-// 5. 接线守门（electron / 渲染入口跑不到的部分，读源码断言）
+// 5. 接线守门（electron 侧读源码断言）
+//    @since task_1798411261846_5（拆仓 B-1 组）：组合根 src/app/main/main-entry.ts
+//    已随 world 面副本迁出本仓（world 仓有逐字正本）⇒「正式入口订阅检测并写进
+//    core 状态」那条随被测对象退役；electron 主进程 / preload 两条守的仍是本仓
+//    物化出来的 electron 面，仍有效。
 // ============================================================================
 
 describe('接线守门：主进程探测 → IPC → 渲染层并入状态', () => {
@@ -483,11 +486,7 @@ describe('接线守门：主进程探测 → IPC → 渲染层并入状态', () 
     expect(source).toContain("'agent:detected:snapshot'");
   });
 
-  test('正式入口订阅检测并写进 core 状态', () => {
-    const source = fs.readFileSync(MAIN_ENTRY, 'utf-8');
-    expect(source).toContain('agentDetection');
-    expect(source).toContain('setDetectedAgents');
-  });
+  // 「正式入口订阅检测并写进 core 状态」已随组合根迁出本仓退役（见本节头注）。
 });
 
 // ============================================================================

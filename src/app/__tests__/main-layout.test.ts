@@ -16,10 +16,8 @@ import * as path from 'path';
 
 // 入口 HTML 住在站点根（task_122）：从 src/app/__tests__ 上溯三层到项目根。
 const MAIN_HTML = path.join(__dirname, '..', '..', '..', 'index.html');
-const MAIN_ENTRY = path.join(__dirname, '..', 'main', 'main-entry.ts');
 
 const html = fs.readFileSync(MAIN_HTML, 'utf-8');
-const entry = fs.readFileSync(MAIN_ENTRY, 'utf-8');
 
 /** 取某个 id 选择器的规则体（拿不到就返回空串，交给断言去暴露）。 */
 function ruleFor(selector: string): string {
@@ -61,7 +59,8 @@ describe('正式入口的 RTS 悬浮骨架', () => {
     expect(battlefieldAt).toBeLessThan(hudSideAt);
   });
 
-  test('Phaser 以 Scale.RESIZE 跟随容器（全屏容器变尺寸时场景跟着 resize）', () => {
-    expect(entry).toMatch(/scale:\s*\{[^}]*mode:\s*Phaser\.Scale\.RESIZE/);
-  });
+  // 「Phaser 以 Scale.RESIZE 跟随容器」这条钉的是**入口装配脚本**
+  //   （src/app/main/main-entry.ts）—— 它已随 world 面副本迁出本仓
+  //   （@since task_1798411261846_5，world 仓有逐字正本）⇒ 随被测对象退役；
+  //   上面四条守的是仓根 index.html 的骨架，骨架仍在本仓、仍有效。
 });
