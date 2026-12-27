@@ -25,7 +25,11 @@
  */
 
 import { resetBus } from '../../core/bus';
-import { createMissionManager, missionDispositionForFailedTask } from '../../core/mission';
+import {
+  createMissionManager,
+  encodeFailedDeliveryEnvelope,
+  missionDispositionForFailedTask,
+} from '../../core/mission';
 import { createStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type { CharacterView, DetectedAgent, WorldState } from '../../core/types';
@@ -73,6 +77,13 @@ interface HarnessOptions {
   readonly headCommit: string;
   readonly changes: readonly string[];
   readonly events: readonly TransportEvent[];
+  /**
+   * 传输体**永不收尾**（模拟失联探测那条路：任务一直 running，判死由外部直投）。
+   *
+   * why 需要它：失联探测判死**不经**执行环的失败收尾 ⇒ 执行环的换乘表拿不到交付事实
+   *   （真机 task_1798406627999_3）⇒ 判据的交付状态维输入恒为 `unknown`。
+   */
+  readonly hang?: boolean;
 }
 
 function makeHarness(options: HarnessOptions) {
@@ -95,6 +106,11 @@ function makeHarness(options: HarnessOptions) {
   const missionReports: TaskPersistRecord[] = [];
   const createTransport: TaskTransportFactory = () => ({
     spawn: async function* spawn() {
+      if (options.hang) {
+        // 传输体永不收尾 ⇒ 任务一直 running（等外部判死）。
+        await new Promise<void>(() => undefined);
+        return;
+      }
       yield* options.events;
     },
   });
@@ -173,6 +189,10 @@ function makeHarness(options: HarnessOptions) {
     missionReassign: missionManager,
     workspaceLifecycle,
     cwdProvider: () => '/tmp/project-root',
+    // 关停不做受控收尾（既有测试旋钮）：本文件有「传输体永不收尾」的用例 ⇒ 受控收尾会
+    //   等 abort 预算到期（秒级），把用例拖慢并留下未收净的定时器。
+    //   why 安全：本文件的用例要么已终态、要么本来就钉「判死由外部直投」⇒ 不依赖收尾面。
+    serviceStopDrainEnabled: false,
   };
   const service = createTaskService(deps);
   const stop = service.start();
@@ -301,6 +321,67 @@ describe('failed ⇒ 编组任务 cancelled（mission_32 · 真机形状回归�
       expect(checkpoints.some((entry) => entry.note.includes('rate_limited'))).toBe(true);
       expect(checkpoints.some((entry) => entry.note.includes('dde260dbac18484a171ce0aea5f12ebb92be4ad4'))).toBe(true);
       expect(h.missionReports).toHaveLength(0);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('失联判死路径（外部直投判死 + 失败原因带交付事实信封）+ 工作区有未提交改动 ⇒ 编组 hold 不连坐（@since task_1798409510735_1）', async () => {
+    // 真机形状（task_1798406627999_3 · mission_1798403314022_24）：失联探测 05:46:34 判死时，
+    //   worker 的完整单提交 3d0fa2c8 **还没落**（提交时刻 05:49:08）⇒ 那一刻的成果形态是
+    //   **工作区未提交改动** ⇒ 提交级判据（head ≠ base）恒假 ⇒ 只看提交的 hold 档不可达。
+    //   本用例模拟那条路：执行环**没收尾**（不经失败收尾 ⇒ 换乘表恒空），判死由外部直投，
+    //   失败原因里带着判死前取到的交付事实信封（工作区有 3 处未提交改动）。
+    const h = makeHarness({ headCommit: BASE_COMMIT, changes: [], events: [], hang: true });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('running');
+
+      const reason =
+        `空闲超时：失联探测判定 timeout（最后活动=1798407374637，判定时刻=1798407994001，任务=${task!.id}）\n` +
+        encodeFailedDeliveryEnvelope({
+          state: 'none',
+          headCommit: BASE_COMMIT,
+          baseCommit: BASE_COMMIT,
+          dirtyPaths: 3,
+        });
+      h.manager.failTask(task!.id, reason);
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('failed');
+      // 相位断言落在**编组相位**上：留原相位（hold，可重派），不是墓碑。
+      const mission = h.store.getState().missions[0];
+      expect(mission?.phase).toBe('running');
+      expect(mission?.phase).not.toBe('cancelled');
+      // 取消审计链不许出现（没连坐 ⇒ 不许留「取消（cancelled）」的账）。
+      const cancelAudit = (mission?.checkpoints ?? []).find((entry) =>
+        entry.note.includes('取消（cancelled）：来源=task-failed'));
+      expect(cancelAudit).toBeUndefined();
+      // 宿主那一侧没被叫去落相位（hold 档只留痕，不收尾）。
+      expect(h.missionReports).toHaveLength(0);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('失联判死路径 + 零 WIP（失败原因不带信封）⇒ 行为逐字不变（编组照旧连坐 cancelled）', async () => {
+    // 反向钉子：判死那一拍工作区**没有任何东西** ⇒ 既有连坐口径一个字不变
+    //   （idle_timeout ⇒ 通道病连坐 cancelled；真机 mission_1798403314022_24 就是这个结局）。
+    const h = makeHarness({ headCommit: BASE_COMMIT, changes: [], events: [], hang: true });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('running');
+
+      h.manager.failTask(
+        task!.id,
+        `空闲超时：失联探测判定 timeout（最后活动=1798407374637，判定时刻=1798407994001，任务=${task!.id}）`,
+      );
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('failed');
+      expect(h.store.getState().missions[0]?.phase).toBe('cancelled');
     } finally {
       h.stop();
     }

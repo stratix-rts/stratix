@@ -237,7 +237,10 @@ import {
   PROBE_SWEEP_INTERVAL_DEFAULT_MS,
   type LostContactEvent,
 } from './probe-dispatch';
-import { createLostContactTimeoutDispositionNode } from './probe-dispatch-disposition';
+import {
+  createLostContactTimeoutDispositionNode,
+  createWorkspaceDeliveryEnvelopeReader,
+} from './probe-dispatch-disposition';
 import {
   createRetainedWorkspaceReclaimer,
   isTerminalTaskStatus,
@@ -1753,6 +1756,12 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       // 检查点留痕走编组写面的既有静默口（service 构造先于本块 ⇒ 闭包直接可用；
       //   留痕失败只在节点内部 warn，不挡处置）。
       checkpoint: (missionId, note) => service.mission.checkpointMission(missionId, note),
+      // 交付事实读口（@since task_1798409510735_1）：判死**前**读工作区（提交 + 未提交改动），
+      //   事实随失败原因带下去 ⇒ 编组相位的判据在失联判死路径上拿得到交付事实
+      //   ⇒ P3-R2 的 hold 档（idle_timeout + 非空 WIP ⇒ 不连坐）在这条路径上可达
+      //   （真机 mission_1798403314022_24：判死时 worker 的成果还没提交，只有工作区脏改动）。
+      //   读不出来（null）⇒ 不带事实 ⇒ 判据落回既有口径（逐字不变）。
+      readDeliveryEnvelope: createWorkspaceDeliveryEnvelopeReader({ dataDir: options.dataDir }),
       policy: schedule.timeoutDisposition === 'reassign' ? 'reassign' : 'fail',
       logger,
     });

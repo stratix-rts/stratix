@@ -293,6 +293,12 @@ import {
   // @since task_1797854573942_16：failed 任务的编组相位判据（分类码维 + **交付状态维**）——
   //   判据单一出处（core 侧 failed-delivery-disposition.ts）；本模块只做分流与留痕，不另抄一份判据。
   failedDeliveryState,
+  // @since task_1798409510735_1：失败原因里的**交付事实信封**（失联判死那条路把判死前
+  //   取到的工作区事实随失败原因带下来）⇒ 换乘表空时的兜底事实来源。
+  //   why 需要它：失联判死**不经**本模块的失败收尾 ⇒ 换乘表（failedDeliveryStates）恒空
+  //   ⇒ 判据的交付状态维输入恒为 `unknown` ⇒ P3-R2 的 hold 档在那条路径上恒不可达
+  //   ⇒ 编组被连坐烧成 `cancelled`（真机 mission_1798403314022_24）。
+  failedDeliveryFactsFromFailureOutput,
   isOperationalFailureCodeExtended,
   missionDispositionForFailedTask,
   RATE_LIMITED_FAILURE_CODE,
@@ -10350,6 +10356,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         deliveryState,
         deliveryGateFailureCode: record.failedDelivery?.gateFailureCode ?? null,
         deliveryHasContent: record.failedDelivery?.hasContent ?? null,
+        // 工作区非空痕迹（@since task_1798409510735_1）：失联判死那一刻成果可能**还没提交**
+        //   （真机：判死 05:46:34 / 提交 05:49:08）⇒ 只看提交级的 hold 档在那条路径上恒不可达。
+        //   没有这条事实（既有调用方）⇒ null ⇒ 判据逐字不变。
+        workspaceHasChanges: record.failedDelivery?.workspaceHasChanges ?? null,
       });
       // 崩溃改判档（既有）单独认出来：那一档的留痕文案与落点都在组合根（onMissionSettled），
       //   本单新增的「快照已成形」档走的是另一条路（端口直写相位 + 本单自己的留痕）。
@@ -10734,11 +10744,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 交付事实（@since task_1797854573942_16）：换乘一次，取走即删（不留残留）。
         const failedDeliveryFacts = failedDeliveryStates.get(event.task.id) ?? null;
         failedDeliveryStates.delete(event.task.id);
+        // 交付事实兜底（@since task_1798409510735_1）：换乘表空 ⇒ 从**失败原因里的交付事实
+        //   信封**解出来（失联判死那条路不经本模块的失败收尾 ⇒ 换乘表恒空 ⇒ 判据的交付状态维
+        //   输入恒为 `unknown` ⇒ hold 档不可达 ⇒ 编组被连坐烧成 `cancelled`；
+        //   真机 mission_1798403314022_24：判死时 worker 的成果还没提交，只有工作区脏改动）。
+        //   两处都没有 ⇒ 事实判不了（null）⇒ 判据落回既有口径（逐字不变）。
+        const deliveryFacts = failedDeliveryFacts
+          ?? failedDeliveryFactsFromFailureOutput(event.task.output);
         persist(taskEventToRecord(event.task));
         settle({
           ...taskEventToRecord(event.task),
           ...(failureReviewReason ? { failureReviewReason } : {}),
-          ...(failedDeliveryFacts ? { failedDelivery: failedDeliveryFacts } : {}),
+          ...(deliveryFacts ? { failedDelivery: deliveryFacts } : {}),
         }, 'task_failed');
         return;
       }

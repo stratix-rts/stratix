@@ -11,6 +11,7 @@
 
 export * from './dualtrack';
 export * from './failed-delivery-disposition';
+export * from './failed-delivery-envelope';
 export * from './lineage';
 export * from './machine';
 export * from './manager';
