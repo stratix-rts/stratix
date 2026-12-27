@@ -78,8 +78,13 @@ const REAL_ENGINES_RANGE = new URL('../lib/engines-range.mjs', import.meta.url);
  * 起服务前防漂移（task_1798329199353_1）的 git **进程内 mock**：经源码替换接到
  * warnIfCheckoutDrift(git) 的注入点 —— 不 spawn 真 git、绝不连网。
  *   · 场景 = 环境变量 SGV_DRIFT_GIT（缺省 in-sync）：behind / ahead / diverged / count-fail /
- *     fetch-fail / fetch-timeout / git-missing / rev-parse-fail / throw / not-a-checkout / bare-repo；
+ *     fetch-fail / fetch-timeout / git-missing / rev-parse-fail / throw / not-a-checkout / bare-repo /
+ *     nested-in-other-repo；
  *     不在表里的名字按「hash 不一致且计数 0\t0」处理（方向未知）。
+ *   · 归属探测（git rev-parse --is-inside-work-tree --show-prefix，两行输出）缺省回 `true` + 空行
+ *     （沙箱 root 即检出根）；nested-in-other-repo 回 `true` + `deploy/`（部署目录嵌在别的仓里 /
+ *     检出内子目录）；bare-repo 回 `false` + 空行；not-a-checkout 回 exit 128（非 git 目录）。
+ *     形态取自 git 2.56 真实输出（本文件的真 git 用例钉住）。
  *   · 调用过的 argv 逐条追加到 SGV_DRIFT_GIT_LOG（JSON 行），用例据此断言「只发过哪些 git 命令」。
  *   · 两个 hash 取自事故现场（autopilot 检出 reflog：05:51 那次漂移的两侧）。
  * 注意：这段源码经函数替换注入沙箱启动器（`$` 不敏感）；写法保持 ES5 风格，沙箱 .cjs 直跑。
@@ -107,10 +112,11 @@ const DRIFT_GIT_MOCK = [
   '    }',
   "    return { status: 0, stdout: '', stderr: '' };",
   '  }',
-  "  if (args[0] === 'rev-parse' && args[1] === '--is-inside-work-tree') {",
+  "  if (args[0] === 'rev-parse' && args[1] === '--is-inside-work-tree' && args[2] === '--show-prefix') {",
   "    if (scenario === 'not-a-checkout') { return { status: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git\\n' }; }",
-  "    if (scenario === 'bare-repo') { return { status: 0, stdout: 'false\\n', stderr: '' }; }",
-  "    return { status: 0, stdout: 'true\\n', stderr: '' };",
+  "    if (scenario === 'bare-repo') { return { status: 0, stdout: 'false\\n\\n', stderr: '' }; }",
+  "    if (scenario === 'nested-in-other-repo') { return { status: 0, stdout: 'true\\ndeploy/\\n', stderr: '' }; }",
+  "    return { status: 0, stdout: 'true\\n\\n', stderr: '' };",,,
   '  }',
   "  if (args[0] === 'rev-parse') {",
   "    if (scenario === 'rev-parse-fail') {",
@@ -193,6 +199,35 @@ function makeRealGitSandbox({ behind = 2 } = {}) {
   }
 }
 
+/**
+ * 「外层无关仓」替身（R2 归属收紧用例，task_1798330374565_4）：一个自带 origin（本地裸仓，零联网）
+ * 的普通检出；部署目录（沙箱）建在它的子目录 deploy/ 下且自身没有 .git —— git 向上走查会摸到它。
+ * 它从未 fetch 过 ⇒ refs/remotes/ 下空空如也：启动器若对**别人的 origin** 发了 fetch，
+ * refs/remotes/origin/master 与 .git/FETCH_HEAD 就会凭空出现（用例据此断言「没动别人的仓」）。
+ */
+function makeUnrelatedParentRepo() {
+  const parent = mkdtempSync(path.join(tmpdir(), 'sgv-parent-'));
+  const originDir = mkdtempSync(path.join(tmpdir(), 'sgv-parent-origin-'));
+  const cleanup = () => {
+    removePath(parent);
+    removePath(originDir);
+  };
+  try {
+    runGit(originDir, ['init', '--bare', '-q']);
+    runGit(originDir, ['symbolic-ref', 'HEAD', 'refs/heads/master']);
+    runGit(parent, ['init', '-q']);
+    runGit(parent, ['symbolic-ref', 'HEAD', 'refs/heads/master']);
+    writeFileSync(path.join(parent, 'README.txt'), 'unrelated parent repo\n');
+    runGit(parent, ['add', 'README.txt']);
+    runGit(parent, ['commit', '-q', '-m', 'parent c0']);
+    runGit(parent, ['remote', 'add', 'origin', originDir]);
+    return { parent, originDir, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
 /** 进程内 mock 的调用账本（SGV_DRIFT_GIT_LOG）：read() 返回逐条 argv。 */
 function driftGitCalls(root) {
   const logPath = path.join(root, 'drift-git-calls.log');
@@ -222,6 +257,8 @@ function memoryHeadroomOk() {
 /**
  * 构造最小「仓库替身」：真启动器源码（import 行换 require、root 指向沙箱）+
  * 门禁步骤替身 + 网关 src/dist 对（可控 mtime）+ @stratix 软链族 + 可选的 gateway dist 入口探针。
+ * parentDir 给定时：沙箱不新建临时目录，而是建在 parentDir/deploy/ 下（「部署目录嵌在别的仓里」
+ * 的替身：沙箱自身没有 .git，git 向上走查会摸到外层仓）；返回的 root 仍是沙箱根（调用方负责清理）。
  * 门① npm.sh / 门③ check-python-selftests.mjs 恒 0；门② 由用例决定装「恒 0 替身」
  * 还是「真实指纹门」（复制仓库实现，对沙箱 src 算真指纹）。
  *
@@ -241,8 +278,9 @@ function makeSandboxRepo({
   appSrcNewerThanDist = false,
   packageSrcNewerThanDist = false,
   realGit = false,
+  parentDir = null,
 } = {}) {
-  const root = mkdtempSync(path.join(tmpdir(), 'sgv-guard-'));
+  const root = parentDir ? path.join(parentDir, 'deploy') : mkdtempSync(path.join(tmpdir(), 'sgv-guard-'));
   const scriptsDir = path.join(root, 'scripts');
   const srcDir = path.join(root, 'src', 'stratix-gateway');
   const distDir = path.join(root, 'dist', 'stratix-gateway');
@@ -929,6 +967,9 @@ test(
 // 起服务前防漂移（task_1798329199353_1）：warn-and-continue，不是门。三形状 + 方向变体 + 静态钉 +
 // 取证模式 + 真 git 本地裸仓。既有断言零删零弱化，以下为新增钉。
 // git 调用全部走进程内 mock（DRIFT_GIT_MOCK），绝不真连网；真 git 用例的 origin 是本地裸仓。
+// R2 重收（task_1798330374565_4）：仓库归属收紧 —— `git rev-parse --is-inside-work-tree --show-prefix`
+// 答「在工作区内」且「相对仓库顶层的路径为空」才算本检出根；嵌在别的仓里 / 检出内子目录 / 裸仓 /
+// 非 git 目录一律静默、连 fetch 都不发（不碰别人的 origin）。
 // ---------------------------------------------------------------------------
 
 test(
@@ -949,7 +990,7 @@ test(
       assert.deepEqual(
         calls.read(),
         [
-          ['rev-parse', '--is-inside-work-tree'],
+          ['rev-parse', '--is-inside-work-tree', '--show-prefix'],
           ['fetch', 'origin', 'master'],
           ['rev-parse', 'HEAD', 'origin/master'],
         ],
@@ -992,7 +1033,7 @@ test(
       assert.deepEqual(
         calls.read(),
         [
-          ['rev-parse', '--is-inside-work-tree'],
+          ['rev-parse', '--is-inside-work-tree', '--show-prefix'],
           ['fetch', 'origin', 'master'],
           ['rev-parse', 'HEAD', 'origin/master'],
           ['rev-list', '--left-right', '--count', 'HEAD...origin/master'],
@@ -1048,7 +1089,7 @@ test(
   '防漂移形状③：取不到 origin ⇒ fail-open —— fetch 失败 / 超时 / git 缺失 / rev-parse 失败 / 对账抛异常 都不拒起、不误报漂移警告',
   { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
   () => {
-    // 探测（rev-parse --is-inside-work-tree）先于 fetch：是 git 检出但取不到 origin 才提示。
+    // 探测（rev-parse --is-inside-work-tree --show-prefix）先于 fetch：是本检出根但取不到 origin 才提示。
     const cases = [
       {
         scenario: 'fetch-fail',
@@ -1058,7 +1099,7 @@ test(
       { scenario: 'fetch-timeout', note: /git fetch origin master：spawnSync git ETIMEDOUT/, gitCalls: 2 },
       {
         scenario: 'git-missing',
-        note: /git rev-parse --is-inside-work-tree：spawnSync git ENOENT/,
+        note: /git rev-parse --is-inside-work-tree --show-prefix：spawnSync git ENOENT/,
         gitCalls: 1,
       },
       {
@@ -1099,12 +1140,18 @@ test(
 );
 
 test(
-  '防漂移非 git 检出 ⇒ 静默：裸文件部署 / 解包目录 / 裸仓 不提示、不警告、不发 fetch，照常 spawn',
+  '防漂移仓库归属 ⇒ 非本检出根静默：裸文件部署 / 解包目录 / 裸仓 / 嵌在别的仓里的目录 不提示、不警告、不发 fetch，照常 spawn',
   { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
   () => {
     // 先例 maybe_warn_stale_source_version 对非 git 目录的口径是静默跳过：这种目录没有 origin 可对账，
     // 每次启动刷一行「无法对账」是噪音。注意与「git 坏了」区分（git-missing 仍要提示，见形状③）。
-    for (const scenario of ['not-a-checkout', 'bare-repo']) {
+    //
+    // R2 收紧（task_1798330374565_4）：归属判定从「只看 --is-inside-work-tree」收紧成「在工作区内 且
+    // --show-prefix 为空（root 自己就是仓库顶层）」。
+    // 嵌在别的仓里的目录（nested-in-other-repo）git 向上走查也答「在检出内」，R1 那版会把它当成检出：
+    // 对**别人的 origin** 发 fetch、拿别人的 HEAD 来比（假警告 / 假一致）。先例 R1→R2 收紧
+    // （task_1797622832672_7）踩过同一个坑；本机 worker 的 TMPDIR 正好落在 workspace 仓内，取证实跑复现。
+    for (const scenario of ['not-a-checkout', 'bare-repo', 'nested-in-other-repo']) {
       const { root, launcherPath } = makeSandboxRepo({ entryExists: true });
       const calls = driftGitCalls(root);
       try {
@@ -1113,11 +1160,11 @@ test(
         });
         assert.equal(result.status, 0, `[${scenario}] 照常启动；stderr=${result.stderr}`);
         assert.match(result.stdout, /spawn-target-probe/, `[${scenario}] 照常 spawn`);
-        assert.doesNotMatch(result.stdout + result.stderr, /漂移|无法对账/, `[${scenario}] 非 git 检出必须静默`);
+        assert.doesNotMatch(result.stdout + result.stderr, /漂移|无法对账/, `[${scenario}] 非本检出根必须静默`);
         assert.deepEqual(
           calls.read(),
-          [['rev-parse', '--is-inside-work-tree']],
-          `[${scenario}] 只发一次探测，连 fetch 都不发`
+          [['rev-parse', '--is-inside-work-tree', '--show-prefix']],
+          `[${scenario}] 只发一次探测，连 fetch 都不发（不得动别人的 origin）`
         );
       } finally {
         removePath(root);
@@ -1126,7 +1173,7 @@ test(
   }
 );
 
-test('防漂移静态钉：调用在门⑥之后、「启动 gateway…」与 spawn 之前；函数体内无 process.exit；git 子命令只有 fetch + 三条只读查询', () => {
+test('防漂移静态钉：调用在门⑥之后、「启动 gateway…」与 spawn 之前；函数体内无 process.exit；git 子命令只有 fetch + 三条只读查询；归属探测 = --is-inside-work-tree + --show-prefix 两行一起判', () => {
   const callAt = SCRIPT_SOURCE.indexOf('\nwarnIfCheckoutDrift();');
   const gate6At = SCRIPT_SOURCE.indexOf("'⑥ src 树产物守卫'");
   const startLineAt = SCRIPT_SOURCE.indexOf('通过，启动 gateway…');
@@ -1161,6 +1208,23 @@ test('防漂移静态钉：调用在门⑥之后、「启动 gateway…」与 sp
     subcommands,
     ['rev-parse', 'fetch', 'rev-parse', 'rev-list'],
     '防漂移只许 探测 + fetch + rev-parse + rev-list（绝不 pull / checkout / reset / push）；探测必须排在 fetch 之前'
+  );
+  // 归属探测（R2 收紧，task_1798330374565_4）：必须「--is-inside-work-tree --show-prefix」两行一起判
+  //（只看 inside：嵌在别的仓里的目录也答 true ⇒ 拿别人的 HEAD / origin 来比；只看 prefix：裸仓里也是
+  // 空行 ⇒ 误当检出根）；且必须排在 fetch 之前 —— 不是本检出根就连 fetch 都不发。
+  assert.match(
+    section,
+    /git\(\['rev-parse', '--is-inside-work-tree', '--show-prefix'\]\)/,
+    '归属探测必须一次问全 --is-inside-work-tree 与 --show-prefix'
+  );
+  const probeAt = section.indexOf("git(['rev-parse', '--is-inside-work-tree', '--show-prefix'])");
+  const fetchAt = section.indexOf("git(['fetch', 'origin', 'master'])");
+  assert.ok(probeAt > -1 && fetchAt > probeAt, '归属探测必须排在 fetch 之前');
+  // 两个答案都要参与判定（少看一个就会把「非本检出根」放行到 fetch）。
+  assert.match(
+    codeWithoutComments(section),
+    /inside !== 'true' \|\| prefix !== ''/,
+    '归属判定必须同时看 inside 与 prefix'
   );
   // git 调用必须只有 gitQuery 这一个 spawnSync 点（测试才能整口换成进程内 mock）。
   const gitQueryBody = /^function gitQuery\([\s\S]*?^\}/m.exec(section)?.[0] ?? '';
@@ -1230,6 +1294,76 @@ test(
       assert.match(synced.stdout, /spawn-target-probe/, '一致 ⇒ 照常 spawn');
     } finally {
       sandbox.cleanup();
+    }
+  }
+);
+
+test(
+  '防漂移仓库归属（真 git，零联网）：部署目录嵌在别的仓里 ⇒ 静默、不对别人的 origin 发 fetch、照常 spawn',
+  {
+    skip: gitAvailable() && memoryHeadroomOk() ? false : 'git 不可用或内存余量不足（<2GiB），降级为进程内 mock 用例',
+  },
+  () => {
+    // 进程内 mock 只能证明「启动器按两行输出判归属」；这条用真 git 钉住 git 的真实行为：
+    // 嵌在别的仓里的目录，git rev-parse --is-inside-work-tree --show-prefix 回 `true` + 非空路径
+    //（相对**外层仓**根的路径，不是本目录）。
+    // R1 那版（--is-inside-work-tree）在这条上必红：外层仓被 fetch、stdout 出「无法对账」。
+    const unrelated = makeUnrelatedParentRepo();
+    const { root, launcherPath } = makeSandboxRepo({
+      entryExists: true,
+      realGit: true,
+      parentDir: unrelated.parent,
+    });
+    try {
+      const result = runLauncher(launcherPath, [], { env: GIT_HERMETIC_ENV });
+      assert.equal(result.status, 0, `嵌在别的仓里 ⇒ 照常启动（退出 0）；stderr=${result.stderr}`);
+      assert.match(result.stdout, /spawn-target-probe/, '照常 spawn');
+      assert.doesNotMatch(result.stdout + result.stderr, /漂移|无法对账/, '非本检出根必须静默（既不警告也不提示）');
+      // 别人的仓一个字节都不许动：外层仓从未 fetch，远端跟踪引用与 FETCH_HEAD 都不得凭空出现。
+      assert.equal(
+        runGit(unrelated.parent, ['for-each-ref', '--format=%(refname)', 'refs/remotes/']),
+        '',
+        '不得对外层仓的 origin 发 fetch（refs/remotes 必须仍为空）'
+      );
+      assert.equal(
+        existsSync(path.join(unrelated.parent, '.git', 'FETCH_HEAD')),
+        false,
+        '外层仓不得留下 FETCH_HEAD'
+      );
+    } finally {
+      unrelated.cleanup(); // root 在 parent 之内，一并清掉
+    }
+  }
+);
+
+test(
+  '防漂移仓库归属（真 git，零联网）：裸仓目录 ⇒ 静默（git 答 inside=false + 空行），不发 fetch，照常 spawn',
+  {
+    skip: gitAvailable() && memoryHeadroomOk() ? false : 'git 不可用或内存余量不足（<2GiB），降级为进程内 mock 用例',
+  },
+  () => {
+    // 钉住 git 对裸仓的真实输出：--is-inside-work-tree 答 false、--show-prefix 是空行、exit 0 ——
+    // 只看 prefix 会把裸仓误当检出根（空行），必须两个答案一起判。
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true, realGit: true });
+    try {
+      runGit(root, ['init', '-q', '--bare']);
+      const raw = spawnSync(
+        'git',
+        ['rev-parse', '--is-inside-work-tree', '--show-prefix'],
+        { cwd: root, encoding: 'utf8', env: GIT_HERMETIC_ENV }
+      );
+      assert.equal(
+        raw.stdout,
+        'false\n\n',
+        '前置：git 对裸仓的真实输出是 false + 空行（前提不成立时显式报出来，别让后面的静默断言假绿）'
+      );
+      const result = runLauncher(launcherPath, [], { env: GIT_HERMETIC_ENV });
+      assert.equal(result.status, 0, `裸仓目录 ⇒ 照常启动（退出 0）；stderr=${result.stderr}`);
+      assert.match(result.stdout, /spawn-target-probe/, '照常 spawn');
+      assert.doesNotMatch(result.stdout + result.stderr, /漂移|无法对账/, '非本检出根必须静默');
+      assert.equal(existsSync(path.join(root, 'FETCH_HEAD')), false, '裸仓里不得留下 fetch 痕迹');
+    } finally {
+      removePath(root);
     }
   }
 );

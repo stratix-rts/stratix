@@ -37,7 +37,8 @@
  *   2026-12-27 凌晨 autopilot 检出停在 9a4a5403 而 master 已到 7f0ca64e，restart 照起、真任务
  *   验证落在旧代码上，靠人工比对 hash 才发现（同夜两次）。本步补参照：git fetch origin master +
  *   git rev-parse HEAD origin/master；HEAD ≠ origin/master ⇒ stderr 一行警告（两侧短 hash +
- *   落后/超前方向 + 后果）后**照常起服务**；非 git 检出（裸文件部署）⇒ 静默跳过；是 git 检出但
+ *   落后/超前方向 + 后果）后**照常起服务**；root 不是 git 检出根（裸文件部署 / 解包目录 / 裸仓 /
+ *   嵌在别的仓里的目录）⇒ 静默跳过、连 fetch 都不发；是本检出根但
  *   取不到 origin（离线 / fetch 失败 / 超时）⇒ fail-open（stdout 一行提示，不拒起、不改退出码）；
  *   一致 ⇒ 零新增输出。口径照客户端先例 scripts/stratix-dispatch.py
  *   maybe_warn_stale_source_version（非阻断警示）。
@@ -630,8 +631,9 @@ function checkScopeLinks() {
 //          然后**照常起服务**；
 //        · 取不到 origin（离线 / fetch 失败 / 超时）⇒ fail-open：stdout 一行提示，照常起服务
 //          —— 提示而非静默，是为了让「零警告」只等于「已对账且一致」；
-//        · 非 git 检出（裸文件部署 / 解包目录）⇒ 本步不适用：静默跳过，连 fetch 都不发
-//          （先例 maybe_warn_stale_source_version 同口径；这种目录每次启动刷一行「无法对账」是噪音）；
+//        · root 不是 git 检出根（裸文件部署 / 解包目录 / 裸仓 / 嵌在别的仓里的目录）⇒ 本步不适用：
+//          静默跳过，连 fetch 都不发（先例 maybe_warn_stale_source_version 同口径；这种目录每次启动
+//          刷一行「无法对账」是噪音）；
 //        · HEAD == origin/master ⇒ 零新增输出（既有启动输出零回归）。
 //      放在门⑥之后、spawn 之前：警告紧挨「启动 gateway…」那行，读 journal 的人一眼看到「即将起
 //      的服务是不是最新 master」；--gates-only（发版前自检）同样看得到；--version-check-only 在
@@ -675,20 +677,31 @@ function gitFailureNote(result) {
  * 对账检出 HEAD 与 origin/master（只判事实，不打印、不退出）。
  * 返回 { state, head?, upstream?, ahead?, behind?, step?, note? }：
  *   state = 'in-sync'（HEAD == origin/master）| 'behind' | 'ahead' | 'diverged' | 'drift' | 'unknown'
- *         | 'not-a-checkout'（非 git 检出：本步不适用，调用方静默）
- *   'unknown' = 是 git 检出但任一步取不到（fetch 失败 / rev-parse 失败 / 输出不是两个完整 hash /
+ *         | 'not-a-checkout'（root 不是 git 检出根：非 git 目录 / 裸仓 / 嵌在别的仓里；本步不适用，
+ *         调用方静默）
+ *   'unknown' = 是本检出根但任一步取不到（fetch 失败 / rev-parse 失败 / 输出不是两个完整 hash /
  *   git 本身起不来），step + note 记原因；
  *   'drift'   = hash 已证实不一致、但方向取不到（rev-list 失败或计数不成形）。
  * 落后/超前计数取 git rev-list --left-right --count HEAD...origin/master（输出「超前\t落后」）；
  * 这一步失败不升级为 unknown —— hash 已证实不一致，方向只是缺省（照旧出警告）。
  */
 function resolveCheckoutDrift(git = gitQuery) {
-  // 先探「是不是 git 检出」：不是 ⇒ 静默跳过，连 fetch 都不发（裸文件部署没有 origin 可对账）。
+  // 先探「root 是不是 git 检出根」：不是 ⇒ 静默跳过，连 fetch 都不发（裸文件部署没有 origin 可对账）。
+  // 归属口径：git rev-parse --is-inside-work-tree --show-prefix 两行一起看 ——「在工作区内」且
+  // 「相对仓库顶层的路径为空」⇔ root 自己就是检出根（与先例 locate_source_checkout 的
+  // 「--show-toplevel == 检出根」等价，但路径比较交给 git：软链 / 盘符大小写 / 分隔符都不用 JS 管）。
+  // 为什么不能只看 --is-inside-work-tree：它对「嵌在别的仓里的目录」也答 true（git 向上走查摸到
+  // 外层仓）⇒ 会对**别人的 origin** 发 fetch、拿别人的 HEAD 来比（假警告 / 假一致）。R2 实证
+  // （task_1798330374565_4）：worker 的 TMPDIR 落在 workspace 仓内，取证实跑时「非 git 目录」替身
+  // 被判成检出、fetch 报 'origin' does not appear to be a git repository。
+  // 四种形态的真实输出（git 2.56 实测）：检出根 `true` + 空行；检出内子目录 / 嵌在别的仓里 `true` +
+  // 非空路径；裸仓 `false` + 空行；非 git 目录 exit 128 —— 后三种都是 not-a-checkout（静默）。
   // git 本身起不来（ENOENT / 超时）不算「非检出」—— 检出可能是 git 仓只是 git 坏了，按 unknown 提示。
-  const probeStep = 'git rev-parse --is-inside-work-tree';
-  const probe = git(['rev-parse', '--is-inside-work-tree']);
+  const probeStep = 'git rev-parse --is-inside-work-tree --show-prefix';
+  const probe = git(['rev-parse', '--is-inside-work-tree', '--show-prefix']);
   if (probe.error) return { state: 'unknown', step: probeStep, note: gitFailureNote(probe) };
-  if (probe.status !== 0 || String(probe.stdout ?? '').trim() !== 'true') {
+  const [inside, prefix] = String(probe.stdout ?? '').split(/\r?\n/);
+  if (probe.status !== 0 || inside !== 'true' || prefix !== '') {
     return { state: 'not-a-checkout' };
   }
   const fetch = git(['fetch', 'origin', 'master']);
