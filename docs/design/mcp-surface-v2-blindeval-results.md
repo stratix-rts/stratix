@@ -87,3 +87,46 @@
 ### 结论
 
 盲测两轮共 11 份答卷（R1 5+R2 6-run/5 模型），共识摩擦清单已足够支撑 **B 版文档定稿**。B 版 = A 版 + 返回列 + 两张状态机表 + runbook 四条 + 本轮 §结构性结论 1-3 的新增能力设计。定稿后再跑一轮「B 版对照测试」即可放行实施。
+
+---
+
+## A2 调优版验证轮（第三轮，6 题 = 基础 3 + 进阶 3）
+
+> 2026-12-28 07:4x 收卷。A2 调优版文档（补返回列/状态机/枚举/runbook/6 个补口 action）。矩阵：glm-5.4 ✓（重试，分题落盘防截断）/ flash ✓ / kimi ✓ / qwen ✓ / minimax ✗（2056 冻结至 08:18）。
+
+### 调优成效：6 个观测点判定（「A2 是否消除了猜测」）
+
+| 观测点 | glm-5.4 | flash | kimi | qwen | 结论 |
+|---|---|---|---|---|---|
+| 返回体 id 字段名 | 基本不猜（字段名仍二义：id vs missionId） | ✅ | ✅ | ✅ | **4/5 过**，残留：通用 `id` 与具名字段并存二义 |
+| 状态机合法迁移 | ✅ | ✅ | ✅ | ✅ | **5/5 过** |
+| failed 翻案 | ✅ | ✅ | ✅ | ✅ | **5/5 过**（approve 改判 / reopen 双路径均被正确使用） |
+| halt 后恢复 | ✅ | ✅ | ✅ | ✅ | **5/5 过**（resume 与 task.question 的先后关系多个模型自行推导正确） |
+| assign 参数（characterId vs driverName） | 基本不猜（driverName 来源靠推断） | ✅ | ✅（两者都必填） | ✅ | **4/5 过**，残留：claim 返回体未显式命名 driverName |
+| filter 筛空闲字段 | ✅ | ✅ | ✅ | ✅ | **5/5 过** |
+
+**对比第一轮**：第一轮这 6 点全部靠猜（共识摩擦 1/2/3/4/6 条的根源）；A2 后仅剩 2 处半残留——**调优有效率 ~90%**。
+
+### 功能缺口访谈（考后单独问「缺什么能力」，与文档摩擦分离）
+
+| 模型 | 缺口数 | 第一档（走不通级） |
+|---|---|---|
+| flash | 13 条（3 档分级） | G1 任务承接无 continueFrom 谱系 / G2 pipeline 阶段↔任务无绑定+advance 拒因不可查 / G3 停机提问内容读不到+待裁队列筛不出 |
+| kimi | 8 条（按影响排序） | #1 管线阶段无任务归属与替换关系 / #2 worker 无运行中 WIP 落账接口（report_progress）/ #3 无原子 handoff（承接靠手工搬字+竞态窗口） |
+
+**跨模型共识功能缺口（两家以上独立命中，进 B 版实施清单）**：
+1. **管线阶段↔任务绑定 + advance 拦截原因可查**（flash G2 + kimi #1）；
+2. **任务承接谱系一等化**：continueFrom / 原子 handoff / replace_task（flash G1 + kimi G3，两个模型给出几乎相同的接口形态建议）；
+3. **升级裁决闭环**：escalate 列表/已读/裁决落账 + task.question 关联 escalateId（flash G5 + kimi G4）；
+4. **worker 运行中 WIP 落账**：report_progress 接口（kimi G2，flash 的 Q4 答卷同样被迫用 brief 散文变通）；
+5. **pendingAsk 结构化读回**：worker 问了什么、待裁队列（flash G3 + kimi G5）；
+6. **usage filter 加 taskId**（flash G6 + kimi G8）；
+7. **session.diagnose 机器可读恢复性判定**（kimi G6）；**merge dry-run/冲突路径**（flash G7）；**mission.events 只写不读**（flash G4，单家但审计闭环必需）。
+
+### glm-5.4 额外发现：A2 文档两处自相矛盾（B 版修订项）
+1. `create(units=[])` 参数表说「角色 id 数组、建组即入战场」，三条路径段说「一次建组带全部子任务」——一词两义；
+2. 「done/rejected/cancelled 为终态」与「rejected 可 reopen」冲突（reopen 后非终态，表述需改为「done/cancelled 为终态；rejected/failed/held 可恢复」）。
+
+### 第二轮+A2 轮合并结论
+
+盲测方法论有效闭环：**R1 找文档浅层缺口 → R2 取材复杂编排需求 → A2 调优验证 → 功能缺口访谈产出实施清单**。当前状态：A2 文档已可作为 B 版（完整接口规范）的骨架，共识功能缺口 7 条 + A2 残留 2 条 + 文档矛盾 2 处 = **11 项 B 版增补清单**。下一步：B 版定稿 → 偏好 A/B 轮 → 拆实施任务。
