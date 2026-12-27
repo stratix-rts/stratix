@@ -1,0 +1,59 @@
+{
+  "phase": "N1",
+  "withGw": false,
+  "ports": {
+    "gw": 7524,
+    "ws": 7525,
+    "cdp": 9223
+  },
+  "gatewayPid": null,
+  "electronPid": 33,
+  "rendererCountT1": 1,
+  "rendererCountT2": 1,
+  "rendererRssKbT1": [
+    {
+      "idx": 0,
+      "type": "page",
+      "url": "file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798336212321_10/worktree/dist/frontend/index.html",
+      "title": "Stratix · 指挥台"
+    }
+  ],
+  "electronTreeRssKbT1": 449904,
+  "electronTreeRssKbT2": 448388,
+  "electronTreePidsT1": [
+    "149",
+    "213",
+    "33",
+    "72"
+  ],
+  "pageTargetsT1": [
+    {
+      "type": "page",
+      "url": "file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798336212321_10/worktree/dist/frontend/index.html",
+      "title": "Stratix · 指挥台"
+    }
+  ],
+  "pageTargetsT2": [
+    {
+      "type": "page",
+      "url": "file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798336212321_10/worktree/dist/frontend/index.html",
+      "title": "Stratix · 指挥台"
+    }
+  ],
+  "devtoolsTargetsT1": [],
+  "devtoolsTargetsT2": [],
+  "allTargetsT1": [
+    {
+      "type": "page",
+      "url": "file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798336212321_10/worktree/dist/frontend/index.html",
+      "title": "Stratix · 指挥台"
+    }
+  ],
+  "markers": {
+    "devServerScan": false,
+    "devServerEnv": false,
+    "localFile": true,
+    "gatewayRssKb": null,
+    "electronRootPid": 33
+  }
+}
