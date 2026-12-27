@@ -75,6 +75,11 @@ import {
 } from '../../app/services/cli-transport/dsh-endpoint';
 import { laneOf } from '../../app/services/cli-transport/lane-warmup';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
+import {
+  openclawSessionEventsReadable,
+  openclawStateDbPath,
+  readOpenclawLastEventAt,
+} from '../../app/services/cli-transport/openclaw-session-events';
 import { createPreheatDegradePolicyReader } from '../../app/services/dispatch-policy-service';
 import { createDispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import { createNodeCapabilityStore } from '../../app/services/persistence/capability-store';
@@ -159,6 +164,14 @@ export interface ServiceTaskExecutionDeps extends ServiceTaskExecutionPorts {
    * 只在组合根给了 goalService 时挂（缺省 ⇒ 泵不推进，行为与 E15 之前逐字一致）。
    */
   readonly goalRounds?: GoalPumpHooks;
+  /**
+   * **独占会话回执的旁路观测口**（@since task_1798397883456_16 · openclaw 断流修复）：
+   *   只给了**缺省** transport 工厂（本模块构造）时才生效 —— 缺省工厂把它挂进
+   *   {@link NodeCliTransportFactoryOptions.onLaunchSessionSignal}；
+   *   注入的 `createTransport` 是调用方自己的路，本模块不包装（注入什么就用什么）。
+   * 缺省 = 不观测（行为与本改动之前逐字一致）。
+   */
+  readonly onLaunchSessionSignal?: (record: LaunchSessionRecord) => void;
 }
 
 /** node-process 工厂的可选参数。 */
@@ -179,6 +192,14 @@ export interface NodeCliTransportFactoryOptions {
    *   缺省 = 不读文件（只用环境变量 + 缺省档）。
    */
   readonly dataDir?: string;
+  /**
+   * **独占会话回执的旁路观测口**（@since task_1798397883456_16 · openclaw 断流修复）：
+   *   每轮 spawn 收到「生效的独占会话 id」回执（`SpawnOptions.onLaunchSessionId`，
+   *   runtime 在 prepare 之后回调）时，若这轮带任务工作区，就上报一条
+   *   {@link LaunchSessionRecord}（taskId 由工作区路径反解）。
+   * 缺省 = 不观测（缺这个键时工厂产物与本改动之前逐字一致）。
+   */
+  readonly onLaunchSessionSignal?: (record: LaunchSessionRecord) => void;
 }
 
 /**
@@ -194,6 +215,130 @@ export interface NodeCliTransportFactoryOptions {
 export function laneProfileForKind(kind: AgentKind): LaneIdleProfileResolver {
   return (options) =>
     laneOf({ agentKind: kind, model: options.model ?? null, characterId: null }, LANE_TABLE)?.idleExemptionBudgetMs;
+}
+
+// ============================================================================
+// 独占会话回执的旁路观测（@since task_1798397883456_16 · openclaw 断流修复）
+// ============================================================================
+
+/**
+ * 从工作区路径反解任务号（**纯函数**）。
+ *
+ * why 要反解：`SpawnOptions` 没有 taskId 键（传输层词汇表不许按需扩键），而
+ *   失联探测的①级活动台账（probe-dispatch 的 activityFeed）要按任务号喂 mark。
+ * 依据：任务 worktree 的路径形状是 `<dataDir>/task-workspaces/<taskId>/worktree`
+ *   （task-workspace-lifecycle-node.ts 的登记口径，全仓唯一造点）；
+ *   取 `worktree` 段的前一段就是任务号。
+ * 口径：不匹配该形状（预热 ping / 无工作区轮 / 用户自指路径）⇒ null —— 调用方不登记
+ *   （fail closed：宁可这条任务没有①级信号，也不把别的东西错标成它）。
+ */
+export function launchSessionTaskIdOf(workspacePath: string | null | undefined): string | null {
+  if (!workspacePath) return null;
+  const segments = workspacePath.split(/[\\/]/).filter((segment) => segment.length > 0);
+  const worktreeIndex = segments.lastIndexOf('worktree');
+  if (worktreeIndex <= 0) return null;
+  const taskId = segments[worktreeIndex - 1];
+  return taskId.length > 0 ? taskId : null;
+}
+
+/** 独占会话回执的一次观测记录（给失联探测的①级活动台账当登记行）。 */
+export interface LaunchSessionRecord {
+  /** 任务号（由工作区路径反解，见 {@link launchSessionTaskIdOf}）。 */
+  readonly taskId: string;
+  /** 本轮**生效的**独占会话 id（runtime 在 prepare 之后回执的那份 uuid）。 */
+  readonly sessionId: string;
+  /** 受理时刻（ms 时间戳；包装层 spawn 转发前一刻的时钟读数）。 */
+  readonly startedAt: number;
+}
+
+/**
+ * 由一次 spawn 的工作区与受理回执合成观测记录（**纯函数**，单测可逐字节钉住）。
+ * 口径：没有独占会话（回执 null = 这一轮确定没有可查的流）⇒ null；
+ *   反解不出任务号 ⇒ null（不登记，绝不张冠李戴）。
+ */
+export function launchSessionRecordOf(input: {
+  readonly workspacePath: string | null | undefined;
+  readonly launchSessionId: string | null;
+  readonly startedAt: number;
+}): LaunchSessionRecord | null {
+  if (input.launchSessionId === null) return null;
+  const taskId = launchSessionTaskIdOf(input.workspacePath);
+  if (taskId === null) return null;
+  return { taskId, sessionId: input.launchSessionId, startedAt: input.startedAt };
+}
+
+/**
+ * **旁路观测包装层**（与 model-request-timeout / provision-timeout 同族，只观测不拦截）：
+ *   把自己的 `onLaunchSessionId` 挂进 spawn options，runtime 的回执经这里上报
+ *   {@link LaunchSessionRecord}，**再**照常转发调用方已有的钩子（mrt / provision 的
+ *   桥接原样可用，链上一环不少）。
+ *
+ * why 是这条链：openclaw 是缓冲通道（outputMode='json'，整段 stdout 到进程退出才解析）
+ *   ⇒ Stratix 侧的 run 事件流整轮恒静默，失联探测的①②级信号都推不进，恒走③ startedAt
+ *   基线 ⇒ 干活的 worker 被 idle_timeout 误杀（task_1798397072645_9：写了 628 行 WIP
+ *   仍被 658s idle_timeout 判死）。「生效的独占会话 id」只有 runtime（prepare 之后）知道，
+ *   回执钩子是唯一不越域的信号源（task_1798275970352_96 既有先例）。
+ *
+ * 零行为变更的口径：
+ *   - 只换 spawn（`kind`/`binary`/`buildArgs` 不经本层，包装点也不动它们）；
+ *   - 事件流**逐字节透传**（本层不产出、不改写、不过滤任何事件）；
+ *   - 上报是旁路 fire-and-forget（回调抛错不重抛 —— 观测面不许反过来打断执行面）。
+ */
+export function wrapTransportWithLaunchSessionWatch(
+  transport: TaskTransportPort,
+  onSignal: (record: LaunchSessionRecord) => void
+): TaskTransportPort {
+  return {
+    spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+      const workspacePath = options?.workspace?.path ?? null;
+      const upstreamHook = options?.onLaunchSessionId;
+      const startedAt = Date.now();
+      return transport.spawn(prompt, {
+        ...(options ?? {}),
+        onLaunchSessionId: (sessionId: string | null): void => {
+          // 旁路观测：合成不出记录（无独占会话 / 反解不出任务号）就当这轮没观测，
+          //   钩子链照常往下走 —— 绝不让观测面的缺席影响执行面。
+          try {
+            const record = launchSessionRecordOf({ workspacePath, launchSessionId: sessionId, startedAt });
+            if (record !== null) onSignal(record);
+          } catch {
+            /* 观测口抛错不重抛（见上）；上游钩子必须照常被调。 */
+          }
+          upstreamHook?.(sessionId);
+        },
+      });
+    },
+  };
+}
+
+/**
+ * 读 openclaw 会话流最近一条**活动**事件的时刻（给失联探测①级台账的喂食口用）。
+ *
+ * why 包一层而不是让调用方直连：固定「只读、不抛、失败 = null（不编造活性）」的口径，
+ *   并显式带上扫描下界（`sinceMs = 受理时刻` ⇒ 更早的旧事件不算本轮活性）。
+ *   驱动缺失（状态库读不了）⇒ null ⇒ 调用方不 mark（fail closed，与读口同一条纪律）。
+ */
+export function readLaunchSessionLastEventAt(input: {
+  readonly sessionId: string;
+  readonly sinceMs: number;
+  readonly nowMs: number;
+  /** 状态库路径（缺省按环境解析 `<openclaw-state-dir>/state/openclaw.sqlite`；测试注入）。 */
+  readonly dbPath?: string;
+  /** 可读性探针（缺省生产实现；测试注入）。 */
+  readonly readable?: () => boolean;
+}): number | null {
+  const readable = input.readable ?? openclawSessionEventsReadable;
+  if (!readable()) return null;
+  try {
+    return readOpenclawLastEventAt({
+      dbPath: input.dbPath ?? openclawStateDbPath(),
+      sessionId: input.sessionId,
+      sinceMs: input.sinceMs,
+      nowMs: input.nowMs,
+    });
+  } catch {
+    return null;
+  }
 }
 
 // ============================================================================
@@ -353,12 +498,25 @@ export function createNodeCliTransportFactory(
       logger: options.logger,
       ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
     });
+    // —— 独占会话回执的旁路观测（@since task_1798397883456_16 · openclaw 断流修复）——
+    //   装在进程死亡看门狗的**内层**：看门狗是最外兜底，观测面没资格站它外头。
+    //   为什么这层必须有：openclaw 缓冲通道整轮零事件 ⇒ 失联探测①②级信号推不进、
+    //   恒走③ startedAt 基线 ⇒ 干活的 worker 被 idle_timeout 误杀（事故与链条见包装层注释）。
+    //   钩子桥接：mrt / provision 包装层**内**各自转发 `options0.onLaunchSessionId`
+    //   ⇒ 它们看不见外层挂的钩子（闭包里的 options0 是**自己**收到的 options）。
+    //   本层把它们包在**里面** ⇒ mrt/provision 在更内层重新挂钩时，转发链会逐层送到
+    //   本层的钩子 ⇒ 三家各拿一份回执，谁也不截谁的胡。
+    //   缺省（没给 onLaunchSessionSignal）⇒ 不包 ⇒ 产物与本改动之前**逐字一致**。
+    const observed =
+      options.onLaunchSessionSignal !== undefined
+        ? wrapTransportWithLaunchSessionWatch(cgroupLimited, options.onLaunchSessionSignal)
+        : cgroupLimited;
     // —— 进程树死亡检测（@since task_1798271535531_83 · mission_67）——
     //   装在**最外层**：它是最后一道兜底 —— 传输层自己都卡住（进程没了、终局事件不来）时，
     //   由它判死并把这一轮落 failed（死因分类 process_died），走既有失败收尾
     //   （角色立即空闲 / WIP 名额当场归还 / 排队任务可接力）。
     //   健康路径逐字不变（事件流原样上送）；判不了（没绑上 pid / 探针读不到）⇒ 一律不判。
-    return wrapTransportWithProcessDeathWatchdog(cgroupLimited, {
+    return wrapTransportWithProcessDeathWatchdog(observed, {
       registry: treeRegistry,
       ...(options.logger ? { logger: options.logger } : {}),
     });
@@ -759,6 +917,9 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
         adapterOptions: resolveServiceAdapterOptions({ dataDir, logger: deps.logger }),
         // worker 内存限额的运行时配置文件落点（<dataDir>/worker-cgroup-limit.json）。
         dataDir,
+        // 独占会话回执的旁路观测（@since task_1798397883456_16）：给了才传 ——
+        //   失联探测①级活动台账的信号源（boot 经它喂 activityFeed；缺省不观测）。
+        ...(deps.onLaunchSessionSignal ? { onLaunchSessionSignal: deps.onLaunchSessionSignal } : {}),
       }),
     persistTask: deps.persistTask,
     // 阻塞提问超时（@since SAC FIX2 · F-03）：给了才传，缺省由 task-service 回落 4 小时。
