@@ -1,0 +1,59 @@
+{
+  "phase": "P2",
+  "withGw": true,
+  "ports": {
+    "gw": 7524,
+    "ws": 7525,
+    "cdp": 9223
+  },
+  "gatewayPid": 33,
+  "electronPid": 85,
+  "rendererCountT1": 1,
+  "rendererCountT2": 1,
+  "rendererRssKbT1": [
+    {
+      "idx": 0,
+      "type": "page",
+      "url": "http://127.0.0.1:7524/index.html",
+      "title": "Stratix · 指挥台"
+    }
+  ],
+  "electronTreeRssKbT1": 449588,
+  "electronTreeRssKbT2": 448116,
+  "electronTreePidsT1": [
+    "125",
+    "202",
+    "262",
+    "85"
+  ],
+  "pageTargetsT1": [
+    {
+      "type": "page",
+      "url": "http://127.0.0.1:7524/index.html",
+      "title": "Stratix · 指挥台"
+    }
+  ],
+  "pageTargetsT2": [
+    {
+      "type": "page",
+      "url": "http://127.0.0.1:7524/index.html",
+      "title": "Stratix · 指挥台"
+    }
+  ],
+  "devtoolsTargetsT1": [],
+  "devtoolsTargetsT2": [],
+  "allTargetsT1": [
+    {
+      "type": "page",
+      "url": "http://127.0.0.1:7524/index.html",
+      "title": "Stratix · 指挥台"
+    }
+  ],
+  "markers": {
+    "devServerScan": true,
+    "devServerEnv": false,
+    "localFile": false,
+    "gatewayRssKb": 158756,
+    "electronRootPid": 85
+  }
+}
