@@ -1,0 +1,12 @@
+{
+  "chain": "dev-mjs-backend",
+  "phase": "before",
+  "node": "v23.11.1",
+  "rounds": 0,
+  "samplesPerRound": 6,
+  "intervalS": 2,
+  "warmupS": 6,
+  "readyMedianS": null,
+  "medianOfMedians": {},
+  "perRound": []
+}

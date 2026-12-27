@@ -1,0 +1,48 @@
+{
+  "chain": "dev-mjs-backend",
+  "phase": "before",
+  "node": "v23.11.1",
+  "rounds": 3,
+  "samplesPerRound": 6,
+  "intervalS": 2,
+  "warmupS": 6,
+  "readyMedianS": 2.025,
+  "medianOfMedians": {
+    "full-tree": 673.2,
+    "backend-chain": 241.1,
+    "gateway-subtree": 241.1,
+    "vite-subtree": 367.5
+  },
+  "perRound": [
+    {
+      "round": 1,
+      "rootPid": 57,
+      "readyS": 3.556,
+      "full-tree": 772.044921875,
+      "backend-chain": 335.587890625,
+      "gateway-subtree": 335.587890625,
+      "vite-subtree": 372.2421875,
+      "residueCount": 0
+    },
+    {
+      "round": 2,
+      "rootPid": 502,
+      "readyS": 2.025,
+      "full-tree": 653.26171875,
+      "backend-chain": 233.734375,
+      "gateway-subtree": 233.734375,
+      "vite-subtree": 355.16796875,
+      "residueCount": 0
+    },
+    {
+      "round": 3,
+      "rootPid": 859,
+      "readyS": 1.763,
+      "full-tree": 673.162109375,
+      "backend-chain": 241.14453125,
+      "gateway-subtree": 241.14453125,
+      "vite-subtree": 367.494140625,
+      "residueCount": 0
+    }
+  ]
+}
