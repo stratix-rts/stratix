@@ -1,0 +1,252 @@
+# tick 2026-12-27T12:52:10+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208012	157852	146600	61412	146600	146616	11	0.0
+loaddev	40	1	MainThread	70144	24280	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	223968	173900	165636	58332	165636	165676	14	0.3
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:15+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208036	157875	146624	61412	146624	146640	11	0.0
+loaddev	40	1	MainThread	70144	24279	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224012	173943	165680	58332	165680	165720	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:19+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208056	157895	146644	61412	146644	146660	11	0.0
+loaddev	40	1	MainThread	70144	24279	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224076	174007	165744	58332	165744	165784	14	0.3
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.3
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:23+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208072	157911	146660	61412	146660	146676	11	0.0
+loaddev	40	1	MainThread	70144	24279	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224120	174051	165788	58332	165788	165828	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:28+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208092	157925	146680	61412	146680	146696	11	0.0
+loaddev	40	1	MainThread	70144	24277	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224176	174104	165844	58332	165848	165888	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:32+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208112	157951	146700	61412	146700	146716	11	0.0
+loaddev	40	1	MainThread	70144	24279	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224220	174151	165888	58332	165888	165928	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.3
+# tick 2026-12-27T12:52:36+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208128	157967	146716	61412	146716	146732	11	0.0
+loaddev	40	1	MainThread	70144	24279	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224276	174206	165944	58332	165944	165984	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:41+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208144	157978	146732	61412	146732	146748	11	0.0
+loaddev	40	1	MainThread	70144	24274	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224312	174238	165980	58332	165980	166020	14	0.3
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:45+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208176	158010	146764	61412	146764	146780	11	0.0
+loaddev	40	1	MainThread	70144	24274	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224352	174278	166020	58332	166020	166060	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:49+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208192	158026	146780	61412	146780	146796	11	0.0
+loaddev	40	1	MainThread	70144	24274	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224432	174358	166100	58332	166100	166140	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19368	14770	10184	9184	10184	10184	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:53+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208212	158046	146800	61412	146800	146816	11	0.0
+loaddev	40	1	MainThread	70144	24274	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224464	174390	166132	58332	166132	166172	14	0.3
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:52:58+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208228	158062	146816	61412	146816	146832	11	0.0
+loaddev	40	1	MainThread	70144	24274	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224532	174466	166208	58332	166208	166248	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:02+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208244	158078	146832	61412	146832	146848	11	0.0
+loaddev	40	1	MainThread	70144	24274	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224572	174498	166240	58332	166240	166280	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.3
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.3
+# tick 2026-12-27T12:53:06+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208264	158099	146852	61412	146852	146868	11	0.3
+loaddev	40	1	MainThread	70144	24275	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224636	174562	166304	58332	166304	166344	14	0.3
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.3
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:11+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208280	158115	146868	61412	146868	146884	11	0.0
+loaddev	40	1	MainThread	70144	24275	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224672	174598	166340	58332	166340	166380	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.3
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:15+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208300	155868	146888	61412	146888	146904	11	0.0
+loaddev	40	1	MainThread	70144	22216	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224708	172482	166376	58332	166376	166416	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:19+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208320	156821	146908	61412	146908	146924	11	0.0
+loaddev	40	1	MainThread	70144	23040	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224804	173438	166472	58332	166472	166512	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:24+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208336	156835	146924	61412	146924	146940	11	0.0
+loaddev	40	1	MainThread	70144	23037	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224836	173467	166504	58332	166504	166544	14	0.3
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:28+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208356	155857	146944	61412	146944	146960	11	0.0
+loaddev	40	1	MainThread	70144	22246	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224912	172497	166580	58332	166580	166620	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:32+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208376	156140	146964	61412	146964	146980	11	0.0
+loaddev	40	1	MainThread	70144	22545	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	224944	172777	166612	58332	166612	166652	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.3
+# tick 2026-12-27T12:53:36+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208392	155892	146980	61412	146980	146996	11	0.3
+loaddev	40	1	MainThread	70144	22246	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	225004	172556	166672	58332	166672	166712	14	0.3
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:41+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208412	155912	147000	61412	147000	147016	11	0.0
+loaddev	40	1	MainThread	70144	22246	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	225040	172592	166708	58332	166708	166748	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	19372	14774	10188	9184	10188	10188	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:45+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208432	155769	147020	61412	147020	147036	11	0.0
+loaddev	40	1	MainThread	70144	22164	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	225080	172485	166748	58332	166748	166788	14	0.0
+loaddev	76	32	esbuild	41828	41816	32132	9696	32132	32132	24	0.0
+loaddev	94	64	esbuild	17252	12654	8068	9184	8068	8068	12	0.0
+loaddev	107	64	esbuild	21288	16690	11848	9440	11848	11848	22	0.0
+# tick 2026-12-27T12:53:49+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208448	155768	147036	61412	147036	147052	11	0.0
+loaddev	40	1	MainThread	70144	22164	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	225144	172489	166812	58332	166812	166852	14	0.0
+loaddev	76	32	esbuild	38848	38836	29152	9696	29152	29152	24	0.3
+loaddev	94	64	esbuild	17252	12654	8068	9184	8068	8068	12	0.0
+loaddev	107	64	esbuild	20060	15462	10620	9440	10620	10620	22	0.0
+# tick 2026-12-27T12:53:54+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208468	155744	147056	61412	147056	147072	11	0.0
+loaddev	40	1	MainThread	70144	21980	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	225180	172244	166848	58332	166848	166888	14	0.3
+loaddev	76	32	esbuild	38848	38836	29152	9696	29152	29152	24	0.0
+loaddev	94	64	esbuild	17252	12654	8068	9184	8068	8068	12	0.3
+loaddev	107	64	esbuild	20060	15462	10620	9440	10620	10620	22	0.0
+# tick 2026-12-27T12:53:58+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208484	155761	147072	61412	147072	147088	11	0.0
+loaddev	40	1	MainThread	70144	22164	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	225248	172550	166916	58332	166916	166956	14	0.0
+loaddev	76	32	esbuild	38848	38836	29152	9696	29152	29152	24	0.0
+loaddev	94	64	esbuild	17252	12654	8068	9184	8068	8068	12	0.0
+loaddev	107	64	esbuild	20060	15462	10620	9440	10620	10620	22	0.0
+# tick 2026-12-27T12:54:02+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208500	158338	147088	61412	147088	147104	11	0.0
+loaddev	40	1	MainThread	70144	24278	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	225288	175218	166956	58332	166956	166996	14	0.0
+loaddev	76	32	esbuild	38848	38836	29152	9696	29152	29152	24	0.0
+loaddev	94	64	esbuild	17252	12654	8068	9184	8068	8068	12	0.0
+loaddev	107	64	esbuild	20060	15462	10620	9440	10620	10620	22	0.0
+# tick 2026-12-27T12:54:07+08:00 | scripts/perf/proc-sample.sh --pid 32 --pid 40 --pid 64 --pid 76 --pid 94 --pid 107 --interval 3 --label loaddev
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+loaddev	32	1	MainThread	208516	158354	147104	61412	147104	147120	11	0.0
+loaddev	40	1	MainThread	70144	24278	17880	52264	17880	17896	11	0.0
+loaddev	64	40	MainThread	225348	175278	167016	58332	167016	167056	14	0.3
+loaddev	76	32	esbuild	38848	38836	29152	9696	29152	29152	24	0.0
+loaddev	94	64	esbuild	17252	12654	8068	9184	8068	8068	12	0.3
+loaddev	107	64	esbuild	20060	15462	10620	9440	10620	10620	22	0.0

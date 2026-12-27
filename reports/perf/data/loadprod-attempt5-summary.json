@@ -1,0 +1,125 @@
+{
+  "label": "loadprod",
+  "root_pids": [
+    80
+  ],
+  "started_at": "2026-12-27T04:48:02.425Z",
+  "ended_at": "2026-12-27T04:50:02.553Z",
+  "duration_s": 120.1,
+  "interval_s": 3,
+  "samples": 41,
+  "clock_ticks_per_s": 100,
+  "per_process": [
+    {
+      "pid": 80,
+      "ppid": 1,
+      "process_name": "MainThread",
+      "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-build-20261227-121739/dist/stratix-gateway/index.js",
+      "samples": 41,
+      "rss_mb_min": 133.87,
+      "rss_mb_avg": 143.87,
+      "rss_mb_max": 150.48,
+      "cpu_pct_avg": 0.41,
+      "cpu_pct_max": 9.32,
+      "cpu_ticks_total": 151
+    },
+    {
+      "pid": 524,
+      "ppid": 80,
+      "process_name": "git",
+      "cmdline": "/usr/bin/git worktree add -b stratix/task_1798346884626_1 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree 1cd14c0e6dd7b4933834f9f88b057a62b312c46c",
+      "samples": 1,
+      "rss_mb_min": 7.33,
+      "rss_mb_avg": 7.33,
+      "rss_mb_max": 7.33,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": null,
+      "cpu_ticks_total": 0
+    },
+    {
+      "pid": 526,
+      "ppid": 524,
+      "process_name": "git",
+      "cmdline": "/usr/lib/git-core/git reset --hard --no-recurse-submodules",
+      "samples": 1,
+      "rss_mb_min": 188.01,
+      "rss_mb_avg": 188.01,
+      "rss_mb_max": 188.01,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": null,
+      "cpu_ticks_total": 65
+    },
+    {
+      "pid": 690,
+      "ppid": 80,
+      "process_name": "bwrap",
+      "cmdline": "bwrap --unshare-pid --unshare-uts --unshare-ipc --ro-bind / / --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/node_modules /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/node_modules --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/.git/worktrees/worktree /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/.git/worktrees/worktree --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/.git /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/.git --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/execution/data /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/execution/data --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/execution/logs /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/execution/logs --bind /tmp /tmp --bind /home/hotjp/.npm /home/hotjp/.npm --bind /home/hotjp/.local/share/mise /home/hotjp/.local/share/mise --bind /home/hotjp/.claude /home/hotjp/.claude --bind /home/hotjp/.codex /home/hotjp/.codex --bind /home/hotjp/.dsh /home/hotjp/.dsh --bind /home/hotjp/.kimi-code /home/hotjp/.kimi-code --bind /home/hotjp/.minimax /home/hotjp/.minimax --bind /home/hotjp/.openclaw /home/hotjp/.openclaw --proc /proc --dev /dev --die-with-parent -- /bin/sh -c cur=$(readlink /proc/self/ns/pid 2>/dev/null) || exit 41; host=$1; [ -n \"$host\" ] || exit 42; [ \"$cur\" != \"$host\" ] || exit 43; shift; cg=$STRATIX_WORKER_CGROUP_PATH; unset STRATIX_WORKER_CGROUP_PATH; if [ -n \"$cg\" ]; then [ -d \"$cg\" ] || { echo \"stratix-cgroup-join-failed: cgroup 目录不存在\" >&2; exit 44; }; echo $$ > \"$cg/cgroup.procs\" || { echo \"stratix-cgroup-join-failed: 写入 cgroup.procs 失败\" >&2; exit 44; }; fi; exec \"$@\" stratix-pid-guard pid:[4026532827] openclaw agent --session-id 97e68ad4-ed8e-4e1e-8a17-6a49cbbea277 --message 你将扮演「试锋」这个角色执行任务，请全程保持角色设定一致。\n\n【角色设定】\n性能测量载荷：读 docs/UBIQUITOUS-LANGUAGE.md 写一段摘要到本实例 dataDir 的 reports/ 下。除此之外不碰任何文件。\n\n【任务工作区】\n任务号：task_1798346884626_1\n工作区绝对路径：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree\n分支：stratix/task_1798346884626_1\n本任务的全部改动只落在这个目录里。进程的初始目录不一定是它：每条命令都先 cd 进上面这个路径再执行。\n报告开头贴出你开工时在这个目录里执行 pwd 与 git rev-parse --abbrev-ref HEAD 的输出（实际工作目录与分支）。\n\n【合同修订回路】\n派单合同（写范围）若漏列了你必须写的落点：不要硬写 —— 硬写就是 write_scope_violation，\n交付会被拒、编组任务会被连坐取消。\n也别去找 stratix_task_question：那是网关 MCP 协议工具，worker 侧没有 MCP 客户端接线，你的工具集里没有它。\n本通道就是那条逃生口在 worker 侧的真实落地方式：\n1. 把提问写成 JSON 文件（目录不存在就先建）：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/.stratix-scratch/contract-question.json\n   内容：{\"task_id\":\"task_1798346884626_1\",\"question\":\"要问的一句话（不超过 2000 字）\",\"blocking\":true,\"assumption\":\"你不答我就按这个来（可选）\",\"requested_paths\":[\"src/你必须写的落点\"]}\n   · requested_paths 填合同漏列、你必须写的仓库相对路径（最多 32 条；不要写绝对路径、.. 或 .git）。\n   · 只问事、不指名落点时，requested_paths 留空数组即可。\n   · 编译配置面漏列（验收命令含 typecheck / jest / tsc ⇒ tsconfig*.json / jest.config.js）同样走本通道：先问，补进合同写范围再动笔。\n2. 写完后停下等回执：每 10 秒读一次 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/.stratix-scratch/contract-answer.json（最多等 30 分钟）。\n   · 回执 verdict=granted ⇒ 按回执里的 allowed_paths 继续干（那是合同此刻的写范围）。\n   · 回执 verdict=partial ⇒ 只写 granted_paths 里的落点；missing_paths 里的别写。\n   · 回执 verdict=rejected ⇒ **你的提问文件被拒收了**（父会话那边没收到你的问题，文件本身有问题）：\n     回执的 rejection 段里 reason 是拒收原因、field 点名是哪个字段不对、fields 是每个字段该写成什么样、\n     retry.shape 是可以照抄的正确示例、retry.rules 是规矩（字段名用蛇形 task_id/question/blocking/…）。\n     按它逐字段改写提问文件再等回执；同一份坏文件被连拒 3 次会升级（rejection.escalated=true）\n     ⇒ 别反复重写同一份坏文件，把这个阻塞点如实写进报告。\n   · 30 分钟还没有回执 ⇒ 不要硬写：把这个阻塞点如实写进报告。\n3. .stratix-scratch/ 这个目录不在写范围审计里（写提问文件不算越界），也不是交付物（收尾自动清理）。\n\n【依赖软链告知】package-lock.json 与共享检出一致，本工作区 node_modules 是指向共享检出的软链。禁止在本工作区执行 npm ci、npm install 等会改写共享依赖的操作；如确需本地实装，请复制工作区到隔离副本后在副本内验证，不得写入共享检出。\n\n<stratix-context>\n以下是 Stratix 战场现状快照，供你回答时贴合当前情况（这不是用户消息）：\n\n# 角色档案\n试锋（Lv.1 · EXP 0 · openclaw）\n\n# 近期任务\n- [执行中] # perf带载采样载荷\n\n# 性能采样载荷（带载腿）：写一份摘要\n\n你是一次性能测量里的真实…（12-27 12:48）\n\n</stratix-context>\n\n【任务指令】\n# perf带载采样载荷\n\n# 性能采样载荷（带载腿）：写一份摘要\n\n你是一次性能测量里的真实载荷。只做一件事：\n\n1. 读本任务工作区里的 docs/UBIQUITOUS-LANGUAGE.md（约 437 行的术语表）。\n2. 把它写成一段 150~250 字的中文摘要，保存到本任务工作区的 reports/perf/data/loadprod-payload-summary.md\n   （目录不存在就先建）。文件开头加一行标题「# 带载腿载荷摘要（自动生成）」。\n3. 完成后回复一行：已完成摘要写入。\n\n边界：除上述这一个新文件外，禁止创建/修改/删除任何其他文件；\n禁止运行构建、测试、安装命令；禁止 git commit / push / PR / merge。 --json",
+      "samples": 18,
+      "rss_mb_min": 2.12,
+      "rss_mb_avg": 2.12,
+      "rss_mb_max": 2.12,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": 0,
+      "cpu_ticks_total": 0
+    },
+    {
+      "pid": 691,
+      "ppid": 690,
+      "process_name": "bwrap",
+      "cmdline": "bwrap --unshare-pid --unshare-uts --unshare-ipc --ro-bind / / --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/node_modules /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/node_modules --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/.git/worktrees/worktree /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/.git/worktrees/worktree --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/.git /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-loadrepo/stratix-perf-loadprod-20261227-124735-2/.git --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/execution/data /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/execution/data --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/execution/logs /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/execution/logs --bind /tmp /tmp --bind /home/hotjp/.npm /home/hotjp/.npm --bind /home/hotjp/.local/share/mise /home/hotjp/.local/share/mise --bind /home/hotjp/.claude /home/hotjp/.claude --bind /home/hotjp/.codex /home/hotjp/.codex --bind /home/hotjp/.dsh /home/hotjp/.dsh --bind /home/hotjp/.kimi-code /home/hotjp/.kimi-code --bind /home/hotjp/.minimax /home/hotjp/.minimax --bind /home/hotjp/.openclaw /home/hotjp/.openclaw --proc /proc --dev /dev --die-with-parent -- /bin/sh -c cur=$(readlink /proc/self/ns/pid 2>/dev/null) || exit 41; host=$1; [ -n \"$host\" ] || exit 42; [ \"$cur\" != \"$host\" ] || exit 43; shift; cg=$STRATIX_WORKER_CGROUP_PATH; unset STRATIX_WORKER_CGROUP_PATH; if [ -n \"$cg\" ]; then [ -d \"$cg\" ] || { echo \"stratix-cgroup-join-failed: cgroup 目录不存在\" >&2; exit 44; }; echo $$ > \"$cg/cgroup.procs\" || { echo \"stratix-cgroup-join-failed: 写入 cgroup.procs 失败\" >&2; exit 44; }; fi; exec \"$@\" stratix-pid-guard pid:[4026532827] openclaw agent --session-id 97e68ad4-ed8e-4e1e-8a17-6a49cbbea277 --message 你将扮演「试锋」这个角色执行任务，请全程保持角色设定一致。\n\n【角色设定】\n性能测量载荷：读 docs/UBIQUITOUS-LANGUAGE.md 写一段摘要到本实例 dataDir 的 reports/ 下。除此之外不碰任何文件。\n\n【任务工作区】\n任务号：task_1798346884626_1\n工作区绝对路径：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree\n分支：stratix/task_1798346884626_1\n本任务的全部改动只落在这个目录里。进程的初始目录不一定是它：每条命令都先 cd 进上面这个路径再执行。\n报告开头贴出你开工时在这个目录里执行 pwd 与 git rev-parse --abbrev-ref HEAD 的输出（实际工作目录与分支）。\n\n【合同修订回路】\n派单合同（写范围）若漏列了你必须写的落点：不要硬写 —— 硬写就是 write_scope_violation，\n交付会被拒、编组任务会被连坐取消。\n也别去找 stratix_task_question：那是网关 MCP 协议工具，worker 侧没有 MCP 客户端接线，你的工具集里没有它。\n本通道就是那条逃生口在 worker 侧的真实落地方式：\n1. 把提问写成 JSON 文件（目录不存在就先建）：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/.stratix-scratch/contract-question.json\n   内容：{\"task_id\":\"task_1798346884626_1\",\"question\":\"要问的一句话（不超过 2000 字）\",\"blocking\":true,\"assumption\":\"你不答我就按这个来（可选）\",\"requested_paths\":[\"src/你必须写的落点\"]}\n   · requested_paths 填合同漏列、你必须写的仓库相对路径（最多 32 条；不要写绝对路径、.. 或 .git）。\n   · 只问事、不指名落点时，requested_paths 留空数组即可。\n   · 编译配置面漏列（验收命令含 typecheck / jest / tsc ⇒ tsconfig*.json / jest.config.js）同样走本通道：先问，补进合同写范围再动笔。\n2. 写完后停下等回执：每 10 秒读一次 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/.stratix-scratch/contract-answer.json（最多等 30 分钟）。\n   · 回执 verdict=granted ⇒ 按回执里的 allowed_paths 继续干（那是合同此刻的写范围）。\n   · 回执 verdict=partial ⇒ 只写 granted_paths 里的落点；missing_paths 里的别写。\n   · 回执 verdict=rejected ⇒ **你的提问文件被拒收了**（父会话那边没收到你的问题，文件本身有问题）：\n     回执的 rejection 段里 reason 是拒收原因、field 点名是哪个字段不对、fields 是每个字段该写成什么样、\n     retry.shape 是可以照抄的正确示例、retry.rules 是规矩（字段名用蛇形 task_id/question/blocking/…）。\n     按它逐字段改写提问文件再等回执；同一份坏文件被连拒 3 次会升级（rejection.escalated=true）\n     ⇒ 别反复重写同一份坏文件，把这个阻塞点如实写进报告。\n   · 30 分钟还没有回执 ⇒ 不要硬写：把这个阻塞点如实写进报告。\n3. .stratix-scratch/ 这个目录不在写范围审计里（写提问文件不算越界），也不是交付物（收尾自动清理）。\n\n【依赖软链告知】package-lock.json 与共享检出一致，本工作区 node_modules 是指向共享检出的软链。禁止在本工作区执行 npm ci、npm install 等会改写共享依赖的操作；如确需本地实装，请复制工作区到隔离副本后在副本内验证，不得写入共享检出。\n\n<stratix-context>\n以下是 Stratix 战场现状快照，供你回答时贴合当前情况（这不是用户消息）：\n\n# 角色档案\n试锋（Lv.1 · EXP 0 · openclaw）\n\n# 近期任务\n- [执行中] # perf带载采样载荷\n\n# 性能采样载荷（带载腿）：写一份摘要\n\n你是一次性能测量里的真实…（12-27 12:48）\n\n</stratix-context>\n\n【任务指令】\n# perf带载采样载荷\n\n# 性能采样载荷（带载腿）：写一份摘要\n\n你是一次性能测量里的真实载荷。只做一件事：\n\n1. 读本任务工作区里的 docs/UBIQUITOUS-LANGUAGE.md（约 437 行的术语表）。\n2. 把它写成一段 150~250 字的中文摘要，保存到本任务工作区的 reports/perf/data/loadprod-payload-summary.md\n   （目录不存在就先建）。文件开头加一行标题「# 带载腿载荷摘要（自动生成）」。\n3. 完成后回复一行：已完成摘要写入。\n\n边界：除上述这一个新文件外，禁止创建/修改/删除任何其他文件；\n禁止运行构建、测试、安装命令；禁止 git commit / push / PR / merge。 --json",
+      "samples": 18,
+      "rss_mb_min": 1.26,
+      "rss_mb_avg": 1.26,
+      "rss_mb_max": 1.26,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": 0,
+      "cpu_ticks_total": 0
+    },
+    {
+      "pid": 692,
+      "ppid": 691,
+      "process_name": "openclaw",
+      "cmdline": "openclaw",
+      "samples": 18,
+      "rss_mb_min": 183.29,
+      "rss_mb_avg": 184.71,
+      "rss_mb_max": 185.63,
+      "cpu_pct_avg": 0.56,
+      "cpu_pct_max": 1,
+      "cpu_ticks_total": 112
+    },
+    {
+      "pid": 2910,
+      "ppid": 80,
+      "process_name": "MainThread",
+      "cmdline": "node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/scripts/sync-dev-fallback.mjs",
+      "samples": 1,
+      "rss_mb_min": 70.63,
+      "rss_mb_avg": 70.63,
+      "rss_mb_max": 70.63,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": null,
+      "cpu_ticks_total": 9
+    },
+    {
+      "pid": 2927,
+      "ppid": 2910,
+      "process_name": "git",
+      "cmdline": "/usr/bin/git -C /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree update-index --skip-worktree -- scripts/repo-split/dev-fallback-manifest.json",
+      "samples": 1,
+      "rss_mb_min": 6.75,
+      "rss_mb_avg": 6.75,
+      "rss_mb_max": 6.75,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": null,
+      "cpu_ticks_total": 6
+    }
+  ],
+  "tree_total": {
+    "rss_mb_avg": 233.09,
+    "rss_mb_max": 332.24,
+    "cpu_pct_avg": 0.65,
+    "cpu_pct_max": 9.32
+  },
+  "sampler_command": "node scripts/perf/sample-rss-cpu.mjs --label loadprod --root-pid 80 --duration-s 120 --interval-s 3 --out /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/reports/perf/data/loadprod-rss-cpu.csv"
+}

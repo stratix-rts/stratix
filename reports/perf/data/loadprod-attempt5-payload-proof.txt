@@ -1,0 +1,213 @@
+++L544 date -Is
++L544 echo '=== 载荷侧证据 @ 2026-12-27T12:50:02+08:00 (task_id=task_1798346884626_1) ==='
+=== 载荷侧证据 @ 2026-12-27T12:50:02+08:00 (task_id=task_1798346884626_1) ===
++L545 python3 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/scripts/perf/mcp-call.py --url http://127.0.0.1:7631/mcp --tool stratix_task_status --args '{"taskId":"task_1798346884626_1"}'
+{"task_id": "task_1798346884626_1", "character": {"id": "character_1798346882315_1", "name": "试锋"}, "status": "completed", "driver": "external:xunji", "pending_questions": [], "blocked": false, "run_receipt": {"run_id": "run_my5daxrt_1_tfqv0p", "first_run_id": "run_my5daxrt_1_tfqv0p", "state": "done", "kind": "openclaw", "seq_max": 3, "event_count": 3, "accepted_at": 1798346885760, "settled_at": 1798346942262, "updated_at": 1798346942262}, "created_at": 1798346884626, "started_at": 1798346884630, "ended_at": 1798346943221, "output": "**开工时工作目录与分支（实测输出）：**\n- `pwd` → `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree`\n- `git rev-parse --abbrev-ref HEAD` → `stratix/task_1798346884626_1`\n\n**做了什么：** 读 `docs/UBIQUITOUS-LANGUAGE.md` 全文 437 行（v1.13 口径），写摘要落盘 `reports/perf/data/loadprod-payload-summary.md`（698 字节，标题行 + 236 字摘要）。除这一个新文件外未创建/修改/删除任何文件，未跑构建/测试/安装，未动 git。\n\n已完成摘要写入。\n任务工作区 stratix/task_1798346884626_1：commit 3ee4a794800c133c0372a9043ab6580b95be223e，diff/日志已保存到 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-artifacts/task_1798346884626_1；工作区保留在 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree", "output_truncated": false, "workspace": {"base_ref": "origin/master", "branch": "stratix/task_1798346884626_1", "retain": true, "allowed_paths": ["reports/perf", "reports/__tests__", "docs/rubric", "src/app/main/main-entry.ts", "src/stratix-gateway/index.ts", "src/stratix-gateway/service/boot.ts", "src/stratix-gateway/service/task-execution.ts", "src/stratix-gateway/mcp/registry.ts", "src/stratix-gateway/mcp/copilot.ts", "src/stratix-gateway/mcp/types.ts", "src/stratix-gateway/mcp/tools/atlas.ts"], "forbidden_paths": [], "verification_commands": ["bash -lc \"test -f reports/perf/data/loadprod-payload-summary.md\""]}}
++L547 echo '--- 载荷摘要文件（若已落盘） ---'
+--- 载荷摘要文件（若已落盘） ---
++L548 ls -la /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/reports/perf/data/
+总计 1288
+drwxr-xr-x 1 hotjp hotjp  9028 12月27日 12:48 .
+drwxr-xr-x 1 hotjp hotjp   708 12月27日 12:48 ..
+-rw-r--r-- 1 hotjp hotjp 26781 12月27日 12:48 dev-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp  2221 12月27日 12:48 dev-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp 21229 12月27日 12:48 dev-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp 31422 12月27日 12:48 dev-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  2939 12月27日 12:48 dev-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  3382 12月27日 12:48 dev-summary.json
+-rw-r--r-- 1 hotjp hotjp   647 12月27日 12:48 dev-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   991 12月27日 12:48 dev-tree.csv
+-rw-r--r-- 1 hotjp hotjp  9196 12月27日 12:48 feprod-electron-r1-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp  3059 12月27日 12:48 feprod-electron-r1-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  6630 12月27日 12:48 feprod-electron-r1-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp   380 12月27日 12:48 feprod-electron-r1-readiness.txt
+-rw-r--r-- 1 hotjp hotjp 42678 12月27日 12:48 feprod-electron-r1-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  2787 12月27日 12:48 feprod-electron-r1-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  5087 12月27日 12:48 feprod-electron-r1-summary.json
+-rw-r--r-- 1 hotjp hotjp 18120 12月27日 12:48 feprod-electron-r1-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   679 12月27日 12:48 feprod-electron-r1-tree.csv
+-rw-r--r-- 1 hotjp hotjp  9196 12月27日 12:48 feprod-electron-r2-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp  3059 12月27日 12:48 feprod-electron-r2-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  6630 12月27日 12:48 feprod-electron-r2-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp   380 12月27日 12:48 feprod-electron-r2-readiness.txt
+-rw-r--r-- 1 hotjp hotjp 42722 12月27日 12:48 feprod-electron-r2-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  2787 12月27日 12:48 feprod-electron-r2-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  5098 12月27日 12:48 feprod-electron-r2-summary.json
+-rw-r--r-- 1 hotjp hotjp 18120 12月27日 12:48 feprod-electron-r2-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   679 12月27日 12:48 feprod-electron-r2-tree.csv
+-rw-r--r-- 1 hotjp hotjp  9196 12月27日 12:48 feprod-electron-r3-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp  3059 12月27日 12:48 feprod-electron-r3-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  6630 12月27日 12:48 feprod-electron-r3-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp   380 12月27日 12:48 feprod-electron-r3-readiness.txt
+-rw-r--r-- 1 hotjp hotjp 42677 12月27日 12:48 feprod-electron-r3-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  2787 12月27日 12:48 feprod-electron-r3-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  5095 12月27日 12:48 feprod-electron-r3-summary.json
+-rw-r--r-- 1 hotjp hotjp 18120 12月27日 12:48 feprod-electron-r3-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   679 12月27日 12:48 feprod-electron-r3-tree.csv
+-rw-r--r-- 1 hotjp hotjp  3827 12月27日 12:48 feprod-prodctl-r1-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   328 12月27日 12:48 feprod-prodctl-r1-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  1012 12月27日 12:48 feprod-prodctl-r1-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp   486 12月27日 12:48 feprod-prodctl-r1-readiness.txt
+-rw-r--r-- 1 hotjp hotjp  4353 12月27日 12:48 feprod-prodctl-r1-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3410 12月27日 12:48 feprod-prodctl-r1-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1162 12月27日 12:48 feprod-prodctl-r1-summary.json
+-rw-r--r-- 1 hotjp hotjp 17900 12月27日 12:48 feprod-prodctl-r1-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   679 12月27日 12:48 feprod-prodctl-r1-tree.csv
+-rw-r--r-- 1 hotjp hotjp  3810 12月27日 12:48 feprod-prodctl-r2-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   328 12月27日 12:48 feprod-prodctl-r2-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  1012 12月27日 12:48 feprod-prodctl-r2-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp   486 12月27日 12:48 feprod-prodctl-r2-readiness.txt
+-rw-r--r-- 1 hotjp hotjp  4368 12月27日 12:48 feprod-prodctl-r2-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3410 12月27日 12:48 feprod-prodctl-r2-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1161 12月27日 12:48 feprod-prodctl-r2-summary.json
+-rw-r--r-- 1 hotjp hotjp 17900 12月27日 12:48 feprod-prodctl-r2-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   679 12月27日 12:48 feprod-prodctl-r2-tree.csv
+-rw-r--r-- 1 hotjp hotjp  3760 12月27日 12:48 feprod-prodctl-r3-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   328 12月27日 12:48 feprod-prodctl-r3-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  1012 12月27日 12:48 feprod-prodctl-r3-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp   486 12月27日 12:48 feprod-prodctl-r3-readiness.txt
+-rw-r--r-- 1 hotjp hotjp  4368 12月27日 12:48 feprod-prodctl-r3-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3410 12月27日 12:48 feprod-prodctl-r3-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1162 12月27日 12:48 feprod-prodctl-r3-summary.json
+-rw-r--r-- 1 hotjp hotjp 17900 12月27日 12:48 feprod-prodctl-r3-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   679 12月27日 12:48 feprod-prodctl-r3-tree.csv
+-rw-r--r-- 1 hotjp hotjp 13485 12月27日 12:48 feprod-rounds-summary.json
+-rw-r--r-- 1 hotjp hotjp  1570 12月27日 12:48 feprod-rounds-summary.md
+-rw-r--r-- 1 hotjp hotjp  3812 12月27日 12:48 feprod-static-r1-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   328 12月27日 12:48 feprod-static-r1-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  1012 12月27日 12:48 feprod-static-r1-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp   535 12月27日 12:48 feprod-static-r1-readiness.txt
+-rw-r--r-- 1 hotjp hotjp  4368 12月27日 12:48 feprod-static-r1-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3389 12月27日 12:48 feprod-static-r1-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1159 12月27日 12:48 feprod-static-r1-summary.json
+-rw-r--r-- 1 hotjp hotjp 17898 12月27日 12:48 feprod-static-r1-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   679 12月27日 12:48 feprod-static-r1-tree.csv
+-rw-r--r-- 1 hotjp hotjp  3816 12月27日 12:48 feprod-static-r2-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   328 12月27日 12:48 feprod-static-r2-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  1012 12月27日 12:48 feprod-static-r2-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp   535 12月27日 12:48 feprod-static-r2-readiness.txt
+-rw-r--r-- 1 hotjp hotjp  4368 12月27日 12:48 feprod-static-r2-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3389 12月27日 12:48 feprod-static-r2-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1159 12月27日 12:48 feprod-static-r2-summary.json
+-rw-r--r-- 1 hotjp hotjp 17898 12月27日 12:48 feprod-static-r2-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   679 12月27日 12:48 feprod-static-r2-tree.csv
+-rw-r--r-- 1 hotjp hotjp  3809 12月27日 12:48 feprod-static-r3-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   328 12月27日 12:48 feprod-static-r3-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  1012 12月27日 12:48 feprod-static-r3-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp   535 12月27日 12:48 feprod-static-r3-readiness.txt
+-rw-r--r-- 1 hotjp hotjp  4368 12月27日 12:48 feprod-static-r3-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3389 12月27日 12:48 feprod-static-r3-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1157 12月27日 12:48 feprod-static-r3-summary.json
+-rw-r--r-- 1 hotjp hotjp 17898 12月27日 12:48 feprod-static-r3-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   679 12月27日 12:48 feprod-static-r3-tree.csv
+-rw-r--r-- 1 hotjp hotjp  2806 12月27日 12:48 feprod-static-surface.json
+-rw-r--r-- 1 hotjp hotjp  3094 12月27日 12:48 feprod-static-surface.tsv
+-rw-r--r-- 1 hotjp hotjp  9284 12月27日 12:48 idle-control-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   330 12月27日 12:48 idle-control-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  2726 12月27日 12:48 idle-control-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp 11109 12月27日 12:48 idle-control-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3844 12月27日 12:48 idle-control-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1151 12月27日 12:48 idle-control-summary.json
+-rw-r--r-- 1 hotjp hotjp   106 12月27日 12:48 idle-control-task-poll.csv
+-rw-r--r-- 1 hotjp hotjp   496 12月27日 12:48 idle-control-teardown.txt
+-rw-r--r-- 1 hotjp hotjp  1654 12月27日 12:48 idle-control-tree.csv
+-rw-r--r-- 1 hotjp hotjp    98 12月27日 12:48 loaded-dispatch-stderr.txt
+-rw-r--r-- 1 hotjp hotjp  2146 12月27日 12:48 loaded-dispatch-stdout.txt
+-rw-r--r-- 1 hotjp hotjp  1276 12月27日 12:48 loaded-exec-attempt1-session.txt
+-rw-r--r-- 1 hotjp hotjp  1215 12月27日 12:48 loaded-exec-attempt2-session.txt
+-rw-r--r-- 1 hotjp hotjp    98 12月27日 12:48 loaded-exec-dispatch-stderr.txt
+-rw-r--r-- 1 hotjp hotjp  2146 12月27日 12:48 loaded-exec-dispatch-stdout.txt
+-rw-r--r-- 1 hotjp hotjp 18414 12月27日 12:48 loaded-exec-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   330 12月27日 12:48 loaded-exec-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  5394 12月27日 12:48 loaded-exec-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp 11478 12月27日 12:48 loaded-exec-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3550 12月27日 12:48 loaded-exec-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1987 12月27日 12:48 loaded-exec-summary.json
+-rw-r--r-- 1 hotjp hotjp   258 12月27日 12:48 loaded-exec-task-cancel.json
+-rw-r--r-- 1 hotjp hotjp   179 12月27日 12:48 loaded-exec-task-poll.csv
+-rw-r--r-- 1 hotjp hotjp   490 12月27日 12:48 loaded-exec-teardown.txt
+-rw-r--r-- 1 hotjp hotjp  1654 12月27日 12:48 loaded-exec-tree.csv
+-rw-r--r-- 1 hotjp hotjp  9438 12月27日 12:48 loaded-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   330 12月27日 12:48 loaded-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  3283 12月27日 12:48 loaded-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp 68825 12月27日 12:48 loaded-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3798 12月27日 12:48 loaded-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp 16651 12月27日 12:48 loaded-summary.json
+-rw-r--r-- 1 hotjp hotjp   258 12月27日 12:48 loaded-task-cancel.json
+-rw-r--r-- 1 hotjp hotjp   245 12月27日 12:48 loaded-task-poll.csv
+-rw-r--r-- 1 hotjp hotjp  1535 12月27日 12:48 loaded-task-session.txt
+-rw-r--r-- 1 hotjp hotjp   490 12月27日 12:48 loaded-teardown.txt
+-rw-r--r-- 1 hotjp hotjp  1654 12月27日 12:48 loaded-tree.csv
+-rw-r--r-- 1 hotjp hotjp   698 12月27日 12:48 loadprod-payload-summary.md
+-rw-r--r-- 1 hotjp hotjp  5593 12月27日 12:48 prod-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   332 12月27日 12:48 prod-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  1728 12月27日 12:48 prod-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp  6560 12月27日 12:48 prod-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  2665 12月27日 12:48 prod-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1128 12月27日 12:48 prod-summary.json
+-rw-r--r-- 1 hotjp hotjp   493 12月27日 12:48 prod-teardown.txt
+-rw-r--r-- 1 hotjp hotjp   991 12月27日 12:48 prod-tree.csv
+-rw-r--r-- 1 hotjp hotjp  9284 12月27日 12:48 repeat1-idle-control-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   330 12月27日 12:48 repeat1-idle-control-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  2726 12月27日 12:48 repeat1-idle-control-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp 11109 12月27日 12:48 repeat1-idle-control-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3844 12月27日 12:48 repeat1-idle-control-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp  1152 12月27日 12:48 repeat1-idle-control-summary.json
+-rw-r--r-- 1 hotjp hotjp   106 12月27日 12:48 repeat1-idle-control-task-poll.csv
+-rw-r--r-- 1 hotjp hotjp   496 12月27日 12:48 repeat1-idle-control-teardown.txt
+-rw-r--r-- 1 hotjp hotjp  1654 12月27日 12:48 repeat1-idle-control-tree.csv
+-rw-r--r-- 1 hotjp hotjp    98 12月27日 12:48 repeat1-loaded-dispatch-stderr.txt
+-rw-r--r-- 1 hotjp hotjp  2146 12月27日 12:48 repeat1-loaded-dispatch-stdout.txt
+-rw-r--r-- 1 hotjp hotjp  9330 12月27日 12:48 repeat1-loaded-proc-sample.tsv
+-rw-r--r-- 1 hotjp hotjp   330 12月27日 12:48 repeat1-loaded-proc-tree.txt
+-rw-r--r-- 1 hotjp hotjp  3005 12月27日 12:48 repeat1-loaded-ps-crosscheck.csv
+-rw-r--r-- 1 hotjp hotjp 54327 12月27日 12:48 repeat1-loaded-rss-cpu.csv
+-rw-r--r-- 1 hotjp hotjp  3798 12月27日 12:48 repeat1-loaded-run-manifest.json
+-rw-r--r-- 1 hotjp hotjp 16327 12月27日 12:48 repeat1-loaded-summary.json
+-rw-r--r-- 1 hotjp hotjp   258 12月27日 12:48 repeat1-loaded-task-cancel.json
+-rw-r--r-- 1 hotjp hotjp   245 12月27日 12:48 repeat1-loaded-task-poll.csv
+-rw-r--r-- 1 hotjp hotjp  1782 12月27日 12:48 repeat1-loaded-task-session.txt
+-rw-r--r-- 1 hotjp hotjp   490 12月27日 12:48 repeat1-loaded-teardown.txt
+-rw-r--r-- 1 hotjp hotjp  1654 12月27日 12:48 repeat1-loaded-tree.csv
++L550 '[' -f /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/reports/perf/data/loadprod-payload-summary.md ']'
++L551 head -20 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/reports/perf/data/loadprod-payload-summary.md
+# 带载腿载荷摘要（自动生成）
+
+本表是 Stratix 派单的统一语言术语表（v1.13），补上票面『术语按本表』的长期缺口。词条按域分组，每条注明 file:line 出处；出处是语义唯一权威，表文与实现不一致以代码为准。它只是口径说明，规范权威各另有专文。内容覆盖总线契约（WorldState 全量广播、HudCommand/WorldEvent 单向）、编组域（任务合同、确认开工、聚合验收门）、任务交付（写范围、G1–G5 门禁、信封与失败码）、模型事实（名义/实跑）、工作区血统、双轨、项目域、一句话建队、泳道、负载伪红判据与 Worker 内存调度。
++L553 echo '--- 会话事件流（该任务 worktree 内 evidence/，若保留） ---'
+--- 会话事件流（该任务 worktree 内 evidence/，若保留） ---
++L554 find /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1 -maxdepth 4 -type f '(' -name '*.json' -o -name '*.txt' -o -name '*.md' ')'
++L554 head -30
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/.kimi-hud-polish-prompt.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/.vscode/settings.json
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/CHARACTER-REDESIGN.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/CLAUDE.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/CONTRIBUTING.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/DEV.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/MAIN-REDESIGN.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/README.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/agent.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/AESTHETIC_CONSTRAINTS.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/AGENT-COMPAT.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/AGENT-LOOPS.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/AGENT-MATRIX.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/ARCH-LAWS-STATIC-SCAN.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/ARCHITECTURE.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/AUDIO_SYSTEM_DESIGN.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/AUTOPILOT-CREDENTIALS.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/CAE_MVP.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/CHARACTER_CREATOR_V3_TECH_DOC.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/CODE-REVIEW-TRIAGE-QA03.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/COMMAND-PARITY.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/COMPONENT_GUIDE.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/COPILOT-HANDBOOK.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/DATA-DIR-OWNERSHIP.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/DEMO-MODE-M0.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/DEMO-MODE.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/DEMO-PLAN.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/DEPENDENCY-AUDIT.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/DEPRECATION-atlas.md
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-124735-2/data/task-workspaces/task_1798346884626_1/worktree/docs/DEPRECATION-demo-session.md
++L1 rc=1
+++L1 date -Is
++L1 echo '[exit-trap] 腿以 rc=1 结束 @ 2026-12-27T12:50:02+08:00'

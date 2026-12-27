@@ -1,0 +1,7 @@
+第 1 次带载腿派单尝试失败留痕（2026-12-27 12:18，run_id=stratix-perf-loadprod-20261227-121820-2）
+
+失败码：workspace_unavailable
+根因：实例 cwd=本工作区 ⇒ 派单建任务工作区时 git worktree add 要在共享 gitdir（/home/hotjp/Work/stratix/.git）建分支 ref；
+本机测量沙箱对共享检出只读 ⇒ 无法创建 refs/heads/stratix/task_1798345124162_1.lock（只读文件系统）。
+
+修正：被测实例改挂可写浅克隆仓（tmp/perf-loadrepo/<run_id>，git clone --depth=1 --no-local，零共享 gitdir 写入），见 measure-load.sh。

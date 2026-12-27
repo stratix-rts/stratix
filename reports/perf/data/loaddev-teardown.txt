@@ -1,0 +1,80 @@
+++L229 date -Is
++L229 echo '=== teardown @ 2026-12-27T12:54:10+08:00 (run_id=stratix-perf-loaddev-20261227-125145-2) ==='
+=== teardown @ 2026-12-27T12:54:10+08:00 (run_id=stratix-perf-loaddev-20261227-125145-2) ===
++L230 echo '--- 收尾前进程清单（按环境变量标记认领，不按命令行匹配） ---'
+--- 收尾前进程清单（按环境变量标记认领，不按命令行匹配） ---
++L231 /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/scripts/perf/find-run-pids.mjs --marker stratix-perf-loaddev-20261227-125145-2
++L231 cut -f1-3
+32	32	32
+40	40	40
+64	40	40
+76	32	32
+94	40	40
+107	40	40
++L232 echo '--- SIGTERM 进程组 ---'
+--- SIGTERM 进程组 ---
++L233 local groups g self_pgid
+++L234 /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/scripts/perf/find-run-pids.mjs --marker stratix-perf-loaddev-20261227-125145-2 --groups
++L234 groups=$'32\n40'
+++L235 ps -o pgid= -p 2
+++L235 tr -d ' '
++L235 self_pgid=0
+++L236 echo 32 40
+++L236 tr ' ' '\n'
+++L236 grep -v '^0$'
+++L236 tr '\n' ' '
++L236 groups='32 40 '
++L237 for g in ${groups}
++L237 kill -TERM -- -32
++L237 echo 'SIGTERM -> pgid 32'
+SIGTERM -> pgid 32
++L237 for g in ${groups}
++L237 kill -TERM -- -40
++L237 echo 'SIGTERM -> pgid 40'
+SIGTERM -> pgid 40
++L238 sleep 5
++L239 echo '--- 仍存活的进程（若有则 SIGKILL） ---'
+--- 仍存活的进程（若有则 SIGKILL） ---
+++L240 /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/scripts/perf/find-run-pids.mjs --marker stratix-perf-loaddev-20261227-125145-2 --groups
++L240 groups=
+++L241 ps -o pgid= -p 2
+++L241 tr -d ' '
++L241 self_pgid=0
+++L242 echo
+++L242 tr ' ' '\n'
+++L242 grep -v '^0$'
+++L242 tr '\n' ' '
++L242 groups=' '
++L244 sleep 2
++L245 echo '--- 收尾后进程清单（应为空） ---'
+--- 收尾后进程清单（应为空） ---
++L246 /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/scripts/perf/find-run-pids.mjs --marker stratix-perf-loaddev-20261227-125145-2
++L247 echo '--- 端口占用核对（应为空） ---'
+--- 端口占用核对（应为空） ---
++L248 for p in "${GATEWAY_PORT}" "${WS_PORT}" "${VITE_PORT:-}"
++L249 '[' -z 7621 ']'
++L250 port_busy 7621
++L120 ss -ltn 'sport = :7621'
++L120 tail -n +2
++L120 grep -q .
++L250 echo '端口 7621: 已释放 ✓'
+端口 7621: 已释放 ✓
++L248 for p in "${GATEWAY_PORT}" "${WS_PORT}" "${VITE_PORT:-}"
++L249 '[' -z 7622 ']'
++L250 port_busy 7622
++L120 ss -ltn 'sport = :7622'
++L120 tail -n +2
++L120 grep -q .
++L250 echo '端口 7622: 已释放 ✓'
+端口 7622: 已释放 ✓
++L248 for p in "${GATEWAY_PORT}" "${WS_PORT}" "${VITE_PORT:-}"
++L249 '[' -z 7623 ']'
++L250 port_busy 7623
++L120 ss -ltn 'sport = :7623'
++L120 grep -q .
++L120 tail -n +2
++L250 echo '端口 7623: 已释放 ✓'
+端口 7623: 已释放 ✓
+++L252 date -Is
++L252 echo '=== teardown done @ 2026-12-27T12:54:17+08:00 ==='
+=== teardown done @ 2026-12-27T12:54:17+08:00 ===

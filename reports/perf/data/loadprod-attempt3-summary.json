@@ -1,0 +1,60 @@
+{
+  "label": "loadprod",
+  "root_pids": [
+    82
+  ],
+  "started_at": "2026-12-27T04:27:25.076Z",
+  "ended_at": "2026-12-27T04:29:25.206Z",
+  "duration_s": 120.1,
+  "interval_s": 3,
+  "samples": 41,
+  "clock_ticks_per_s": 100,
+  "per_process": [
+    {
+      "pid": 82,
+      "ppid": 1,
+      "process_name": "MainThread",
+      "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-build-20261227-121739/dist/stratix-gateway/index.js",
+      "samples": 41,
+      "rss_mb_min": 144.79,
+      "rss_mb_avg": 153.89,
+      "rss_mb_max": 154.61,
+      "cpu_pct_avg": 0.24,
+      "cpu_pct_max": 6.33,
+      "cpu_ticks_total": 129
+    },
+    {
+      "pid": 488,
+      "ppid": 82,
+      "process_name": "git",
+      "cmdline": "/usr/bin/git worktree add -b stratix/task_1798345647278_1 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime/stratix-perf-loadprod-20261227-122658-2/data/task-workspaces/task_1798345647278_1/worktree e18d7b968d5f7eb5ef8d11d4b6fcf3219d887423",
+      "samples": 1,
+      "rss_mb_min": 7.42,
+      "rss_mb_avg": 7.42,
+      "rss_mb_max": 7.42,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": null,
+      "cpu_ticks_total": 0
+    },
+    {
+      "pid": 492,
+      "ppid": 488,
+      "process_name": "git",
+      "cmdline": "/usr/lib/git-core/git reset --hard --no-recurse-submodules",
+      "samples": 1,
+      "rss_mb_min": 210.92,
+      "rss_mb_avg": 210.92,
+      "rss_mb_max": 210.92,
+      "cpu_pct_avg": null,
+      "cpu_pct_max": null,
+      "cpu_ticks_total": 71
+    }
+  ],
+  "tree_total": {
+    "rss_mb_avg": 159.22,
+    "rss_mb_max": 367.02,
+    "cpu_pct_avg": 0.24,
+    "cpu_pct_max": 6.33
+  },
+  "sampler_command": "node scripts/perf/sample-rss-cpu.mjs --label loadprod --root-pid 82 --duration-s 120 --interval-s 3 --out /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/reports/perf/data/loadprod-rss-cpu.csv"
+}
