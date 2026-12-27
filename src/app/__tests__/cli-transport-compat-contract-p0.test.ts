@@ -5,6 +5,8 @@
  *   1. fixture 驱动的契约测试（内置七家每家 ≥1）—— 解析合同用固定版本样例逐行重放：
  *      claude / kimi / dsh 用既有**真机归档** fixture；codex / opencode / openclaw / minimax
  *      用本任务 fixture（真机样例 lift + 双代合成样例，出处见 fixture 目录 README）；
+ *      codex 另有一条 S3 **真机成功回合**（task-1797916649390_17 · real-machine）逐行重放
+ *      （@since task_1798356266188_11：manifest.machineEvents 升 verified 的重放证据）；
  *   2. registry ↔ manifest 一致性守卫 —— capability-registry 声明的流式等级必须能从
  *      `manifestForKind(kind).outputMode` 推出同一等级（两张表各写一份就会漂移，红测试钉住）；
  *      并抽查 transport 全链（假工厂，不真拉进程）；
@@ -82,6 +84,11 @@ const FIX_DIR = path.join(
 const LEGACY_DIR = path.join(__dirname, '../services/cli-transport/adapters/__fixtures__/task-217-01');
 /** task_219 的 dsh 端点夹具目录（桩上游真机样例）。 */
 const DSH_DIR = path.join(__dirname, '../services/cli-transport/adapters/__fixtures__/task-219');
+/** S3 续作真机样例目录（codex 0.179.0 · `codex exec --json` 成功回合 · real-machine；@since task_1798356266188_11）。 */
+const S3_CODEX_DIR = path.join(
+  __dirname,
+  '../services/cli-transport/adapters/__fixtures__/task-1797916649390_17'
+);
 
 /** 读 fixture 文本并按行拆（去空行）。 */
 function readLines(relPath: string, baseDir: string = FIX_DIR): string[] {
@@ -147,6 +154,32 @@ describe('fixture 驱动的契约测试（七家逐家重放）', () => {
       { type: 'session', sessionId: 'legacy-session-1797444860067' },
       { type: 'message', text: 'PONG-LEGACY-1797444860067' },
       { type: 'tool_result', tool: 'exec_command', text: 'PING-LEGACY-1797444860067\n', id: 'c1' },
+    ]);
+  });
+
+  test('codex：0.179.0 真机成功回合（S3 · real-machine）→ thread.started→session、agent_message→message；item 级 warning error / reasoning / turn.* 不上送', () => {
+    // manifest.machineEvents 升 verified 的重放证据（task_1798356266188_11）：同一份真机 stdout 逐行过 adapter。
+    const lines = readLines('codex-0.179.0-output-schema-turn.jsonl', S3_CODEX_DIR);
+    // 样例形状自检（样例被换掉 ⇒ 这里红）：6 行、新代 type 顶层信封、无 msg.* 旧代信封；
+    //   第 2 行是 item 级 error（severity=warning 的模型元数据告警）—— 回合照样成功。
+    const raw = lines.map(
+      (line) => JSON.parse(line) as { type?: string; msg?: unknown; item?: { type?: string; severity?: string } }
+    );
+    expect(raw.map((event) => event.type)).toEqual([
+      'thread.started',
+      'item.completed',
+      'turn.started',
+      'item.completed',
+      'item.completed',
+      'turn.completed',
+    ]);
+    expect(raw.every((event) => event.msg === undefined)).toBe(true);
+    expect(raw[1]?.item?.type).toBe('error');
+    expect(raw[1]?.item?.severity).toBe('warning');
+    // adapter 逐行映射：只有 thread.started 与 agent_message 两条上送，其余四行刻意不上送。
+    expect(replay(parseCodexLine, lines)).toEqual([
+      { type: 'session', sessionId: '01a29c32-4f6f-7a63-a88d-151f524206b9' },
+      { type: 'message', text: '{"decision":"pass","summary":"codex 真机探针","differences":[]}' },
     ]);
   });
 

@@ -292,8 +292,10 @@ const dshEndpointFixture = (name: string): string => `${DSH_ENDPOINT_FIXTURE_DIR
 const S3_CODEX_FIXTURE_DIR = 'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/';
 /** 重放 S3 codex 真机回合的守卫测试（第⑲例：终局 JSON 上送成 message，严格 JSON 校验面可用）。 */
 const RESPONSE_SCHEMA_TEST = 'src/app/__tests__/cli-transport-response-schema-p0.test.ts';
+/** 逐行重放 S3 codex 真机回合的契约测试（事件链形状 + adapter 逐行映射；@since task_1798356266188_11 · codex machineEvents 升档评估）。 */
+const COMPAT_CONTRACT_TEST = 'src/app/__tests__/cli-transport-compat-contract-p0.test.ts';
 
-/** S3 codex 侧真机样例引用（@since task_1798355196938_8 · codex finalStructuredOutput 升 verified）。 */
+/** S3 codex 侧真机样例引用（@since task_1798355196938_8 · codex finalStructuredOutput 升 verified；@since task_1798356266188_11 · machineEvents 升档评估 + drivability 文案归位）。 */
 const s3CodexFixture = (name: string): string => `${S3_CODEX_FIXTURE_DIR}${name}`;
 
 // ============================================================================
@@ -653,17 +655,28 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       ...CODEX_PROBE_CAPABILITIES,
       drivability: {
         status: 'documented',
-        note: 'headless 语义 `codex exec`（exec 即非交互模式）出自 docs/AGENT-MATRIX 与 CLI 文档；本机无真实调用样例（不升 verified）。',
-        evidence: [AGENT_MATRIX],
+        note: 'headless 语义 `codex exec`（exec 即非交互模式）出自 docs/AGENT-MATRIX，另有真机 help 实读佐证（codex 0.179.0 `codex exec --help` 首行「Run Codex non-interactively」）；真机成功回合样例已入仓（__fixtures__/task-1797916649390_17/ · `turn.completed` 带 usage）。**维持 documented 不升 verified**（task_1798356266188_11 裁决）：exit 0 只有该目录 README 的口径（采集者标注），仓内**无机器可读的退出码产物**（无 probe.json 调用锚点、无 exit code 落盘文件）—— 对照 claude / kimi 的 verified 靠的是 probe.json 里逐次调用的 exit code。',
+        evidence: [
+          AGENT_MATRIX,
+          s3CodexFixture('codex-0.179.0-exec-help.txt'),
+          s3CodexFixture('codex-0.179.0-output-schema-turn.jsonl'),
+          s3CodexFixture('README.md'),
+        ],
       },
       machineEvents: {
-        status: 'documented',
-        note: '`--json` 事件流有两代格式（rollout v2 `type/item.*` 与 legacy `msg.*` 信封），adapter 双代兼容；样例出自文档/help，仓内无真实 fixture。',
-        evidence: [AGENT_MATRIX, ADAPTERS_TEST],
+        status: 'verified',
+        note: '真机成功回合样例已入仓（__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-turn.jsonl · codex 0.179.0 · `codex exec --json` 的 stdout 逐字 · 6 行 JSONL）：完整事件链 `thread.started`（thread_id ⇒ session）→ `item.completed`（`agent_message` ⇒ message）→ `turn.completed`（带 usage），adapter 逐行重放成立（契约测试重放同一份样例）。**verified 的射程 = 新代 rollout v2 `type/item.*`**；不在射程内的两处如实点名：①旧代 `msg.*` 信封无真机样例，只有合成样例重放（task-1797444860067_17 · synthesized）；②本样例是无工具调用的单轮 ⇒ 工具事件（`command_execution` → tool_use / tool_result）同样只有合成样例重放。样例里 adapter 刻意不上送的四类：item 级 `error`（本样例为 severity=warning 的模型元数据告警 —— item 级形状不是事件级 error）、`reasoning`、`turn.started`、`turn.completed`。',
+        evidence: [
+          s3CodexFixture('codex-0.179.0-output-schema-turn.jsonl'),
+          COMPAT_CONTRACT_TEST,
+          RESPONSE_SCHEMA_TEST,
+          ADAPTERS_TEST,
+          AGENT_MATRIX,
+        ],
       },
       finalStructuredOutput: {
         status: 'verified',
-        note: '真机成功回合样例已入仓（__fixtures__/task-1797916649390_17/ · codex 0.179.0 · `--output-schema <FILE>` · exit 0 · turn.completed）：终局结构化结果在 `item.completed` → `agent_message` 的 **text 正文**（一串符合 schema 的 JSON），**无 result 信封、无 structured_output 旁字段**（与 claude 不同形）⇒ adapter 解析层原样上送成 message，严格 JSON 校验面直接可用（守卫测试第⑲例重放同一份样例）。`--output-schema` 吃文件路径、调用方落盘（task_1797456457006_1 · P0-3 接线）；本条只证「终局输出的形状」，不证 schema 旗标在生产路径被用过（reviewer 对 codex 走严格 JSON 面，不落盘 schema 文件）。',
+        note: '真机成功回合样例已入仓（__fixtures__/task-1797916649390_17/ · codex 0.179.0 · `--output-schema <FILE>` · exit 0 · turn.completed）：终局结构化结果在 `item.completed` → `agent_message` 的 **text 正文**（一串符合 schema 的 JSON），**无 result 信封、无 structured_output 旁字段**（与 claude 不同形）⇒ adapter 解析层原样上送成 message，严格 JSON 校验面直接可用（守卫测试第⑲例重放同一份样例）。`--output-schema` 吃文件路径、调用方落盘（task_1797456457006_1 · P0-3 接线）；本条只证「终局输出的形状」，不证 schema 旗标在生产路径被**真机**用过（本样例采自跑批脚本，argv 见同目录 argv.txt；reviewer 对 codex 自 mission_1798353012567_32 起走 **schema 面**——调用方层把 schema 落成临时文件传 responseSchemaPath，见 cli-transport/schema-file.ts；生产路径只有假工厂测试、无真机留证）。',
         evidence: [
           s3CodexFixture('codex-0.179.0-output-schema-turn.jsonl'),
           s3CodexFixture('codex-0.179.0-output-schema-argv.txt'),

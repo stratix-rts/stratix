@@ -75,6 +75,12 @@ const CLAUDE_STREAM_SESSION = 'b5673f1e-23de-42da-9de4-c704e467ac96';
 const CLAUDE_RESULT_LINE = readFixture('claude-result-json-2.1.337-glm-5.3-flash.json').trim();
 /** mcode 缺登录态的 stderr（task_217_01 MCODE5 真实输出）。 */
 const MCODE_NOCREDENTIALS = fixtureLines('mcode-exec-nocredentials-0.8.3.txt');
+/** S3 codex 侧真机成功回合样例（task-1797916649390_17 · codex 0.179.0 · `codex exec --json` 的 stdout · real-machine）。 */
+const CODEX_S3_TURN_FIXTURE =
+  'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-turn.jsonl';
+/** S3 codex 侧真机 help 样例（同目录 · `codex exec --help` 逐字 · real-machine）。 */
+const CODEX_S3_HELP_FIXTURE =
+  'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-exec-help.txt';
 
 /** 造一个读回（测试合成；真实读回由 detectAgentReadback 产出，在 agent-detector.test.ts 覆盖）。 */
 function readbackOf(
@@ -479,10 +485,45 @@ describe('Claude 2.1.337 合同：stream-json 机器事件 / result 信封 / 模
 // ============================================================================
 
 describe('其余四家 Manifest：documented / unknown 不冒充 verified', () => {
-  test('codex：drivability/machineEvents/session 仍 documented、model/vision unknown；finalStructuredOutput 因 S3 真机样例升 verified', () => {
+  test('codex：drivability/session 仍 documented、model/vision unknown；machineEvents 与 finalStructuredOutput 因 S3 真机样例升 verified', () => {
     const manifest = manifestForKind('codex');
+    // —— drivability：**不升**（task_1798356266188_11 裁决）——
+    //   headless 语义有据（AGENT-MATRIX + 真机 help 首行），但 exit 0 只有 README 口径、仓内无机器可读的
+    //   退出码产物 ⇒ 维持 documented；旧文案「本机无真实调用样例」与仓内事实打架（样例在）⇒ 归位。
     expect(manifest.capabilities.drivability.status).toBe('documented');
-    expect(manifest.capabilities.machineEvents.status).toBe('documented');
+    expect(manifest.capabilities.drivability.evidence ?? []).toContain(CODEX_S3_HELP_FIXTURE);
+    const drivabilityNote = manifest.capabilities.drivability.note ?? '';
+    expect(drivabilityNote).toContain('Run Codex non-interactively');
+    expect(drivabilityNote).toContain('退出码');
+    expect(drivabilityNote).not.toContain('本机无真实调用样例');
+    // —— machineEvents：升 verified（@since task_1798356266188_11）——
+    //   升档判据 = 真机样例证得住完整事件链（thread.started → item.completed(agent_message) → turn.completed）。
+    expect(manifest.capabilities.machineEvents.status).toBe('verified');
+    expect(manifest.capabilities.machineEvents.evidence ?? []).toContain(CODEX_S3_TURN_FIXTURE);
+    expect(manifest.capabilities.machineEvents.evidence ?? []).toContain(
+      'src/app/__tests__/cli-transport-compat-contract-p0.test.ts'
+    );
+    const machineEventsNote = manifest.capabilities.machineEvents.note ?? '';
+    expect(machineEventsNote).toContain('thread.started');
+    expect(machineEventsNote).toContain('turn.completed');
+    // 射程点名不许丢：旧代 msg.* 与工具事件不在 verified 射程内（note 必须如实带着）。
+    expect(machineEventsNote).toContain('msg.*');
+    expect(machineEventsNote).toContain('工具事件');
+    expect(machineEventsNote).not.toContain('仓内无真实 fixture');
+    // 升档判据自检：证据样例本身必须真有那条链（首行 thread.started、末行 turn.completed、
+    //   中间有 agent_message 的 item.completed）—— 样例被换掉 ⇒ 这里红，verified 不许悬空。
+    const turnEvents = fs
+      .readFileSync(path.join(REPO_ROOT, CODEX_S3_TURN_FIXTURE), 'utf-8')
+      .split('\n')
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as { type: string; item?: { type?: string } });
+    expect(turnEvents[0]?.type).toBe('thread.started');
+    expect(turnEvents[turnEvents.length - 1]?.type).toBe('turn.completed');
+    const agentMessageAt = turnEvents.findIndex(
+      (event) => event.type === 'item.completed' && event.item?.type === 'agent_message'
+    );
+    expect(agentMessageAt).toBeGreaterThan(0);
+    expect(agentMessageAt).toBeLessThan(turnEvents.length - 1);
     expect(manifest.capabilities.session.status).toBe('documented');
     // @since task_1798355196938_8：codex 0.179.0 `--output-schema` 真机成功回合样例入仓
     //   （__fixtures__/task-1797916649390_17/）⇒ finalStructuredOutput 由 documented 升 verified
