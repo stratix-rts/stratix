@@ -66,6 +66,15 @@
  *   评审全文 + runbook + 重评触发条件：
  *   docs/design/dist-prune-unknown-src-semantics.md
  *
+ * ★ R7（task_1798342079287_3）：**「manifest 未收录的 world 新产物」补再生命令与成因判断（指引面）**。
+ *   事故（2026-12-27 起服实录）：world 仓 12-26 新件（src/hud/components/replay/now-card.*）合并后
+ *   manifest 停在 12-22 口径，build:backend 编译零错，但链尾 --verify 对 dist 新发射的 world 产物
+ *   fail-loud；报错只说「人工删除后重跑」与「补 manifest 重跑」，没给「怎么补」的一键命令与成因判断
+ *   ⇒ start:verified 拒起约 25 分钟，父会话手工再生 manifest（2112→2361）才恢复。
+ *   修法（只动指引面，门禁不弱化）：unknown-src 分支在 R4 文案之外**追加一行**——
+ *   再生命令全文（manifest.json 本体只许生成器再生，不许手改）+ 成因判断
+ *   （dist 有而 manifest 无 ⇒ 先按盘面前进处理：再生后重跑构建；再生后仍命中才是真陈旧 ⇒ 走 runbook）。
+ *
  * 用法：
  *   node scripts/repo-split/backend-face.mjs --gen
  *   node scripts/repo-split/backend-face.mjs --check
@@ -718,6 +727,14 @@ function runVerify() {
           `多为 src 已删除的真陈旧产物）：fail-loud 是特性，剪枝不会清它们 ⇒ ` +
           `先核对是否盘面漂移（是则补 manifest 重跑），确属陈旧则按上面清单人工删除后重跑构建。` +
           `语义评审与 runbook：docs/design/dist-prune-unknown-src-semantics.md`,
+      );
+      // ★ R7（task_1798342079287_3 · 指引面）：manifest 未收录的 world 新产物，
+      //   补「怎么补」的一键命令与成因判断（追加一行，不改动/不吞并上一行 R4 文案；
+      //   exit 码与命中清单不变 ⇒ fail-loud 门禁零弱化）。
+      problems.push(
+        `成因判断：dist 里有而 manifest 无，先按「盘面在 manifest 再生后前进了」处理 ⇒ ` +
+          `先再生 manifest：node scripts/repo-split/gen-manifest.mjs，再重跑构建；` +
+          `若再生后仍命中才走人工删除/归属评审 runbook：docs/design/dist-prune-unknown-src-semantics.md`,
       );
     }
   }
