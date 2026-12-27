@@ -206,7 +206,11 @@ const IDLE_TIMEOUT_EVENTS: readonly TransportEvent[] = [
 afterEach(() => resetBus());
 
 describe('failed ⇒ 编组任务 cancelled（mission_32 · 真机形状回归）', () => {
-  it('通道病档 failed（idle_timeout + 有交付快照）⇒ 编组落 cancelled（不再 awaiting_review）', async () => {
+  it('通道病档 failed（idle_timeout + 有交付快照）⇒ hold 留原相位可重派（@since task_1798398900664_22：不连坐 cancelled）', async () => {
+    // 语义变更（P3-R2）：idle_timeout + 登记处有非空 WIP 快照 ⇒ hold（可重派失败）——
+    //   worker 明明干了活儿（快照非空），死因在通道不在工作质量，连坐烧成 cancelled 墓碑
+    //   的代价不该由调用方承担（真机事故 mission_1798370385200_16）。旧期望（cancelled）
+    //   钉的是变更前的 abort 语义，随本变更一并更新；零交付档仍落 cancelled（下方用例）。
     const h = makeHarness({
       headCommit: 'da8268a00cc3881bdbf6a51fcf6c8d211c6b277e',
       changes: ['reports/weak-model/task_x.md'],
@@ -217,17 +221,17 @@ describe('failed ⇒ 编组任务 cancelled（mission_32 · 真机形状回归�
       await flush();
 
       expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('failed');
-      // ① 相位断言落在**编组相位**上：连坐中止（墓碑），不是待复核。
+      // ① 相位断言落在**编组相位**上：留原相位（hold，可重派），不是墓碑也不是待复核。
       const mission = h.store.getState().missions[0];
-      expect(mission?.phase).toBe('cancelled');
+      expect(mission?.phase).not.toBe('cancelled');
       expect(mission?.phase).not.toBe('awaiting_review');
-      // ② 取消审计链（先记后取消）：来源点名 task-failed，触发任务 id 点名。
-      const checkpoints = mission?.checkpoints ?? [];
-      const auditNote = checkpoints.find((entry) => entry.note.includes('来源=task-failed'))?.note ?? '';
-      expect(auditNote).not.toBe('');
-      expect(auditNote).toContain('取消（cancelled）');
-      expect(auditNote).toContain(task!.id);
-      expect(auditNote).toContain('idle_timeout');
+      // ② 失败审计链：来源点名 task-failed，触发任务 id 与分类码点名。
+      // ② hold 档无取消审计链：本 harness 的 onMissionInfrastructureFailure 是空 stub
+      //    （真实组合根 main-entry 在该回调里 checkpointMission(missionHoldNote)）——
+      //    这里只断言「没有取消（cancelled）留痕」：检查点里不存在『取消（cancelled）：来源=task-failed』。
+      const cancelAudit = (mission?.checkpoints ?? []).find((entry) =>
+        entry.note.includes('取消（cancelled）：来源=task-failed'));
+      expect(cancelAudit).toBeUndefined();
       // ③ 宿主那一侧没被叫去落「通道病自动改道」（那一拍会落 awaiting_review）。
       expect(h.missionReports).toHaveLength(0);
     } finally {
