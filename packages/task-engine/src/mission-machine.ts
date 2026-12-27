@@ -192,6 +192,38 @@ export function missionWithdrawDecision(input: {
   return 'no';
 }
 
+/** withdraw-confirm 的**落点**相位（@since task_1798373071742_3）。 */
+export type MissionWithdrawLanding = 'pending' | 'cancelled';
+
+/**
+ * withdraw-confirm 的**落点**（@since task_1798373071742_3 · mission_1798359647229_41）——
+ * 判据（放不放行）与落点（落到哪）合成**一份**口径，调用方不许各抄一半。
+ *
+ * why 要落点单源（真机实证 mission_1798359647229_41）：派单失败回退把编组任务退到 `pending`
+ *   之后，账上最后一条检查点写着「→ pending」，相位却读出 `cancelled`（终态）——
+ *   **相位与账本打架**：回退写相位的路径与检查点记录不一致。根因是「撤单」语义与
+ *   「撤回确认」语义共用同一条 `withdraw-confirm` 边：
+ *     · `confirmed` / `running` 起点 ⇒ 撤回确认 ⇒ 落 `pending`（可逆，可再次 confirm）；
+ *     · `pending` 起点 ⇒ 撤单（建了但从未派工）⇒ 落既有终态 `cancelled` 留墓碑。
+ *   两义同一条命令 ⇒ **落点必须由相位机一处说了算**：谁在 pending 上落 cancelled，
+ *   谁就得在账上留一笔说清「这是撤单，不是回退」—— 落点与留痕都从这里派生，
+ *   core / 工具层不再各写一份「pending 起点落什么」的规则。
+ *
+ * 落点与判据同源（同一份 mountedTaskCount 事实喂两处）：`missionWithdrawDecision` 说
+ *   「放不放行」，本函数说「放行后落到哪」—— 两者都由 `missionWithdrawDecision` 派生，
+ *   不可能各说各话（判据 yes 但落点为空 = 不可能）。
+ */
+export function missionWithdrawLanding(input: {
+  readonly phase: MissionPhase;
+  readonly mountedTaskCount?: number;
+}): MissionWithdrawLanding | null {
+  if (missionWithdrawDecision(input) !== 'yes') return null;
+  // pending 起点 = 撤单（@since task_1798201273578_35：建单后未派工 ⇒ 撤掉它就是撤单本身，
+  //   落既有终态 cancelled 留墓碑，相位词表不加字）；confirmed / running 起点 = 撤回确认
+  //   （可逆回退 ⇒ 回 pending 可再次 confirm，不产生终态历史）。
+  return input.phase === 'pending' ? 'cancelled' : 'pending';
+}
+
 /** 进待复核的任务凭据裁决取值：`yes` 有任务凭据；`no` 没有（调用方须把这份事实写进履历）。 */
 export type MissionSettleDecision = 'yes' | 'no';
 
@@ -1062,10 +1094,14 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
     //   why 不动 confirmed / running / awaiting_review 的既有语义：两处落点各自既有，
     //   本分支只给「pending 且零挂载」多开一个口。
     case 'withdraw-confirm': {
-      if (missionWithdrawDecision({ phase: current.phase, mountedTaskCount: action.mountedTaskCount }) !== 'yes') {
-        return reject(current);
-      }
-      return move(current, current.phase === 'pending' ? 'cancelled' : 'pending');
+      // 落点单源 = missionWithdrawLanding（@since task_1798373071742_3）：本分支不再自己写
+      //   「pending 起点落什么」的规则 —— 判据与落点同出一处，core 侧派生留痕时也吃同一份。
+      const landing = missionWithdrawLanding({
+        phase: current.phase,
+        mountedTaskCount: action.mountedTaskCount,
+      });
+      if (!landing) return reject(current);
+      return move(current, landing);
     }
     // pending → done（@since task_1797829722931_18 收割收尾）：交付已并回基线血统的
     //   编组任务直接关单 —— 与 withdraw-confirm 同一形状（受控动作 + 单源判据喂事实）。

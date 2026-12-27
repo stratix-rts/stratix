@@ -147,6 +147,8 @@ export {
   missionKeptRunningNote,
   // @since task_1797796910300_1：确认撤回的判据单源（manager 只喂挂载计数，不另写相位规则）。
   missionWithdrawDecision,
+  // @since task_1798373071742_3：撤回的**落点**单源（判据 + 落点合成一份，core 侧派生留痕吃同一份）。
+  missionWithdrawLanding,
   // @since mission_1798134155778_25：进待复核的凭据判据单源 + 凭据留痕文案
   //   （manager 只喂事实，不另写口径）。
   missionSettleDecision,
@@ -174,4 +176,6 @@ export type {
   MissionDeferralOutcome,
   MissionDeferralResult,
   MissionDeferralResultOutcome,
+  // @since task_1798373071742_3：撤回的落点相位类型（判据 + 落点单源）。
+  MissionWithdrawLanding,
 } from '@stratix-rts/task-engine';
