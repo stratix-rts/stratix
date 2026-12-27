@@ -284,14 +284,18 @@ function makeSandboxRepo({
   const scriptsDir = path.join(root, 'scripts');
   const srcDir = path.join(root, 'src', 'stratix-gateway');
   const distDir = path.join(root, 'dist', 'stratix-gateway');
-  const scopeDir = path.join(root, 'node_modules', '@stratix');
+  // 12-27 发包改名后两 scope 并存：contracts=@stratix、task-engine=@stratix-rts（真实安装形态）。
+  const scopeDirs = {
+    contracts: path.join(root, 'node_modules', '@stratix'),
+    'task-engine': path.join(root, 'node_modules', '@stratix-rts'),
+  };
   mkdirSync(scriptsDir, { recursive: true });
   mkdirSync(path.join(srcDir, 'service'), { recursive: true });
   mkdirSync(distDir, { recursive: true });
   mkdirSync(path.join(root, 'packages', 'task-engine', 'scripts'), { recursive: true });
   mkdirSync(path.join(root, 'packages', 'task-engine', 'src'), { recursive: true });
   mkdirSync(path.join(root, 'packages', 'contracts'), { recursive: true });
-  mkdirSync(scopeDir, { recursive: true });
+  for (const dir of Object.values(scopeDirs)) mkdirSync(dir, { recursive: true });
   // 门⓪ 的 engines 范围判定真源：真文件复制进沙箱 scripts/lib/（启动器源码里 require 它）。
   mkdirSync(path.join(scriptsDir, 'lib'), { recursive: true });
   copyFileSync(REAL_ENGINES_RANGE, path.join(scriptsDir, 'lib', 'engines-range.mjs'));
@@ -361,10 +365,10 @@ function makeSandboxRepo({
     path.join(root, 'packages', 'contracts', 'package.json'),
     JSON.stringify({ name: '@stratix/contracts', version: '0.0.0' }, null, 2) + '\n'
   );
-  // 软链族：默认齐全（相对链接，指向沙箱内 packages/）。
+  // 软链族：默认齐全（相对链接，指向沙箱内 packages/；各包落自己的真 scope）。
   for (const shortName of ['contracts', 'task-engine']) {
     if (missingScopeLinks.includes(shortName)) continue;
-    symlinkSync(`../../packages/${shortName}`, path.join(scopeDir, shortName), 'dir');
+    symlinkSync(`../../packages/${shortName}`, path.join(scopeDirs[shortName], shortName), 'dir');
   }
 
   // 门④ 对账的一对目录：src 子树 + dist 子树（dist 恒有一个非入口文件 ⇒ dist.count ≥ 1）。
@@ -777,7 +781,8 @@ test(
     const { root, launcherPath } = makeSandboxRepo({ entryExists: true });
     try {
       // 把 task-engine 软链换成指向不存在目录的坏链（existsSync 会跟随软链 ⇒ 判定缺失）。
-      const brokenLink = path.join(root, 'node_modules', '@stratix', 'task-engine');
+      // 真链在 @stratix-rts scope（12-27 改名后）。
+      const brokenLink = path.join(root, 'node_modules', '@stratix-rts', 'task-engine');
       removePath(brokenLink);
       symlinkSync('../../packages/__missing__', brokenLink, 'dir');
 
@@ -787,7 +792,7 @@ test(
       assert.match(result.stderr, /⑤ @stratix 软链族 失败/, '报错必须点名失败的是哪道门');
       assert.match(
         result.stderr,
-        /ln -sfn \.\.\/\.\.\/packages\/task-engine node_modules\/@stratix\/task-engine/,
+        /ln -sfn \.\.\/\.\.\/packages\/task-engine node_modules\/@stratix-rts\/task-engine/,
         '报错必须给出坏软链的修法'
       );
     } finally {

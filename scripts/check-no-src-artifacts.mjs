@@ -36,7 +36,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -64,6 +64,10 @@ export const EXEMPT_SRC_ARTIFACTS = [
   {
     path: 'src/stratix-core/types/index.d.ts',
     reason: '手写全局类型声明：declare namespace Stratix 的全局类型扩展',
+  },
+  {
+    path: 'src/spike/carve-stack/assets.d.ts',
+    reason: '手写环境声明：carve-stack spike 的资产模块声明（图片导入的 *.d.ts，随 e6cd96a spike 落仓）',
   },
   {
     path: 'src/app/services/cli-transport/adapters/__fixtures__/task-1797539918077_27/stdin-echo.js',
@@ -120,6 +124,12 @@ function collectSrcRoots(root) {
 
 const toPosix = (p) => p.split(path.sep).join('/');
 
+/** 目标是否落在检出根内（软链跟入的边界：检出外树不扫，node_modules 已另挡）。 */
+function isInsideRoot(target, root) {
+  const relative = path.relative(root, target);
+  return relative.length > 0 && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
 /**
  * 单文件判定：是产物返回规则说明，不是产物返回 null。
  * siblingNames = 同目录全部文件名（同名 .ts/.tsx 并存判定用）。
@@ -169,11 +179,30 @@ export function findSrcArtifacts(root) {
         return; // 不可读的一层当作没有文件（与启动器 scanTree 同口径）
       }
       for (const dirent of dirents) {
+        // node_modules 一律不扫：那是依赖/别名树（安装形本就是产物集中地），不是手写 src。
+        if (dirent.name === 'node_modules') continue;
         if (dirent.isDirectory()) {
           visit(path.join(dir, dirent.name));
           continue;
         }
-        if (!dirent.isFile()) continue; // 软链 / 设备文件等不计入
+        if (dirent.isSymbolicLink()) {
+          // 物化形态（43b0e85c）：src/{hud,world,electron} 是指向 .dev-fallback 缓存的软链——
+          // 守卫只判不修，只读跟入才不盲区；但 node_modules 与检出外目标不跟
+          // （防把共享检出/别家树扫进来，也防环）。
+          if (dirent.name === 'node_modules') continue;
+          const linkPath = path.join(dir, dirent.name);
+          let target;
+          try {
+            target = realpathSync(linkPath);
+          } catch {
+            continue; // 坏链：无文件可扫
+          }
+          if (!isInsideRoot(target, root)) continue;
+          if (!isReadableDirectory(target)) continue;
+          visit(linkPath);
+          continue;
+        }
+        if (!dirent.isFile()) continue; // 其余非常规文件不计入
         totalFiles += 1;
         if (!namesByDir.has(dir)) namesByDir.set(dir, new Set());
         namesByDir.get(dir).add(dirent.name);

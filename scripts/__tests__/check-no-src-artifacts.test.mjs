@@ -184,7 +184,7 @@ test('判定口径：纯 JS 源 .js 无同名 .ts 缺位 ⇒ 也算产物（孤�
 test('豁免清单防腐：清单路径都真实存在、无条目对应孤儿路径，且真仓对本守卫保持绿', () => {
   const repoRoot = path.resolve(path.dirname(GUARD_PATH), '..');
   const exemptPaths = sortedExemptPaths();
-  assert.equal(exemptPaths.length, 9, '当前仓豁免清单应恰有 9 条');
+  assert.equal(exemptPaths.length, 10, '当前仓豁免清单应恰有 10 条');
   assert.equal(
     new Set(exemptPaths).size,
     exemptPaths.length,
@@ -198,7 +198,7 @@ test('豁免清单防腐：清单路径都真实存在、无条目对应孤儿�
   }
   const result = runGuard(GUARD_PATH);
   assert.equal(result.status, 0, `真仓 src 树必须保持绿；stderr=${result.stderr}`);
-  assert.match(result.stdout, /豁免清单命中 9 处/, '真仓绿行要留豁免命中留痕');
+  assert.match(result.stdout, /豁免清单命中 10 处/, '真仓绿行要留豁免命中留痕');
 });
 
 test('豁免生效钉住：把豁免文件复制进沙箱 src ⇒ 不判红且计入豁免命中', () => {
@@ -304,14 +304,18 @@ function makeSandboxRepo() {
   const scriptsDir = path.join(root, 'scripts');
   const srcDir = path.join(root, 'src', 'stratix-gateway');
   const distDir = path.join(root, 'dist', 'stratix-gateway');
-  const scopeDir = path.join(root, 'node_modules', '@stratix');
+  // 12-27 发包改名后两 scope 并存：contracts=@stratix、task-engine=@stratix-rts（真实安装形态）。
+  const scopeDirs = {
+    contracts: path.join(root, 'node_modules', '@stratix'),
+    'task-engine': path.join(root, 'node_modules', '@stratix-rts'),
+  };
   mkdirSync(path.join(scriptsDir, 'lib'), { recursive: true });
   mkdirSync(path.join(srcDir, 'service'), { recursive: true });
   mkdirSync(path.join(distDir), { recursive: true });
   mkdirSync(path.join(root, 'packages', 'task-engine', 'scripts'), { recursive: true });
   mkdirSync(path.join(root, 'packages', 'task-engine', 'src'), { recursive: true });
   mkdirSync(path.join(root, 'packages', 'contracts', 'src', 'core'), { recursive: true });
-  mkdirSync(scopeDir, { recursive: true });
+  for (const dir of Object.values(scopeDirs)) mkdirSync(dir, { recursive: true });
 
   writeFileSync(
     path.join(root, 'package.json'),
@@ -349,9 +353,9 @@ function makeSandboxRepo() {
     path.join(root, 'packages', 'contracts', 'package.json'),
     JSON.stringify({ name: '@stratix/contracts', version: '0.0.0' }, null, 2) + '\n'
   );
-  // 软链族：默认齐全（相对链接，指向沙箱内 packages/）。
+  // 软链族：默认齐全（相对链接，指向沙箱内 packages/；各包落自己的真 scope）。
   for (const shortName of ['contracts', 'task-engine']) {
-    symlinkSync(`../../packages/${shortName}`, path.join(scopeDir, shortName), 'dir');
+    symlinkSync(`../../packages/${shortName}`, path.join(scopeDirs[shortName], shortName), 'dir');
   }
 
   // 门④ 对账的一对目录：src 子树（now-120s）+ dist 子树（now-60s）⇒ dist 新鲜。
