@@ -32,8 +32,20 @@
  *      陈旧 bus.js ⇒ build:frontend 红 ⇒ restart.sh 仅告警、WEB 面静默沿用旧 dist 两小时）。
  *   ⑦ spawn node dist/stratix-gateway/index.js（stdio / 环境变量 / 信号透传，argv 原样续接）
  *
+ * 起服务前防漂移（task_1798329199353_1，**不是门**，warn-and-continue）：排在门⑥之后、⑦ spawn
+ *   之前。七道门全绿只证明「检出内」自洽，没有一道拿检出外的 origin/master 当参照 ——
+ *   2026-12-27 凌晨 autopilot 检出停在 9a4a5403 而 master 已到 7f0ca64e，restart 照起、真任务
+ *   验证落在旧代码上，靠人工比对 hash 才发现（同夜两次）。本步补参照：git fetch origin master +
+ *   git rev-parse HEAD origin/master；HEAD ≠ origin/master ⇒ stderr 一行警告（两侧短 hash +
+ *   落后/超前方向 + 后果）后**照常起服务**；root 不是 git 检出根（裸文件部署 / 解包目录 / 裸仓 /
+ *   嵌在别的仓里的目录）⇒ 静默跳过、连 fetch 都不发；是本检出根但
+ *   取不到 origin（离线 / fetch 失败 / 超时）⇒ fail-open（stdout 一行提示，不拒起、不改退出码）；
+ *   一致 ⇒ 零新增输出。口径照客户端先例 scripts/stratix-dispatch.py
+ *   maybe_warn_stale_source_version（非阻断警示）。
+ *
  * 七道门总序：⓪ node 版本对账 → ① 构建 → ② 指纹 → ③ python 自测 → ④ dist 新鲜度 →
  * ⑤ 软链族 → ⑥ src 树产物守卫 → ⑦ spawn。
+ * （⑥ 与 ⑦ 之间另插一步起服务前防漂移：非门，只警告不拒起，见 warnIfCheckoutDrift。）
  *
  * task_1797549487579_12（启动链去壳，mission_1797549465200_22）：⑥ 从「tsx 直跑
  * src/stratix-gateway/index.ts」切到「node 直跑 dist」。收益：进程树里不再有 tsx loader
@@ -607,6 +619,163 @@ function checkScopeLinks() {
   };
 }
 
+// ---- 起服务前防漂移（task_1798329199353_1）：**不是门** —— 只警告、不拒起、不改退出码。
+//      七道门全绿只证明「检出内」自洽（node 版本 / dist 指纹 / src↔dist mtime / 软链 / 产物），
+//      没有一道门拿检出外的 origin/master 当参照。实录（2026-12-27 凌晨，父会话运维日志 +
+//      autopilot 检出 reflog + stratix-autopilot.service journal）：05:49 master 推进到 7f0ca64e，
+//      05:51:01 restart 时检出仍在 9a4a5403（落后 8 提交）⇒ 七道门全绿照起，5.1「重启到最新
+//      master」落空、真任务验证跑在旧代码上，05:52:18 人工切检出再重启才对上；07:45 master 到
+//      4057bcdd 后检出再次落后（7f0ca64e，落后 6 提交）—— 同夜两次，全靠人工比对 hash。
+//      本步补这个参照：
+//        · HEAD ≠ origin/master ⇒ stderr 警告行（两侧短 hash + 落后/超前方向 + 后果）+ 修法行，
+//          然后**照常起服务**；
+//        · 取不到 origin（离线 / fetch 失败 / 超时）⇒ fail-open：stdout 一行提示，照常起服务
+//          —— 提示而非静默，是为了让「零警告」只等于「已对账且一致」；
+//        · root 不是 git 检出根（裸文件部署 / 解包目录 / 裸仓 / 嵌在别的仓里的目录）⇒ 本步不适用：
+//          静默跳过，连 fetch 都不发（先例 maybe_warn_stale_source_version 同口径；这种目录每次启动
+//          刷一行「无法对账」是噪音）；
+//        · HEAD == origin/master ⇒ 零新增输出（既有启动输出零回归）。
+//      放在门⑥之后、spawn 之前：警告紧挨「启动 gateway…」那行，读 journal 的人一眼看到「即将起
+//      的服务是不是最新 master」；--gates-only（发版前自检）同样看得到；--version-check-only 在
+//      门⓪后即退出，不带本步。注意 autopilot 检出是 detached HEAD（checkout 到 origin/master），
+//      所以对账的是 hash，不是分支名。
+const DRIFT_STEP_LABEL = '起服务前防漂移';
+const DRIFT_WARNING_LABEL = '起服务前防漂移警告';
+/** git 调用超时：挂起的 fetch（网络黑洞 / 凭据交互）最多拖住启动这么久，之后按取不到处理。 */const DRIFT_GIT_TIMEOUT_MS = 20_000;
+const DRIFT_MANUAL_FIX_HINT =
+  'git fetch origin master 后把检出切到 origin/master（autopilot 检出是 detached：' +
+  'git checkout --detach origin/master），再 systemctl --user restart stratix-autopilot';
+
+/**
+ * 防漂移的唯一 git 调用口：三条只读查询 + fetch 刷新 remote-tracking ref，绝不 pull / checkout /
+ * reset。stdio 全管道 —— git 自己的输出不直通，打什么由本步决定；带超时；GIT_TERMINAL_PROMPT=0 +
+ * stdin 关闭 —— 凭据交互不得挂住 systemd 单元。
+ */
+function gitQuery(args) {
+  return spawnSync('git', args, {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: DRIFT_GIT_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  });
+}
+
+/** 完整 sha（40 位；兼容 sha-256 仓的 64 位）：rev-parse 输出形态不对就按「取不到」处理，不硬猜。 */
+function isFullSha(value) {
+  return typeof value === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value);
+}
+
+/** git 调用失败的原因短语（一行）：超时 / 找不到 git 取 error.message，否则取 stderr 首行。 */
+function gitFailureNote(result) {
+  if (result.error) return result.error.message;
+  const firstLine = String(result.stderr ?? '').trim().split(/\r?\n/)[0] ?? '';
+  return firstLine !== '' ? firstLine : `exit=${result.status}`;
+}
+
+/**
+ * 对账检出 HEAD 与 origin/master（只判事实，不打印、不退出）。
+ * 返回 { state, head?, upstream?, ahead?, behind?, step?, note? }：
+ *   state = 'in-sync'（HEAD == origin/master）| 'behind' | 'ahead' | 'diverged' | 'drift' | 'unknown'
+ *         | 'not-a-checkout'（root 不是 git 检出根：非 git 目录 / 裸仓 / 嵌在别的仓里；本步不适用，
+ *         调用方静默）
+ *   'unknown' = 是本检出根但任一步取不到（fetch 失败 / rev-parse 失败 / 输出不是两个完整 hash /
+ *   git 本身起不来），step + note 记原因；
+ *   'drift'   = hash 已证实不一致、但方向取不到（rev-list 失败或计数不成形）。
+ * 落后/超前计数取 git rev-list --left-right --count HEAD...origin/master（输出「超前\t落后」）；
+ * 这一步失败不升级为 unknown —— hash 已证实不一致，方向只是缺省（照旧出警告）。
+ */
+function resolveCheckoutDrift(git = gitQuery) {
+  // 先探「root 是不是 git 检出根」：不是 ⇒ 静默跳过，连 fetch 都不发（裸文件部署没有 origin 可对账）。
+  // 归属口径：git rev-parse --is-inside-work-tree --show-prefix 两行一起看 ——「在工作区内」且
+  // 「相对仓库顶层的路径为空」⇔ root 自己就是检出根（与先例 locate_source_checkout 的
+  // 「--show-toplevel == 检出根」等价，但路径比较交给 git：软链 / 盘符大小写 / 分隔符都不用 JS 管）。
+  // 为什么不能只看 --is-inside-work-tree：它对「嵌在别的仓里的目录」也答 true（git 向上走查摸到
+  // 外层仓）⇒ 会对**别人的 origin** 发 fetch、拿别人的 HEAD 来比（假警告 / 假一致）。R2 实证
+  // （task_1798330374565_4）：worker 的 TMPDIR 落在 workspace 仓内，取证实跑时「非 git 目录」替身
+  // 被判成检出、fetch 报 'origin' does not appear to be a git repository。
+  // 四种形态的真实输出（git 2.56 实测）：检出根 `true` + 空行；检出内子目录 / 嵌在别的仓里 `true` +
+  // 非空路径；裸仓 `false` + 空行；非 git 目录 exit 128 —— 后三种都是 not-a-checkout（静默）。
+  // git 本身起不来（ENOENT / 超时）不算「非检出」—— 检出可能是 git 仓只是 git 坏了，按 unknown 提示。
+  const probeStep = 'git rev-parse --is-inside-work-tree --show-prefix';
+  const probe = git(['rev-parse', '--is-inside-work-tree', '--show-prefix']);
+  if (probe.error) return { state: 'unknown', step: probeStep, note: gitFailureNote(probe) };
+  const [inside, prefix] = String(probe.stdout ?? '').split(/\r?\n/);
+  if (probe.status !== 0 || inside !== 'true' || prefix !== '') {
+    return { state: 'not-a-checkout' };
+  }
+  const fetch = git(['fetch', 'origin', 'master']);
+  if (fetch.status !== 0 || fetch.error) {
+    return { state: 'unknown', step: 'git fetch origin master', note: gitFailureNote(fetch) };
+  }
+  const rev = git(['rev-parse', 'HEAD', 'origin/master']);
+  if (rev.status !== 0 || rev.error) {
+    return { state: 'unknown', step: 'git rev-parse HEAD origin/master', note: gitFailureNote(rev) };
+  }
+  const [head, upstream] = String(rev.stdout ?? '')
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim());
+  if (!isFullSha(head) || !isFullSha(upstream)) {
+    return {
+      state: 'unknown',
+      step: 'git rev-parse HEAD origin/master',
+      note: `输出不是两个完整 hash：${JSON.stringify(rev.stdout)}`,
+    };
+  }
+  if (head === upstream) return { state: 'in-sync', head, upstream };
+  const outcome = { head, upstream, ahead: null, behind: null };
+  const counts = git(['rev-list', '--left-right', '--count', 'HEAD...origin/master']);
+  const match =
+    counts.status === 0 && !counts.error ? /^(\d+)\s+(\d+)$/.exec(String(counts.stdout ?? '').trim()) : null;
+  if (match) {
+    outcome.ahead = Number(match[1]); // 左侧 = HEAD 独有的提交 ⇒ 超前
+    outcome.behind = Number(match[2]); // 右侧 = origin/master 独有的提交 ⇒ 落后
+  }
+  if (outcome.ahead === null || (outcome.ahead === 0 && outcome.behind === 0)) {
+    return { ...outcome, state: 'drift' };
+  }
+  if (outcome.ahead > 0 && outcome.behind > 0) return { ...outcome, state: 'diverged' };
+  if (outcome.behind > 0) return { ...outcome, state: 'behind' };
+  return { ...outcome, state: 'ahead' };
+}
+
+/** 方向措辞：落后 / 超前 / 分叉 / 方向未知。 */
+function describeDriftDirection({ state, ahead, behind }) {
+  if (state === 'behind') return `落后 ${behind} 提交`;
+  if (state === 'ahead') return `超前 ${ahead} 提交`;
+  if (state === 'diverged') return `分叉：落后 ${behind} / 超前 ${ahead} 提交`;
+  return '方向未知（git rev-list 计数取不到）';
+}
+
+/**
+ * 起服务前防漂移执行器（只打印，绝不 process.exit、不改退出码）：
+ *   in-sync / not-a-checkout ⇒ 零输出；unknown ⇒ stdout 一行提示；其余 ⇒ stderr 警告行 + 修法行。
+ * 对账本身抛异常也按 unknown 处理 —— 本步任何意外都不得让服务起不来。
+ */
+function warnIfCheckoutDrift(git = gitQuery) {
+  let outcome;
+  try {
+    outcome = resolveCheckoutDrift(git);
+  } catch (error) {
+    outcome = { state: 'unknown', step: '对账异常', note: error?.message ?? String(error) };
+  }
+  if (outcome.state === 'in-sync' || outcome.state === 'not-a-checkout') return;
+  if (outcome.state === 'unknown') {
+    console.log(
+      `[start:verified] ${DRIFT_STEP_LABEL}：无法对账 origin/master（${outcome.step}：${outcome.note}），` +
+        '跳过漂移比对，不拒起。'
+    );
+    return;
+  }
+  console.error(
+    `[start:verified] ⚠ ${DRIFT_WARNING_LABEL}：检出 HEAD ${outcome.head.slice(0, 8)} ≠ origin/master ` +
+      `${outcome.upstream.slice(0, 8)}（${describeDriftDirection(outcome)}）—— ` +
+      '服务将以非最新 master 代码运行；5.1 要求重启到最新 master。本警告不拒起（warn-and-continue）。'
+  );
+  console.error(`[start:verified]   修法：${DRIFT_MANUAL_FIX_HINT}`);
+}
+
 // ⓪ node 版本对账门（task_1797593206731_1）：运行时 node 必须满足 engines.node 范围，
 //    不符即拒启 —— 版本不对时构建链与后续门的绿不可信（fs.rmSync 软链语义 23/24 不同）。
 //    排在门①之前：版本钉定是对账一切构建产物与验证结论的前提。
@@ -702,6 +871,9 @@ runGate(
   },
   'src 树混入构建产物（rollup 会先命中陈旧 *.js ⇒ 构建红、WEB 面静默沿用旧 dist），不得起服务，中止。'
 );
+
+// 起服务前防漂移（task_1798329199353_1）：不是门 —— 警告后照常起服务，取不到 origin ⇒ fail-open。
+warnIfCheckoutDrift();
 
 console.log(
   '[start:verified] node 版本对账 + 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族 + src 树产物守卫通过，启动 gateway…'
