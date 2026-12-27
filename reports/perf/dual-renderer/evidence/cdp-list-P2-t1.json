@@ -1,0 +1,20 @@
+[
+ {
+  "description": "",
+  "devtoolsFrontendUrl": "/devtools/inspector.html?ws=127.0.0.1:9245/devtools/page/42FF2AB056FAEDD3222036E3BE039AAF",
+  "id": "42FF2AB056FAEDD3222036E3BE039AAF",
+  "title": "DevTools",
+  "type": "page",
+  "url": "devtools://devtools/bundled/devtools_app.html?remoteBase=https://chrome-devtools-frontend.appspot.com/serve_file/@6f938f0967870e88a86eba71c44dbde7eebf8169/&can_dock=true&toolbarColor=rgba(223,223,223,1)&textColor=rgba(0,0,0,1)&experiments=true",
+  "webSocketDebuggerUrl": "ws://127.0.0.1:9245/devtools/page/42FF2AB056FAEDD3222036E3BE039AAF"
+ },
+ {
+  "description": "",
+  "devtoolsFrontendUrl": "/devtools/inspector.html?ws=127.0.0.1:9245/devtools/page/D3D7A9FA582FD3CBBFDAF244E05102FB",
+  "id": "D3D7A9FA582FD3CBBFDAF244E05102FB",
+  "title": "Stratix · 指挥台",
+  "type": "page",
+  "url": "http://127.0.0.1:7524/index.html",
+  "webSocketDebuggerUrl": "ws://127.0.0.1:9245/devtools/page/D3D7A9FA582FD3CBBFDAF244E05102FB"
+ }
+]

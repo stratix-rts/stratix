@@ -1,0 +1,5 @@
+200:DevTools listening on ws://127.0.0.1:9244/devtools/browser/89015029-e1ac-47b7-973d-85f590036e68
+201:[Electron] Data directory: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798333049622_1/worktree/tmp/perf-dual/state-N/data
+204:[Electron] STRATIX_REMOTE=1: data plane and Tailscale owned by service process
+208:[Electron] Entry: index.html (v3 new UI, 单入口)
+213:[Electron] Loading from local file: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798333049622_1/worktree/tmp/perf-dual-inst/repo/dist/frontend/index.html

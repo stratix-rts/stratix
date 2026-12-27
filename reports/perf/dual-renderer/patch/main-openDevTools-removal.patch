@@ -1,0 +1,11 @@
+--- a/src/electron/main.ts
++++ b/src/electron/main.ts
+@@ -498,7 +498,7 @@
+         if (response.ok) {
+           console.log('[Electron] Loading from Vite dev server:', url);
+           await win.loadURL(url);
+-          win.webContents.openDevTools();
++          // [task_1798333049622_1] openDevTools 移除：生产裸跑（网关缺省 7524 ∈ DEV_PORTS）撞口强开 DevTools ⇒ 多余 renderer；判定链与削减实验见 reports/perf/dual-renderer/（-336MiB）
+           return true;
+         }
+       } catch {

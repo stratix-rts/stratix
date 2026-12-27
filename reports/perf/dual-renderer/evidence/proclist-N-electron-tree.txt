@@ -1,0 +1,5 @@
+# /proc 全量枚举  2026-12-27T01:32:43.118Z  phases-roots=802,934
+# /proc 全量枚举  2026-12-27T01:32:43.118Z  phases-roots=802,934
+936	934	electron	56568	13002	electron:zygote	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote --no-zygote-sandbox --no-sandbox
+937	934	electron	55992	12626	electron:zygote	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote --no-sandbox
+1005	934	electron	72952	24582	electron:utility	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=utility --utility-sub-type=network.mojom.NetworkService --lang=zh-CN --service-sandbox-type=none --no-sandbox --enable-crash-reporter=612b8e0f-9b10-4a0c-afcf-abd58d10c340,no_channel --user-data-dir=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798333049622_1/worktree/tmp/perf-dual/state-N/electron-profile --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,578632567310883465,13859951837883590435,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version
