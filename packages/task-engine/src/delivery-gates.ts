@@ -119,6 +119,24 @@ export interface TaskDeliveryAudit {
    * 与 `changes` 互不混装（见 TaskDeliveryExtraRwChange 的 why）。
    */
   readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[];
+  /**
+   * 已知副产物豁免剔除**前**的原始改动清单（@since task_1798358468023_17 · 事故 task_1798357579116_14）。
+   *
+   * 背景：合同把唯一交付路径（战报）误登记进 sideEffectExemptPaths ⇒ G2 枚举点把它从
+   *   `changes` 剔除 ⇒ `changes=[]` ⇒ 内容级判空（completed 零改动门 / 交付复核 /
+   *   验尸的 zero_change·hasContent）见空判零 ⇒ 任务 failed、编组延后；而同一次审计的
+   *   workspace.diff 完整含战报 diff —— 审计工件自相矛盾。
+   *
+   * 口径（两层清单并存，各吃各的）：
+   *   - `changes`（剔除后）：写范围审计 / 体积守卫 / 类型耦合扫 / 交付血统证据 —— 豁免语义
+   *     不放宽也不收紧；
+   *   - `preExemptionChanges`（剔除前）：**内容级判空**的唯一输入 —— 豁免的本意是
+   *     「工具副产物不算交付」，但它不该吞掉唯一实质交付。
+   *
+   * 形状不变纪律：仅在枚举点**确有豁免命中**（sideEffectExclusions 非空）时写出；
+   *   未命中 ⇒ 键不出现，此时 `changes` 就是原始清单（消费侧按 `preExemptionChanges ?? changes` 读）。
+   */
+  readonly preExemptionChanges?: readonly string[];
   readonly auditPath: string;
   readonly startedAt: string;
   readonly endedAt: string;
