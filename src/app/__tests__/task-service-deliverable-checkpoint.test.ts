@@ -10,6 +10,10 @@
  *
  * 不钉判定语义：completed 判定本身（G2 门禁 / 零改动门 / 证据完整性门）零改动，
  *   既有 completed/failed 判定测试零改动 —— 本文件只钉「信号写不写、点名点得准不准」。
+ *   （@since task_1798366969699_57 起有一条例外：编组战报**硬门禁**会在战报缺失时把
+ *   completed 改判 failed —— 那是另一道门（判定面 = G2 审计改动清单），与本旁路信号
+ *   （判定面 = 工作树探测探针）正交 ⇒ 本夹具的审计改动清单带上战报（判完成），
+ *   探针照旧按「工作树里没有」给信号，两机制各测各的。）
  *
  * 判定本体（inspectDeliverableCheckpoints）另钉：同源口径（写语义摞）、占位 / glob 归口、
  *   fail-open（探测抛错 / 窄口未接 ⇒ 不报缺失）、无文本 ⇒ null。
@@ -128,7 +132,9 @@ function makeHarness(options: HarnessOptions) {
           failureCode: null,
           baseCommit: BASE_COMMIT,
           headCommit: 'delivery-commit',
-          changes: ['src/stratix-gateway/service/task-execution.ts'],
+          // 战报在改动清单里（硬门禁的判定面）⇒ completed 照落；信号语义由探针（工作树
+          //   存在性）单独驱动 —— 两条判定面正交，见文件头例外说明。
+          changes: ['src/stratix-gateway/service/task-execution.ts', `reports/weak-model/${input.taskId}.md`],
           verificationCommands: ['npm test'],
           verification: [{
             command: 'npm test',

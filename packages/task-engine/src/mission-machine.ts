@@ -1,4 +1,7 @@
-import { VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE } from './delivery-gates';
+import {
+  MISSION_REPORT_MISSING_FAILURE_CODE,
+  VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
+} from './delivery-gates';
 import { filterInstanceScope, scopeOf } from './entity-scope';
 import {
   missionDeferralDecision,
@@ -389,6 +392,13 @@ const HOLD_ON_TASK_FAILURE_CODES: ReadonlySet<string> = new Set([
   //   ⇒ 裸 `npx jest tests/asset-pipeline` 三套件 11 例红（TS2307 ×3 / vite Could not resolve），
   //   红因与 worker 改动集**零交集** ⇒ 这就是「环境缺料」的形状，不是「做砸了」。
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
+  // 编组战报缺失（@since task_1798366969699_57 · 交付门禁治本）：编组合同 deliverables
+  //   声明了战报（reports/weak-model/task_<本任务id>.md 形态，占位或实例化都算）而 G2
+  //   审计改动清单里没有它 ⇒ 任务 failed 不落 complete。why 归 hold：战报缺失**≠ 这单
+  //   做砸了** —— 活儿可能干完了，只是没把战报写出来（真机三案：写在声明路径之外 /
+  //   根本没写 / 写了但没进交付改动）⇒ 补交战报后即可重派，与 zero_change 同档语义
+  //   （都是「没有可复核的东西，补上再派」）⇒ 编组任务不连带 cancel（留在原相位，可重派）。
+  MISSION_REPORT_MISSING_FAILURE_CODE,
 ]);
 
 /**
@@ -603,6 +613,15 @@ export function missionHoldNote(input: MissionHoldNoteInput): string {
     return `基础设施相位失败（${input.code}）：任务「${input.taskId}」的 worker 执行体没了` +
       `（进程死亡 / 执行现场消失；活儿可能只干了一半）—— 编组任务「${input.missionId}」**不连带中止**` +
       `（留在原相位，可重派）`;
+  }
+  if (input.code === MISSION_REPORT_MISSING_FAILURE_CODE) {
+    // why 单独一档且**不带**「基础设施相位失败」字样：这一档死在收尾内容上（战报没写出来），
+    //   不是车道 / 工作区 / 执行体那类环境故障 —— 文案与死因必须对上（审计链不许说假话）。
+    //   why 不说「补交后自动重派」之外的承诺：写战报这活儿归 worker，重派决策归父会话，
+    //   留痕只写事实与补救方向。
+    return `缺战报（${input.code}）：任务「${input.taskId}」的编组合同声明了战报`
+      + `（reports/weak-model/task_<任务id>.md），但交付改动里没有它`
+      + ` —— 编组任务「${input.missionId}」**不连带中止**（留在原相位；补交战报后可重派）`;
   }
   // 运营死因两档（@since mission_1797729295653_32）：死因**不在干活之前** ——
   //   兜底文案「失败发生在干活之前」对它们是假话 ⇒ 各自给一句实话。

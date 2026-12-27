@@ -41,6 +41,7 @@ import {
   missionDeferNote,
   missionDeferralDecision,
   missionKeptRunningNote,
+  MISSION_REPORT_MISSING_FAILURE_CODE,
   OPERATIONAL_FAILURE_CODES,
   RATE_LIMITED_FAILURE_CODE as PACKAGED_RATE_LIMITED_FAILURE_CODE,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
@@ -282,10 +283,14 @@ export interface FailedTaskDispositionInput {
  *    分类码属 CLI/transport 崩溃类 ⇒ `awaiting_review`
  *    （`packages/task-engine/src/mission-machine.ts` 的 `missionDispositionForTaskFailure`）。
  * ② **通道病改道**（既有）：`idle_timeout` ⇒ `reassign`（同出处）。
- * ③ **hold 名单其余**（既有两条逐字不变 + 单 A 补的一条）：`workspace_unavailable` /
- *    `execution_body_lost` ⇒ `hold`（留原相位；这两条是「干活之前 / 执行体没了」的既有口径）；
- *    `verification_environment_unavailable`（@since task_1798239073346_14 · 单 A）⇒ 验收现场
- *    没备齐（归因在环境）⇒ 同样 `hold`（与包内 HOLD 名单同口径）。
+   * ③ **hold 名单其余**（既有两条逐字不变 + 单 A 补的一条 + 本单补的一条）：
+   *    `workspace_unavailable` / `execution_body_lost` ⇒ `hold`（留原相位；
+   *    这两条是「干活之前 / 执行体没了」的既有口径）；
+   *    `verification_environment_unavailable`（@since task_1798239073346_14 · 单 A）⇒ 验收现场
+   *    没备齐（归因在环境）⇒ 同样 `hold`（与包内 HOLD 名单同口径）；
+   *    `mission_report_missing`（@since task_1798366969699_57）⇒ 编组合同声明的战报没进交付改动
+   *    （活儿可能干完了，只是收尾那步没写出战报）⇒ 补交战报后可重派 ⇒ 同样 `hold`
+   *    （与包内 HOLD 名单同口径，不连坐）。
  * ④ **零改动交付**（事实拿得到时）：复核说「相对基线没有非空合并 diff」⇒ 交付**没有内容**
  *    ⇒ 没有可复核的东西 ⇒ `defer_pending`（回 `pending` 可重派）。
  *    why 排在交付状态维之前：交付状态维看的是「分支长没长过提交」（提交级），
@@ -357,6 +362,7 @@ export function missionDispositionForFailedTask(
     code === 'workspace_unavailable'
     || code === 'execution_body_lost'
     || code === VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE
+    || code === MISSION_REPORT_MISSING_FAILURE_CODE
   ) return 'hold';
   // 交付状态的综合裁定（提交级 + 内容级 + 复核判红）。
   const verdict = failedDeliveryVerdict({

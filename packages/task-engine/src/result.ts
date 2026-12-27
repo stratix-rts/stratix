@@ -1,5 +1,7 @@
 import {
   DELIVERY_SIZE_FAILURE_PREFIX,
+  MISSION_REPORT_MISSING_FAILURE_CODE,
+  MISSION_REPORT_MISSING_FAILURE_PREFIX,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_PREFIX,
 } from './delivery-gates';
@@ -304,6 +306,13 @@ export function taskFailureCode(record: {
     //   顺序安全：匹配锚定在串首且带「：」，本前缀与表内其余前缀**互不为前缀**
     //   （既有没有以「验」开头的前缀，本前缀也不是任何既有前缀的前缀）⇒ 表内次序不影响判定。
     [VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_PREFIX, VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE],
+    // 「缺战报」= 编组合同 deliverables 声明了战报（reports/weak-model/task_<本任务id>.md 形态）
+    //   而 G2 交付审计的改动清单里没有它（@since task_1798366969699_57 · 交付门禁治本）：
+    //   判定本体在 delivery-gates.ts 的 missingDeclaredMissionReport，任务收尾层只负责在
+    //   失败原因串首放对前缀（前缀即判据）。顺序安全：匹配锚定在串首且带「：」，
+    //   本前缀与表内其余前缀**互不为前缀**（既有没有以「缺」开头的前缀，本前缀也不是
+    //   任何既有前缀的前缀）⇒ 表内次序不影响判定。
+    [MISSION_REPORT_MISSING_FAILURE_PREFIX, MISSION_REPORT_MISSING_FAILURE_CODE],
     ['交付证据不完整', 'delivery_evidence_incomplete'],
     ['空闲超时', 'idle_timeout'],
     ['输出预算耗尽', 'output_budget_exceeded'],

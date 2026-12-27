@@ -491,6 +491,13 @@ import {
   placeholderDirectoryPrefix,
   splitDeliverablePaths,
 } from '../../stratix-gateway/mcp/tools/deliverable-intent';
+// 编组战报门禁（@since task_1798366969699_57 · 交付门禁治本）：判定本体在引擎包
+//   （missingDeclaredMissionReport 纯函数 + 分类码/前缀常量），本层只组装（deliverables
+//   提取 + G2 审计改动清单 → 判定 → 拦截）。
+import {
+  MISSION_REPORT_MISSING_FAILURE_PREFIX,
+  missingDeclaredMissionReport,
+} from '@stratix-rts/task-engine';
 import {
   defaultDispatchCwdProvider,
   resolveDispatchCwd,
@@ -10093,6 +10100,39 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         lease,
       );
       return null;
+    }
+    // 编组战报门禁（@since task_1798366969699_57 · 交付门禁治本）：编组合同 deliverables
+    //   声明了本任务的战报（reports/weak-model/ 前缀 + task_<本任务id>.md 形态，占位 <id>
+    //   或已实例化都算）⇒ G2 交付审计的改动清单里必须有它；缺失（含「写在声明路径之外」
+    //   —— 改动里有 reports/ 下别的 .md 不救，判定只认声明路径）⇒ 拦 complete：收尾与
+    //   complete 相位一个字不落，按串首前缀「缺战报：」落 failed ⇒ 分类码
+    //   `mission_report_missing` ⇒ 编组 hold 档（不连坐 cancelled，补交战报后可重派）。
+    // 插入点纪律：零改动门**之后**（零改动交付 / 纯报告单各归各门，不越界改判）、
+    //   settleTaskWorkspace **之前**（拦截时收尾不跑，此刻 G2 审计改动清单在手）。
+    // 判定本体在引擎包（missingDeclaredMissionReport 纯函数）：无编组 / 无复核审计 /
+    //   brief 无 deliverables / 声明里没有本任务的战报 ⇒ 返回 null ⇒ 本处一行不多跑
+    //   （「在位即零改动」：声明不在位时既有行为逐字不变）。改动清单取豁免剔除前原始
+    //   清单优先（与 deliveryZeroChange 同一把尺：合同把战报误登记进 sideEffectExemptPaths
+    //   时，枚举点会把它剔出 `changes`，判「写没写」不能被豁免吞掉）。
+    if (task.missionId && review) {
+      const reportMissing = missingDeclaredMissionReport({
+        taskId: task.id,
+        declaredWritePaths: splitDeliverablePaths(
+          deps.getState().missions?.find((mission) => mission.id === task.missionId)?.brief?.deliverables,
+        ).writePaths,
+        changes: review.audit.preExemptionChanges ?? review.audit.changes,
+      });
+      if (reportMissing !== null) {
+        await failTaskWithRescue(
+          task,
+          `${MISSION_REPORT_MISSING_FAILURE_PREFIX}：编组合同声明了战报（${reportMissing}），`
+            + `但交付改动里没有它 —— 请把战报写到声明路径后补交重派；`
+            + `审计：${review.auditPath}`,
+          cwd,
+          lease,
+        );
+        return null;
+      }
     }
     // 交付血统证据（mission_1797133068050_9）：记下这次的 commit + 改动清单 ——
     //   关单那一刻守门据此判「在不在 master 血统上」（台账按编组任务维度记）。
