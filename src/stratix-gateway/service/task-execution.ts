@@ -119,6 +119,10 @@ import {
   wrapModelRequestTimeoutTransport,
 } from './model-request-timeout';
 import {
+  provisionTimeoutAppliesTo,
+  wrapProvisionTimeoutTransport,
+} from './provision-timeout';
+import {
   createProcessTreeRegistry,
   wrapProcessFactoryWithTreeWatch,
   wrapTransportWithProcessDeathWatchdog,
@@ -302,6 +306,21 @@ export function createNodeCliTransportFactory(
           preheatPingPrompts: lanePingPrompts(),
         })
       : base;
+    // —— openclaw 受理段快速失败（@since task_1798385895055_1）——插在 mrt **外层**：
+    //   事故（2026-12-27 两起，reports/weak-model/2026-12-27.md 样本 1/2）：
+    //   task_1798370188483_4 / task_1798371153497_8 被「受理后零事件 = 挂起」判死撤单，
+    //   但 openclaw 状态库反转实证：两个会话都在正常干活（_4：190 条事件 94 次工具动作；
+    //   _8：24 条事件 12 次 exec 全成）—— 缓冲通道「受理后静默」是健康形态，
+    //   probe-dispatch 只看传输流不接探针 ⇒ 盲判（12-26 误杀 task_1798268852485_80 同根因）。
+    //   本包装（gateway/service/provision-timeout.ts）只管受理段（首个非 accepted 事件前）：
+    //   窗口到点且三信号（输出事件 / 工作区变更 / 会话事件推进）皆零且可读 ⇒ 中止本轮，
+    //   合成 error{code:'idle_timeout'} fail-fast（死亡来源链 cat=provision_timeout）；
+    //   任一信号命中 ⇒ 解除计时，流逐条透传。预热 ping 不带工作区 ⇒ 天然豁免。
+    //   分工：本单先动手（120s < mrt 180s），abort 会终结 mrt 进行中的尝试 ⇒ 不双杀；
+    //   mrt 保留请求级重试兜底；m19 是分钟级兜底，两者判死口径同源（首句 空闲超时：）。
+    const provisionGuarded = provisionTimeoutAppliesTo(kind)
+      ? wrapProvisionTimeoutTransport(guarded, { logger: options.logger })
+      : guarded;
     // openclaw 通道的网关形态 ⇒ worker 本体不在 Stratix 的隔离组里（留痕，见上面的注释）。
     if (kind === 'openclaw' && options.adapterOptions?.exec !== true && !openclawGatewayFormNoted) {
       openclawGatewayFormNoted = true;
@@ -330,7 +349,7 @@ export function createNodeCliTransportFactory(
     //   现在的口径：**cgroup 限额只在最终 spawn 组装层介入** ⇒
     //   `kind` / `binary` / `buildArgs` 从原 transport 原样透传（同一个函数引用），
     //   **adapter options 与 argv 合同逐字不变**。
-    const cgroupLimited = wrapTransportWithWorkerCgroupLimit(guarded, {
+    const cgroupLimited = wrapTransportWithWorkerCgroupLimit(provisionGuarded, {
       logger: options.logger,
       ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
     });
