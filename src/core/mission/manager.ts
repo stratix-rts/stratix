@@ -165,6 +165,8 @@ import {
   applyMissionDeferral,
   // @since task_1797796910300_1：撤回判据单源（相位合法性一份出处，manager 只喂挂载计数）。
   missionWithdrawDecision,
+  // @since task_1798373071742_3：撤回**落点**单源（判据 + 落点合成一份；留痕与相位迁移同源）。
+  missionWithdrawLanding,
   // @since mission_1798134155778_25：进待复核的**凭据判据单源** + 凭据留痕文案
   //   （manager 只喂事实，不另写口径）。
   missionSettleDecision,
@@ -1030,7 +1032,41 @@ class Manager implements MissionManager {
       this.reportRejection('mission.withdraw-confirm', 'illegal-transition', missionId);
       return null;
     }
-    const mission = this.finish(
+    // 落点单源（@since task_1798373071742_3 · mission_1798359647229_41）：引擎的
+    //   missionWithdrawLanding 一处说了算「放行后落到哪」——
+    //     · confirmed / running 起点 ⇒ `pending`（撤回确认，可逆，可再次 confirm）；
+    //     · pending 起点 ⇒ `cancelled`（撤单留墓碑，终态不可逆）。
+    //   manager 不另写一份落点规则（判据单源纪律：相位规则只在相位机一处）。
+    const landing = missionWithdrawLanding({
+      phase: current.phase,
+      mountedTaskCount: unsettled.length,
+    });
+    if (!landing) {
+      // 理论上到不了（落点由判据派生）：判据 yes ⇒ 落点非空。真到了 = 判据与落点脱节 ⇒ 宁拒不放。
+      this.notify('warn', `任务「${current.title}」的撤回落点判不出来（当前 ${current.phase}），没有可撤回的确认`);
+      this.reportRejection('mission.withdraw-confirm', 'illegal-transition', missionId);
+      return null;
+    }
+    // 留痕**先于**相位迁移（与收割收尾同序，@since task_1798373071742_3）：
+    //   pending 起点落 `cancelled` 是**终态**迁移，而 appendMissionCheckpoint 对终态拒写
+    //   ⇒ 留痕写在迁移之后就一点痕迹都不留 ⇒ 账上最后一条检查点还停在「→ pending」，
+    //   相位却读出 `cancelled`（终态）—— **相位与账本打架**。
+    //   真机实证 mission_1798359647229_41：检查点链停在 1798366343297 / …98（两条
+    //   「→ pending」口径），相位却是 cancelled，且**没有任何一条记录**说它是怎么变过去的。
+    //   倒序留痕（先记后迁移）是这条账唯一的出路 —— 留痕写不上就不迁移（账要带得上痕迹才算收）。
+    //   正文按**实际落点**分流（不写死）：confirmed / running ⇒ 撤回确认（回 pending 可再次确认）；
+    //   pending ⇒ 撤单（建单后未派工，撤回确认即撤单留墓碑）—— 两义不再共用一句假话。
+    const note = landing === 'cancelled'
+      ? '撤单（pending → cancelled：建单后未派工，撤回确认即撤单留墓碑）'
+      : `已撤回确认（${current.phase} → pending，可再次确认）`;
+    const checkpointed = this.checkpointMission(missionId, note);
+    if (!checkpointed) {
+      // 检查点没记上 ⇒ 不迁移（账要带得上痕迹才算收）：相位纹丝不动，调用方看到的是拒绝。
+      this.notify('warn', `任务「${current.title}」不能撤回确认：检查点未能写入`);
+      this.reportRejection('mission.withdraw-confirm', 'illegal-transition', missionId);
+      return null;
+    }
+    return this.finish(
       // 把刚核过的挂载账喂进相位机（判据单源 missionWithdrawDecision）：零挂载 running 放行
       // 靠这条事实 —— commit 时不喂，相位机按 fail-closed 拒（缺事实 = 账未结清）。
       this.commit(missionId, [{ type: 'withdraw-confirm', mountedTaskCount: unsettled.length }]),
@@ -1038,11 +1074,6 @@ class Manager implements MissionManager {
       'mission.withdraw-confirm',
       missionId
     );
-    // 非终态可记账：留一条检查点痕迹（checkpointMission 静默记账，不发 Notice）。
-    // 回执取**记账后**的视图（检查点是 append-only，只存在于这次写入之后 ——
-    // commit 快照里还没有它）；万一没记上（概率极低的写入竞态），退回 commit 快照不空手。
-    const checkpointed = this.checkpointMission(missionId, '已撤回确认（confirmed → pending，可再次确认）');
-    return checkpointed ?? mission;
   }
 
   /**
