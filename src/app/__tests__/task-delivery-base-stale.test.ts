@@ -651,6 +651,9 @@ describe('base_stale 可诊断与处置明确（git 落证失败留痕 + 终局�
       expect(baseStale?.code).toBe('base_stale_unavailable');
       // 处置明确：判不了 ⇒ 终态标记交父会话裁决（不静默）。
       expect(baseStale?.disposition).toBe('mark_for_parent_review');
+      // 场景完整性闸（@since task_1798364379952_39）：现场落不成 ⇒ **一条合同命令都不跑**
+      //   （跑出来的红绿判的是场景态差集、不是交付差集 ⇒ 不算数）。
+      expect(baseStale?.recheck).toEqual([]);
       // 可诊断：失败命令 + git stderr 原文 + 退出码都在审计里。
       const failure = baseStale?.sceneCaptureFailure;
       expect(failure?.command).toBe('add');

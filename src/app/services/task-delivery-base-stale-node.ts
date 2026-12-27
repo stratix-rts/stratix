@@ -488,6 +488,69 @@ async function runRecheckCommand(
 }
 
 /**
+ * 「借依赖用的软链」清单（复核工作区里由 `prepareMergedWorktree` 铺出来的那两条）。
+ *
+ * what：`node_modules`（软链到源检出的依赖）与 `src/node_modules/@stratix/*`（包族软链）
+ *   —— 它们只是**借依赖**，永远不是交付内容。
+ * why 落证前要把它们挪走（而不是当排除路径规格传给 `git add`）：
+ *   git 对「**显式路径规格命中被忽略项**」直接 fatal —— 退出码 1，stderr =
+ *   `The following paths are ignored by one of your .gitignore files`。
+ *   `node_modules` / `src/node_modules` 两条路径**确实存在**（软链 / 目录）**且**被忽略
+ *   （仓根 `.gitignore` 的 `node_modules/` + 仓级 `.git/info/exclude` 的 `node_modules`）
+ *   ⇒ 把它们当 `:(exclude)` 路径规格传进去 ⇒ `git add` 必 fatal ⇒ **复核现场永远落不成提交**
+ *   ⇒ 复核恒判不了（`base_stale_unavailable`）⇒ 救援路径恒不生效 ⇒ 健康交付被误判死。
+ *
+ * 真机实证（task_1798359827164_21 · 2026-12-27 17:21）：复核现场以
+ * 「复核现场落不成提交（git add 失败）」判不了 ⇒ 交付被判 `verification_failed` ⇒
+ * 编组任务连坐 cancelled —— 而交付本身完整无误（父会话手动重放合同命令即通过）。
+ */
+const BORROWED_LINK_PATHS: readonly string[] = ['node_modules', 'src/node_modules'];
+
+/** 被挪走的软链（挪走位置在**临时根**下 —— 在复核工作区之外 ⇒ 不会被 `git add` 收进去）。 */
+interface DetachedBorrowedLink {
+  /** 复核工作区内的相对路径。 */
+  readonly relative: string;
+  /** 临时根下的暂存位置。 */
+  readonly stash: string;
+  /** 挪回时用的工作区绝对路径。 */
+  readonly original: string;
+}
+
+/**
+ * 把借依赖用的软链挪出复核工作区（落证前）。
+ *
+ * why 挪而不是「当排除路径规格」：见 {@link BORROWED_LINK_PATHS} 的注释 ——
+ *   排除路径规格命中被忽略的现存路径 ⇒ `git add` 直接 fatal ⇒ 复核现场永远落不成提交。
+ * why 挪到**临时根**（工作区之外）：挪进工作区会被 `git add -A` 当成交付内容收进证据提交。
+ * 挪不动（rename 失败）就留在原处 ⇒ 后续 `git add` 仍可能 fatal ⇒ 走既有的落证失败诊断口径
+ *   （不静默、不假装成功）。
+ */
+async function detachBorrowedLinks(mergedDir: string): Promise<readonly DetachedBorrowedLink[]> {
+  const stashRoot = path.dirname(mergedDir);
+  const detached: DetachedBorrowedLink[] = [];
+  for (const relative of BORROWED_LINK_PATHS) {
+    const original = path.join(mergedDir, relative);
+    const stat = await fs.lstat(original).catch(() => null);
+    if (!stat) continue;
+    const stash = path.join(stashRoot, `borrowed-${relative.replace(/\//g, '-')}`);
+    try {
+      await fs.rename(original, stash);
+      detached.push({ relative, stash, original });
+    } catch {
+      // 挪不动就留在原处（下面的 git add 会照旧失败并留下诊断证据）。
+    }
+  }
+  return detached;
+}
+
+/** 把挪走的软链原样挪回（复跑命令要靠它们借依赖）。挪不回就如实跳过（临时工作区，用完即删）。 */
+async function restoreBorrowedLinks(detached: readonly DetachedBorrowedLink[]): Promise<void> {
+  for (const item of detached) {
+    await fs.rename(item.stash, item.original).catch(() => undefined);
+  }
+}
+
+/**
  * 复核现场的 git 落点（@since task_1798278306812_102）。
  *
  * what：复核跑命令时**工作区里是什么**，要能落成一个 git 对象 —— 否则审计里那串
@@ -587,10 +650,24 @@ async function captureScene(
   // why 显式排掉 node_modules：复核工作区里的 node_modules 是**软链**（借依赖用），
   //   而 .gitignore 的 `node_modules/` 只匹配目录 ⇒ 软链不在忽略范围 ⇒ 不排就会把这条
   //   软链当成交付内容落进证据提交（噪声，且指向本机绝对路径）。
-  const added = await git(
-    mergedDir,
-    [...EVIDENCE_GIT_ARGS, 'add', '-A', '--', '.', ':(exclude)node_modules', ':(exclude)src/node_modules'],
-  );
+  //
+  // why 落证前先把这两条软链**挪走**（@since task_1798364379952_39 · 事故 task_1798359827164_21）：
+  //   把「被忽略的现存路径」当 `:(exclude)` 路径规格传给 `git add` ⇒ git 判
+  //   「显式路径规格命中被忽略项」⇒ **直接 fatal**（退出码 1，stderr =
+  //   "The following paths are ignored by one of your .gitignore files"）
+  //   ⇒ 复核现场永远落不成提交 ⇒ 复核恒判不了（base_stale_unavailable）
+  //   ⇒ 救援路径恒不生效 ⇒ 健康交付被误判死（真机 task_1798359827164_21 的死因）。
+  //   挪走 ⇒ 排除路径规格不命中任何现存路径 ⇒ `git add` 正常退出（证据提交不含软链）。
+  const detachedLinks = await detachBorrowedLinks(mergedDir);
+  let added: GitResult;
+  try {
+    added = await git(
+      mergedDir,
+      [...EVIDENCE_GIT_ARGS, 'add', '-A', '--', '.', ':(exclude)node_modules', ':(exclude)src/node_modules'],
+    );
+  } finally {
+    await restoreBorrowedLinks(detachedLinks);
+  }
   if (added.status !== 0) {
     const diagnostics: SceneCaptureDiagnostics = {
       command: 'add',
@@ -876,6 +953,20 @@ export async function resolveBaseStaleEvidence(
       mergedParents,
       scene,
     );
+    // ── 场景完整性闸（@since task_1798364379952_39 · 事故 task_1798359827164_21）──────
+    //   复核现场必须**包含交付**（deliveryHeadIncluded=true）才允许跑合同验收命令：
+    //   现场不含交付 ⇒ 复跑判红绿判的是**场景态差集**（别人的提交），不是本单交付
+    //   ⇒ 红绿都不算数（当「判不了」处理，绝不据此判死或放行）。
+    //   场景构建失败（git add / git commit 失败 / 交付应用失败）⇒ 一条合同命令都不跑，
+    //   直接落 base_stale_unavailable 并留痕（诊断复用 m1 的 sceneCaptureFailure 字段）。
+    if (!captured.evidence.deliveryHeadIncluded) {
+      return {
+        ...base,
+        mergedHead,
+        merge: captured.evidence,
+        reason: '复核现场不含本单交付（deliveryHeadIncluded=false）：复跑判的是场景态差集、不是交付差集 ⇒ 一条合同命令都不跑，复核判不了',
+      };
+    }
     if (!captured.mergeFaithful) {
       return {
         ...base,
