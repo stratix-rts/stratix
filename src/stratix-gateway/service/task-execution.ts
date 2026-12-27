@@ -107,6 +107,7 @@ import type { TaskManager } from '../../core/task';
 import { isCustomAgentKind } from '../../core/types';
 import { AGENT_KINDS, type AgentKind, type BuiltinAgentKind } from '../../core/types';
 import { withCredentialPresetLifecycle } from '../agent/AgentOrchestrationService';
+import { withReviveContractReplayLifecycle } from './revive-contract-replay';
 import { withReviveWipSnapshotLifecycle } from './revive-wip-snapshot';
 
 import { readDeliveryDiscardsSync } from '../mcp/tools/governance';
@@ -861,13 +862,21 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     //   跨重启续跑找回租约后、spawn 前，把压着的脏改动先落成 WIP 快照提交（干净 ⇒ 零提交，
     //   行为逐字不变）。最内层 = Node 托管器（显式注入优先，单测可换），凭据预置包裹器照旧
     //   套在外面（prepare 顺序不变）；快照本身 no-throw，失败只留日志不挡复活续跑。
+    // 复活合同回放（@since task_1798373071693_1）：套在 WIP 快照**内层** —— restore 找回租约后
+    //   先把任务行（task_meta.workspace.delivery）里持久化的**原派单合同**回放进登记处条目
+    //   （不一致才写；读不到真相 ⇒ 降级留痕、绝不静默窄化）。三消费面（G2 审计 / 收尾快照 /
+    //   续段审计）与收尾快照都先重读登记处 ⇒ 回放一次，spawn 之前全局生效。
+    //   同层内先 WIP 快照（对继承的脏改动落快照）后回放（续跑审计按原合同裁决），两件正交。
     workspaceLifecycle: withCredentialPresetLifecycle(
       withReviveWipSnapshotLifecycle(
-        deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
-          dataDir,
-          rescueTaskArtifacts,
-          logger: deps.logger,
-        }),
+        withReviveContractReplayLifecycle(
+          deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
+            dataDir,
+            rescueTaskArtifacts,
+            logger: deps.logger,
+          }),
+          { dataDir, logger: deps.logger },
+        ),
         { logger: deps.logger },
       ),
       { logger: deps.logger },
