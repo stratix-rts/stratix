@@ -77,6 +77,7 @@ import {
   type RequirementGateStatus,
 } from '../../app/services/requirement-gate';
 import {
+  failedDeliveryFactsFromFailureOutput,
   isOperationalFailureCodeExtended,
   missionDispositionForFailedTask,
   RATE_LIMITED_FAILURE_CODE,
@@ -391,7 +392,12 @@ export function settleMissionFromTaskReport(
   const failureCode = report.status === 'failed'
     ? taskFailureCode({ status: 'failed', output: report.output ?? '' })
     : null;
-  const deliveryFacts = report.failedDelivery ?? null;
+  // 交付事实（@since task_1798409510735_1）：回报自带的事实优先；**没有**时从失败原因里的
+  //   交付事实信封解出来（失联判死那条路不经执行环的失败收尾 ⇒ 换乘表拿不到事实，
+  //   判死前取到的工作区事实随失败原因一路带到这里 ⇒ 判据不再恒吃 `unknown`）。
+  //   两处都没有 ⇒ 事实判不了 ⇒ 落回既有口径（一个字不变）。
+  const deliveryFacts = report.failedDelivery
+    ?? (report.status === 'failed' ? failedDeliveryFactsFromFailureOutput(report.output) : null);
   const disposition = report.status === 'failed'
     ? (deliveryFacts
         ? missionDispositionForFailedTask({
@@ -400,6 +406,7 @@ export function settleMissionFromTaskReport(
           deliveryState: deliveryFacts.state,
           deliveryGateFailureCode: deliveryFacts.gateFailureCode ?? null,
           deliveryHasContent: deliveryFacts.hasContent ?? null,
+          workspaceHasChanges: deliveryFacts.workspaceHasChanges ?? null,
         })
         : reportFaceFallbackDisposition(failureCode, report.failureReviewReason ?? null))
     : null;

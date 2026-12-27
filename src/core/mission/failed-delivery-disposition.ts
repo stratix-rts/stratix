@@ -220,6 +220,20 @@ export interface FailedDeliveryFacts {
   readonly gateFailureCode?: string | null;
   /** 内容级判空：复核说有没有非空改动；null / 缺省 = 判不了（没跑过复核）。 */
   readonly hasContent?: boolean | null;
+  /**
+   * **工作区非空痕迹**（@since task_1798409510735_1）：工作区里有没有还没提交的东西。
+   *
+   * what：`true` = 判死那一刻工作区有非空未提交改动（脏文件 / 未跟踪文件）；
+   *   `false` = 工作区干净；null / 缺省 = 判不了（没取过 / 没这条事实）。
+   * why 需要这一维（真机实证 task_1798406627999_3 · mission_1798403314022_24）：
+   *   失联探测在 **05:46:34** 判死时，worker 的完整单提交 `3d0fa2c8` **还没落**
+   *   （提交时刻 05:49:08）—— 那一刻工作区里的成果形态是**未提交改动**，
+   *   提交级判据（`head ≠ base` ⇒ `formed`）恒为假 ⇒ 只看提交级的 WIP 档在这条路径上恒不可达。
+   *   这一维把「工作区里已经攒下的东西」如实喂给判据（提交级 + 内容级两把尺并用）。
+   * why 归在这一维而不是新造一个判据：交付状态维仍是**一把尺**（`failedWipSnapshotNonEmpty`），
+   *   这一维只是**多一条事实**，不新造第二份判据。
+   */
+  readonly workspaceHasChanges?: boolean | null;
 }
 
 /**
@@ -267,13 +281,28 @@ export function failedDeliveryVerdict(input: {
  *   628 行活儿（openclaw 断流被误判成失联 ⇒ 探测侧判死），成果就在登记处的工作区里 ——
  *   若这档不接住，编组会被连坐烧成 `cancelled` 墓碑（终态不可 reopen），
  *   父会话只能新建 R2 编组任务 + 手工补 WIP 提交兜底（代价转嫁给调用方）。
+ *
+ * @since task_1798409510735_1 **加第三把尺：工作区非空痕迹**（`workspaceHasChanges`）
+ *   —— 失联判死那一刻成果可能**还没提交**（真机 task_1798406627999_3：判死 05:46:34，
+ *   worker 的完整单提交 05:49:08 才落 ⇒ 提交级判据恒假 ⇒ 只看提交的 WIP 档在这条路径上
+ *   恒不可达，编组被连坐烧成 `cancelled`）。工作区里有非空未提交改动 ⇒ 那也是**成果**，
+ *   同样不该连坐烧掉编组。
+ *   why 判据仍是**一把尺**：本函数同时读三把尺（提交级 / 内容级 / 工作区痕迹），
+ *   调用方只给事实，不自己判「算不算有交付」。
+ *   why 不放宽提交级那档：`deliveryState === 'formed'` 的口径逐字不变（head ≠ base）。
  */
 export function failedWipSnapshotNonEmpty(input: {
   readonly deliveryState: FailedDeliveryState;
   readonly deliveryHasContent?: boolean | null;
+  /** 工作区有没有非空未提交改动（true = 有；false = 干净；null / 缺省 = 判不了）。 */
+  readonly workspaceHasChanges?: boolean | null;
 }): boolean {
-  if (input.deliveryState !== 'formed') return false;
-  return input.deliveryHasContent !== false;
+  // 内容级否决优先：复核说「改动清单是空的」⇒ 不许把任何一档当成有交付。
+  if (input.deliveryHasContent === false) return false;
+  // 提交级：快照已成形 ⇒ 有 WIP（既有口径，逐字不变）。
+  if (input.deliveryState === 'formed') return true;
+  // 提交级没成形（零提交 / 判不了）⇒ 唯一还能救的是**工作区里已经攒下的未提交成果**。
+  return input.workspaceHasChanges === true;
 }
 
 /**
@@ -306,6 +335,15 @@ export interface FailedTaskDispositionInput {
   readonly deliveryGateFailureCode?: string | null;
   /** 内容级判空（复核说改动清单是不是空的）；null = 判不了。 */
   readonly deliveryHasContent?: boolean | null;
+  /**
+   * 工作区有没有非空未提交改动（@since task_1798409510735_1）—— 失联判死路径的**内容级**事实。
+   *
+   * why 单独一维：真机 task_1798406627999_3 被失联探测判死时，worker 的成果**还没提交**
+   *   （判死 05:46:34 / 提交 05:49:08）⇒ 提交级判据（head ≠ base）恒假 ⇒ 只看提交的
+   *   ②-b 档在那条路径上恒不可达。工作区里的未提交改动同样是成果。
+   * 缺省 = 没有这条事实 = 判不了（既有调用方的口径逐字不变）。
+   */
+  readonly workspaceHasChanges?: boolean | null;
 }
 
 /**

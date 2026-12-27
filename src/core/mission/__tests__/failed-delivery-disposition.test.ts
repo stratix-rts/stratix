@@ -365,3 +365,76 @@ describe('失联探测 timeout 判死 + 登记处非空 WIP 快照 ⇒ hold（�
     expect(failedWipSnapshotNonEmpty({ deliveryState: 'unknown' })).toBe(false);
   });
 });
+
+/**
+ * **工作区非空痕迹**这一维（@since task_1798409510735_1）。
+ *
+ * why 这一维单独钉：失联探测判死那一刻，worker 的成果**可能还没提交** ——
+ *   真机 task_1798406627999_3：判死 05:46:34 / 完整单提交 05:49:08 ⇒ 提交级判据
+ *   （head ≠ base）恒假 ⇒ 只看提交的 ②-b 档在失联判死路径上**恒不可达**
+ *   ⇒ 编组被连坐烧成 `cancelled`（真机 mission_1798403314022_24）。
+ *
+ * 禁止事项：不在本文件另写一份判据表 —— 判据只有实现里那一份
+ *   （`../failed-delivery-disposition.ts`），本文件是它的外部观测。
+ */
+describe('工作区非空痕迹（判死那一刻成果还没提交）', () => {
+  it('① 成果在工作区里（还没提交）⇒ 仍落 hold（失联判死路径上 hold 判据可达）', () => {
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'none',
+      workspaceHasChanges: true,
+    })).toBe('hold');
+    // 提交级判不了（基点拿不到）+ 工作区有未提交改动 ⇒ 同样 hold（有成果就是有成果）。
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'unknown',
+      workspaceHasChanges: true,
+    })).toBe('hold');
+  });
+
+  it('② 零 WIP（工作区干净 + 分支没长过提交）⇒ 行为不变（既有 reassign 连坐）', () => {
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'none',
+      workspaceHasChanges: false,
+    })).toBe('reassign');
+  });
+
+  it('③ 没有这条事实（既有调用方）⇒ 逐字不变', () => {
+    expect(missionDispositionForFailedTask({ failureCode: 'idle_timeout', deliveryState: 'formed' })).toBe('hold');
+    expect(missionDispositionForFailedTask({ failureCode: 'idle_timeout', deliveryState: 'none' })).toBe('reassign');
+    expect(missionDispositionForFailedTask({ failureCode: 'idle_timeout', deliveryState: 'unknown' })).toBe('reassign');
+  });
+
+  it('④ 内容级判空（复核说改动清单是空的）⇒ 不许把工作区痕迹当成交付物', () => {
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'none',
+      workspaceHasChanges: true,
+      deliveryHasContent: false,
+    })).toBe('reassign');
+  });
+
+  it('⑤ 新档不外溢：其它分类码的结论不因这条事实改变', () => {
+    for (const code of [
+      'nonzero_exit',
+      'cli_error',
+      'timeout',
+      'rate_limited',
+      'execution_body_lost',
+      'workspace_unavailable',
+      'verification_failed',
+    ]) {
+      const withChanges = missionDispositionForFailedTask({
+        failureCode: code,
+        deliveryState: 'none',
+        workspaceHasChanges: true,
+      });
+      const withoutChanges = missionDispositionForFailedTask({
+        failureCode: code,
+        deliveryState: 'none',
+      });
+      expect(withChanges).toBe(withoutChanges);
+    }
+  });
+});

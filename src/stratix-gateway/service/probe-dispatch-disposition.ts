@@ -30,14 +30,34 @@
  * @since task_1798378584096_10
  */
 
-import { isTerminalTaskStatus } from './retained-workspace-reclaim';
+import { spawnSync } from 'child_process';
+import path from 'node:path';
+
+import {
+  encodeFailedDeliveryEnvelope,
+  failedDeliveryState,
+  type FailedDeliveryEnvelope,
+} from '../../core/mission';
+
 import type { LostContactEvent } from './probe-dispatch';
+import { isTerminalTaskStatus } from './retained-workspace-reclaim';
 
 /** 处置节点观测的任务行（WorldState.tasks 的窄投影；只读它要判的字段）。 */
 export interface DispositionTaskView {
   readonly id: string;
   readonly status: string;
   readonly missionId?: string | null;
+  /**
+   * 工作区合同面（可选）：分支名 + 基点引用 —— 判死前定位工作区并算交付事实时要用。
+   *
+   * why 收窄成两个字段：工作区**在哪**由 `<dataDir>/task-workspaces/<taskId>/worktree`
+   *   这个固定落点决定（`task-workspace-lifecycle-node.ts` 的 prepare 口径），
+   *   分支名与基点引用才是这里必须知道的；其余工作区字段判死这一步用不上。
+   */
+  readonly workspace?: {
+    readonly branch?: string | null;
+    readonly baseRef?: string | null;
+  } | null;
 }
 
 /** 处置节点的依赖（组合根 / 测试注入；全部窄口，与 orphan-task-reconcile 同款纪律）。 */
@@ -57,6 +77,17 @@ export interface LostContactTimeoutDispositionOptions {
   readonly checkpoint?: (missionId: string, note: string) => unknown;
   /** 失败理由前缀（缺省 `空闲超时：` —— 引擎 idle_timeout 分类码的判据前缀，逐字不改）。 */
   readonly failurePrefix?: string;
+  /**
+   * **交付事实读口**（可选；@since task_1798409510735_1）—— 判死**前**读工作区
+   * （提交 + 未提交改动），把事实随失败原因带下去。
+   *
+   * why 需要它：失联判死这条路**不经**执行环的失败收尾 ⇒ app 侧的交付事实换乘表
+   *   拿不到东西 ⇒ 编组相位的交付状态维输入恒为 `unknown` ⇒ P3-R2 的 ②-b 档
+   *   （`idle_timeout` + 非空 WIP ⇒ `hold`）在这条路径上**恒不可达**
+   *   ⇒ 编组被连坐烧成 `cancelled`（真机 mission_1798403314022_24）。
+   *   读口缺省 / 读不出来（null）⇒ 失败原因不带事实 ⇒ 判据落回既有口径（逐字不变）。
+   */
+  readonly readDeliveryEnvelope?: DeliveryEnvelopeReader;
   /** 改道策略：`'fail'`（缺省）= 只落失败；`'reassign'` = 留痕写改派意图（动作仍是 failTask）。 */
   readonly policy?: 'fail' | 'reassign';
   /** 日志口（处置动作一行一条；缺省丢弃）。 */
@@ -77,14 +108,35 @@ export interface LostContactTimeoutDispositionNode {
 export const PROBE_TIMEOUT_FAILURE_PREFIX = '空闲超时：';
 
 /**
+ * 交付事实读口（判死前读工作区）。
+ *
+ * @param taskId 任务 id（工作区落点由它决定）。
+ * @param branch 工作区分支名（null = 不知道 ⇒ 读口自己兜底）。
+ * @param baseRef 基点引用（null = 不知道 ⇒ 读口自己兜底）。
+ * @returns 事实信封；null = **判不了**（工作区不在 / git 读不出来）—— 绝不猜成「零交付」。
+ */
+export type DeliveryEnvelopeReader = (
+  taskId: string,
+  branch: string | null,
+  baseRef: string | null
+) => FailedDeliveryEnvelope | null;
+
+/**
  * 失败理由（写进 failed.output 首句 ⇒ 分类码反推的判据串 + 判定证据）。
  * 证据口径：最后活动时刻 + 判定时刻两个时间戳都带上 —— 事后查得出是哪一拍、
  *   凭什么判死（判定证据随任务行与检查点留痕双面可查）。
+ *
+ * @since task_1798409510735_1 追加**交付事实信封**（判死前取的工作区提交 + 未提交改动）：
+ *   失败原因是判死证据的载体 ⇒ 交付事实顺着同一条串一路到底（core 任务行 → app 侧记录
+ *   → 编组回报面），**不多开第二条写路径 / 不多写一份状态**。
+ *   信封格式与解码只有一份（`src/core/mission/failed-delivery-envelope.ts`），
+ *   判据仍只有一份（`failed-delivery-disposition.ts`）—— 本文件一行判据都不写。
  */
 function timeoutFailureReason(
   prefix: string,
   event: LostContactEvent,
-  policy: 'fail' | 'reassign'
+  policy: 'fail' | 'reassign',
+  envelope: FailedDeliveryEnvelope | null
 ): string {
   const evidence =
     `失联探测判定 timeout（最后活动=${event.last_activity_at ?? '未知'}，` +
@@ -93,7 +145,11 @@ function timeoutFailureReason(
     policy === 'reassign'
       ? '；处置策略=reassign：按派单时改道策略自动改派，由既有空闲超时改道链承接'
       : '';
-  return `${prefix}${evidence}${intent}`;
+  // 信封**另起一行**：失败原因的第一行是人读的那句（判定证据）——
+  //   失败 Notice / 取消审计链都取第一行（`firstLine`）⇒ 机器事实不许挤占人话那一行。
+  //   分类码判据仍逐字不变（前缀在串首，行尾多一行不影响前缀匹配）。
+  const facts = envelope ? `\n${encodeFailedDeliveryEnvelope(envelope)}` : '';
+  return `${prefix}${evidence}${intent}${facts}`;
 }
 
 /**
@@ -114,6 +170,29 @@ function dispositionCheckpointNote(
     `（最后活动=${event.last_activity_at ?? '未知'}，判定时刻=${event.detected_at}）` +
     `⇒ 处置动作=${actionText}`
   );
+}
+
+/**
+ * 读交付事实（**包住异常**）：读口抛错 / 读不出来都不许挡判死 ——
+ *   判死是本节点的既有职责，交付事实只是**附加证据**（拿不到就当没有这一条事实）。
+ */
+function readDeliveryEnvelopeSafely(
+  options: LostContactTimeoutDispositionOptions,
+  task: DispositionTaskView,
+  taskId: string,
+  logger: (line: string) => void
+): FailedDeliveryEnvelope | null {
+  const reader = options.readDeliveryEnvelope;
+  if (!reader) return null;
+  try {
+    return reader(taskId, task.workspace?.branch ?? null, task.workspace?.baseRef ?? null);
+  } catch (error) {
+    logger(
+      `[probe-disposition] 交付事实读取失败（任务=${taskId}）：` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
+    return null;
+  }
 }
 
 /** 收编失联事件处置节点（组合根 / 测试装配）。 */
@@ -148,6 +227,12 @@ export function createLostContactTimeoutDispositionNode(
         }
         handled.add(event.task_id);
 
+        // ⓿ 判死**前**取交付事实（@since task_1798409510735_1）：工作区里已经攒下了什么
+        //   （提交 + 未提交改动）。事实随失败原因带下去 ⇒ 编组相位的判据拿得到交付事实
+        //   ⇒ 失联判死路径上 P3-R2 的 hold 档（idle_timeout + 非空 WIP ⇒ 不连坐）可达。
+        //   读不出来（null）⇒ 不带事实 ⇒ 判据落回既有口径（逐字不变，绝不猜成零交付）。
+        const envelope = readDeliveryEnvelopeSafely(options, task, event.task_id, logger);
+
         // ① 先留痕（判定证据：stalled/timeout 时间戳随检查点落编组账），再落失败。
         const note = dispositionCheckpointNote(event, policy);
         if (task.missionId && options.checkpoint) {
@@ -163,7 +248,7 @@ export function createLostContactTimeoutDispositionNode(
 
         // ② 落 failed：前缀 `空闲超时：` ⇒ 引擎反推出 idle_timeout 分类码 ⇒
         //    task.failed 事件沿总线进既有处置链（留痕 / 改道裁决）。
-        const reason = timeoutFailureReason(prefix, event, policy);
+        const reason = timeoutFailureReason(prefix, event, policy, envelope);
         const settled = options.failTask(event.task_id, reason);
         if (settled instanceof Promise) {
           // 宿主给了异步写口：只盯失败面（成功与否由宿主写口自己负责），不挡调用方。
@@ -189,5 +274,113 @@ export function createLostContactTimeoutDispositionNode(
         return { action: 'skipped', reason: '处置抛错（已记日志，不上抛）' };
       }
     },
+  };
+}
+
+// ============================================================================
+// 工作区交付事实读口（@since task_1798409510735_1）
+// ============================================================================
+
+/**
+ * 工作区交付事实读口的装配选项。
+ *
+ * why 在本文件（gateway service 层）而不是 core/mission：判据（core/mission）是**纯函数**，
+ *   零 IO；读工作区 git 是 IO，落在 service 层（与 `delivery-merge-node.ts` 同款纪律：
+ *   spawnSync + 超时 + 有界缓冲 + 失败即「判不了」）。
+ */
+export interface WorkspaceDeliveryEnvelopeOptions {
+  /** 数据根目录（工作区落点 `<dataDir>/task-workspaces/<taskId>/worktree`）。 */
+  readonly dataDir: string;
+  /** git 调用口（测试注入；缺省 child_process.spawnSync）。 */
+  readonly runner?: typeof spawnSync;
+  /** 单次 git 调用超时（毫秒；缺省 3000 —— 判死路径不许被一个慢 git 拖住）。 */
+  readonly timeoutMs?: number;
+}
+
+/** 单次 git 调用的上限（状态清单可能不小；超了即「判不了」，不无限吃内存）。 */
+const GIT_MAX_BUFFER = 8 * 1024 * 1024;
+
+/**
+ * 工作区事实：分支的创建基点（reflog 的 `Created from <sha>`）。
+ *
+ * why 用 reflog 而不是 merge-base：分支的 reflog 记着它**被创建时的那个提交**
+ *   （`branch: Created from <sha>`）—— 那就是工作区的登记基点，一字不差；
+ *   merge-base 会随 master 推进而漂（分支被并回 master 后 merge-base 就成了 head，
+ *   「基点 ≠ head」这条判据会假阴性）。
+ * why 解析不出就退 merge-base：reflog 可能被 gc 剪掉 ⇒ 退一步也认 fork point；
+ *   两步都拿不到 ⇒ 基点判不了（null）⇒ 交付状态判不了（**不猜**）。
+ *
+ * why merge-base 退路的结果**等于 head 时按「判不了」处理**：`baseRef` 缺省是 `HEAD`
+ *   （工作区合同面没写基点引用时的缺省），`merge-base HEAD HEAD` 恒等于 head ——
+ *   拿这个当基点会把「基点没查出来」说成「零交付」（head == base ⇒ `state: 'none'`），
+ *   那是**猜**不是事实。基点判不了就老实判不了（`unknown`）⇒ 判据落回既有口径。
+ */
+function readWorkspaceBaseCommit(
+  git: (args: readonly string[]) => string | null,
+  branch: string | null,
+  baseRef: string | null,
+  head: string
+): string | null {
+  if (branch) {
+    const reflog = git(['reflog', 'show', '--format=%gs', branch]);
+    if (reflog) {
+      const created = /Created from ([0-9a-f]{7,40})/.exec(reflog);
+      if (created) return created[1];
+    }
+  }
+  const mergeBase = git(['merge-base', 'HEAD', baseRef && baseRef.length > 0 ? baseRef : 'HEAD']);
+  const trimmed = mergeBase?.trim() ?? '';
+  if (trimmed.length === 0) return null;
+  // merge-base 落回 head ⇒ 没查出来（不是「基点就是 head」）⇒ 判不了。
+  return trimmed === head.trim() ? null : trimmed;
+}
+
+/**
+ * 建一个**工作区交付事实读口**：判死前读工作区的提交与未提交改动。
+ *
+ * what：读三样（全部有界、失败即「判不了」）：
+ *   - head 提交（`git rev-parse HEAD`）；
+ *   - 登记基点（分支 reflog 的 `Created from`，退 merge-base）；
+ *   - 未提交改动计数（`git status --porcelain -z`：脏文件 + 未跟踪文件）。
+ * then：合成交付状态（**判据单源**：`failedDeliveryState`）⇒ 事实信封（只搬事实，不判）。
+ *
+ * why 不读登记处 `registry.json`：那份登记处是**全量任务**的账（本机实测 85MB），
+ *   判死路径上整份读进来会把内存与事件循环一起拖垮；工作区本身（git）才是那一刻的真相。
+ */
+export function createWorkspaceDeliveryEnvelopeReader(
+  options: WorkspaceDeliveryEnvelopeOptions
+): DeliveryEnvelopeReader {
+  const runner = options.runner ?? spawnSync;
+  const timeoutMs = options.timeoutMs ?? 3000;
+  return (taskId, branch, baseRef): FailedDeliveryEnvelope | null => {
+    const directory = path.join(options.dataDir, 'task-workspaces', taskId, 'worktree');
+    const git = (args: readonly string[]): string | null => {
+      let result: ReturnType<typeof spawnSync>;
+      try {
+        result = runner('git', ['-C', directory, ...args], {
+          encoding: 'utf8',
+          timeout: timeoutMs,
+          windowsHide: true,
+          maxBuffer: GIT_MAX_BUFFER,
+        });
+      } catch {
+        return null;
+      }
+      if (result.error || result.status !== 0) return null;
+      const text = typeof result.stdout === 'string' ? result.stdout : '';
+      return text.length > 0 ? text : null;
+    };
+    const head = git(['rev-parse', 'HEAD']);
+    if (!head) return null;
+    const base = readWorkspaceBaseCommit(git, branch, baseRef, head.trim());
+    const status = git(['status', '--porcelain', '-z']);
+    // 状态清单读不出来（超时 / 缓冲超限）⇒ 改动数判不了（按 0 记 ⇒ 只保留提交级那条尺）。
+    const dirtyPaths = status === null ? 0 : status.split('\0').filter((entry) => entry.length > 0).length;
+    return {
+      state: failedDeliveryState({ headCommit: head.trim(), baseCommit: base }),
+      headCommit: head.trim(),
+      baseCommit: base,
+      dirtyPaths,
+    };
   };
 }
