@@ -151,9 +151,10 @@ CC+glm / CC+minimax / qwen 本地 / kimi / dsh——至少 5 组 × 每组 3 题
 - 角色视图越权测试：worker 视图调用编排 action 必须被拒；
 - 干净安装 boot + registry 真装双形态验收（0.1.5 教训入发版纪律）。
 
-## 9. 待 owner 裁决点
+## 9. 裁决记录（2026-12-27 定稿）
 
-1. §3.2 的 20 个域工具切分粒度是否认可（尤其 `stratix_observe`/`stratix_admin` 两个聚合桶）；
-2. worker 视图是否接受「2 个核心工具」的极简形态（现状 worker 视图 ≈ 8 个）；
-3. 兼容视图的存续期（本设计：0.2.0 引入、0.3.0 删除）；
-4. CLI 是否进 0.2.0（工作量第二大头；也可 P3 单独立项）。
+1. ~~observe/admin 聚合桶~~ → **取消抽屉，按域重切**：field（态势）/ ledger（审计）/ governance（质量治理）三新工具；registry+worker_profile 并入 team；capability 并入 executor；dualtrack 并入 mission；label_define REST 化。编排视图 17 个全部语义单一（owner 拍板「桶分得怪，再想想」后重设计）；
+2. worker 视图 2 工具极简形态：**采纳**（stratix_work + task_ask_progress）；
+3. 兼容视图：0.2.0 引入、0.3.0 删除：**采纳**；
+4. CLI 进 0.2.0：**采纳**（命令树由同一映射表派生）。
+5. **agent 友好性修正（owner 两次纠偏）**：放弃纯域纯度分桶——热动词保持独立扁平工具（零拼装摩擦），冷操作才进域桶；每工具 description 逐 action 写全参数文档；验收=盲测出题（§7）+ 副驾本人灰度对照（双保险）。
