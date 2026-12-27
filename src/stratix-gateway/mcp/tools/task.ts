@@ -171,6 +171,13 @@ import { aggregateByProject } from '../../../app/services/project-aggregate';
 import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import {
+  describeRepoOwnershipManifest,
+  loadRepoOwnershipManifest,
+  TARGET_REPO_VALUES,
+  validateOwnershipAgainstTarget,
+  type TargetRepo,
+} from '../../service/repo-ownership';
+import {
   MAX_TASK_STEER_INSTRUCTION_LEN,
   MAX_TASK_TIMEOUT_EXTENSION_MS,
   type SteerDeliveryOutcome,
@@ -614,6 +621,15 @@ function assignmentReceipt(
    * 幂等重放那一条才有它（那条单**已经跑过** ⇒ 原 run 查得到）。
    */
   runReceipt: RunReceiptProjection | null = null,
+  /**
+   * 目标仓回执段（@since task_1798354347777_3 · world-源任务交付形态）——
+   *   本次派单**显式声明**的 `workspace.target_repo`。
+   *
+   * why 是**参数**而不是 workspace 段里的固定键：回执红线 —— 缺省 server 单的回执
+   *   必须与引入前**逐字相同**（键整个缺席）；声明了才回显（幂等重放也回显
+   *   **本次调用**声明的值，与 title 同一口径 —— 重放只说本次调用说了什么）。
+   */
+  targetReceipt: { target_repo: TargetRepo } | null = null,
 ) {
   const character = state.characters.find((item) => item.id === task.characterId);
   const workspace = 'workspace' in task ? task.workspace : undefined;
@@ -654,6 +670,8 @@ function assignmentReceipt(
     ...(fanoutSection !== null ? fanoutSection : {}),
     // run 回执段（@since task_1797970004686_6）：**有回执才出键**（有才出、无则整个缺席）。
     ...(runReceipt !== null ? { run_receipt: runReceipt } : {}),
+    // 目标仓回执段（@since task_1798354347777_3）：**显式声明才出键**（缺省单逐字不变）。
+    ...(targetReceipt !== null ? targetReceipt : {}),
     queued_at: task.createdAt,
     poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
     wait: { tool: 'stratix_task_wait', args: { task_id: task.id } },
@@ -720,18 +738,28 @@ function optionalReferenceFiles(args: Readonly<Record<string, unknown>>): readon
  *   显式 `retain: true` 仍永不被回收判据触碰。
  *   收尾行为一点不变：`workspace.retain ?? true`（`retainRequested`）仍是 true ⇒ 目录照旧保留。
  */
-/** 派单面读出来的工作区参数：合同 spec + 附加仓的**写域声明**（不进 task-engine 的 spec）。 */
+/** 派单面读出来的工作区参数：合同 spec + 附加仓的**写域声明** + 目标仓（不进 task-engine 的 spec）。 */
 interface OptionalWorkspaceResult {
   /** 落进任务合同的工作区 spec（`TaskWorkspaceSpec`）。 */
   readonly workspace: TaskWorkspaceSpec;
   /**
-   * 附加仓的写域声明（仓内允许改动的子路径；@since task_1797886639168_12 · m4）。
+   * 附加仓的写域声明（仓内允许改动的子路径；@since task_1798354347777_3 之前是
+   * extra-rw sidecar 的两字段之一；@since task_1798354347777_3 起 targetRepo 与它并列）。
    *
    * why 不落进 `TaskWorkspaceSpec`：那个类型在 packages/task-engine（派单红线禁改），
    *   而「附加仓内允许改动的子路径」是**本单新增的合同语义** —— 走 sidecar 承载
    *   （`task-extra-rw/<taskId>.json`，与基线同落点），审计留痕里逐字记着。
    */
   readonly extraRwScope: readonly ExtraRepoScopeDeclaration[];
+  /**
+   * 目标仓声明（`workspace.target_repo`；@since task_1798354347777_3）。
+   *
+   * why 不落进 `TaskWorkspaceSpec`：同上（task-engine 禁改）；它不进合同的 spec 是因为
+   *   受理面已把它消费完（归属校验 + worktree 物化在 registry 直登的那份仓），
+   *   合同与回执只回显 `target_repo` 键（显式声明才带键，缺省逐字不变）。
+   * 缺省 = undefined（= server 语义，行为与引入前逐字相同）。
+   */
+  readonly targetRepo?: TargetRepo;
 }
 
 function optionalWorkspace(args: Readonly<Record<string, unknown>>): OptionalWorkspaceResult | undefined {
@@ -748,6 +776,9 @@ function optionalWorkspace(args: Readonly<Record<string, unknown>>): OptionalWor
   const extraRwPaths = readExtraRwPaths(value);
   // —— 附加仓的写域声明（@since task_1797886639168_12 · m4）—— 缺省**不物化**（空数组）。
   const extraRwScope = readExtraRwScope(value, extraRwPaths ?? []);
+  // —— 目标仓声明（@since task_1798354347777_3）—— 缺省**不物化**（undefined）。
+  //   词表外取值由 optionalEnum 抛 invalid_arguments（与 origin 同款）。
+  const targetRepo = optionalEnum(value, 'target_repo', TARGET_REPO_VALUES) as TargetRepo | undefined;
   return {
     workspace: {
       ...(baseRef !== undefined ? { baseRef } : {}),
@@ -756,6 +787,7 @@ function optionalWorkspace(args: Readonly<Record<string, unknown>>): OptionalWor
       ...(extraRwPaths !== undefined ? { extraRwPaths } : {}),
     },
     extraRwScope,
+    ...(targetRepo !== undefined ? { targetRepo } : {}),
   };
 }
 
@@ -2658,6 +2690,12 @@ const taskAssignToolBase: ToolSpec = {
               additionalProperties: false,
             },
           },
+          target_repo: {
+            type: 'string',
+            enum: [...TARGET_REPO_VALUES],
+            description:
+              '目标仓（可选，@since task_1798354347777_3）：这条单的 worktree 物化在哪**一份**仓。缺省（不给这个键）= server（Stratix 主仓），受理与派发行为逐字不变；world = Stratix World 仓（拆仓规划的 UI / HUD / Electron / 画布份），projectRegistry 里按 projectId 直登的 world 项目给出检出路径。显式声明 target_repo 时受理面按拆仓归属清单（scripts/repo-split/manifest.json）交叉校验写范围：清单判定了写范围属于另一份仓 ⇒ invalid_arguments 零副作用拒收（报错含仓归属与改派建议）；清单判不了（缺文件 / 坏 JSON / 词表外归属）⇒ 放行留痕（派单链照走）。续 WIP（continue_from_task_id）不能与 target_repo 同给 —— 基点只有 repo 相对；世界侧基线采集不在此单的受理面内。',
+          },
         },
         additionalProperties: false,
       },
@@ -3136,6 +3174,45 @@ const taskAssignToolBase: ToolSpec = {
     // 副本归一走 core 的 COALESCE 口径（scopeOf）：缺省 / null ⇒ 默认沙盒。
     const explicitInstance = requestedInstance === undefined ? null : scopeOf(requestedInstance);
 
+    // ── 目标仓受理校验（@since task_1798354347777_3 · world-源任务交付形态）──
+    //   显式声明 workspace.target_repo 的单才进这段（缺省 server 单零行为变化：
+    //   不读清单、不做归属判定 —— 回执形状也与引入前逐字相同）。
+    const targetRepo = workspaceParsed.targetRepo;
+    if (targetRepo !== undefined) {
+      // 归属清单在**组合根所在仓**（service 进程的检出）里 —— resolveRepoRootForMcpBin
+      //   同款三层回退（service/task-execution.ts）再深一层：本文件在 mcp/tools/ 下，
+      //   比 service/ 深一级 —— 四层上行到组合根所在仓的根。
+      const repoRoot = path.resolve(__dirname, '..', '..', '..', '..');
+      const manifest = loadRepoOwnershipManifest(repoRoot);
+      // 只校验**派单方声明**的写范围 —— 不走 requiredDelivery（它在合同装配时已把组合根
+      //   接线缺省白名单并进 allowedPaths；那九个 server 仓文件是系统自动补的接线常客，
+      //   不是本单的声明意图：world 单的 worktree 从 world 仓派生，本就不含这些路径，
+      //   拿它们判死会让每条 world 单都撞「写范围落错仓」）。缺省单不进这段（见上）。
+      const declaredAllowedPaths =
+        optionalStringArray(args, 'allowedPaths')?.map((entry) => entry.replace(/\/\*\*$/u, '').replace(/\/+$/u, '')) ?? [];
+      const verdict = validateOwnershipAgainstTarget({ targetRepo, allowedPaths: declaredAllowedPaths, manifest });
+      if (!verdict.ok) {
+        throw new McpToolError('invalid_arguments', verdict.reason, {
+          retryable: false,
+          hint: '按拆仓归属清单改派 target_repo（server / world），或把冲突路径移出 allowedPaths 再派。',
+          details: {
+            reason: 'write_scope_outside_target_repo',
+            path: verdict.path,
+            ownership: verdict.ownership,
+            target_repo: targetRepo,
+          },
+        });
+      }
+      if (verdict.checked === false) {
+        console.warn(
+          `[stratix_task_assign] ${describeRepoOwnershipManifest(manifest)}；`
+            + `target_repo=${targetRepo} 的归属交叉校验跳过（清单判不了，派单链照走）`,
+        );
+      }
+    }
+    // 目标仓回执段（显式声明才非 null；缺省单不带键，回执形状逐字不变）。
+    const targetReceipt = targetRepo === undefined ? null : { target_repo: targetRepo };
+
     // origin：显式值必须在合法取值集内（mcp / agent / script）；缺省 = mcp。
     const originRaw = optionalString(args, 'origin');
     let origin: Origin = DEFAULT_ORIGIN;
@@ -3283,7 +3360,7 @@ const taskAssignToolBase: ToolSpec = {
           // 没带就如实回 null —— 回执只说本次调用说了什么，不替既有任务编标题）。
           data: assignmentReceipt(existing, readCharacterWorldState(host, existing.characterId), origin, true, title,
             timeoutWarningFor(existing), explicitInstance, null,
-            runReceipt === null ? null : runReceiptProjection(runReceipt)),
+            runReceipt === null ? null : runReceiptProjection(runReceipt), targetReceipt),
         });
       }
     }
@@ -4200,7 +4277,7 @@ const taskAssignToolBase: ToolSpec = {
     // 回执证据（@since task_1797257833770_50）：预检说话时才挂 wipPreflight 键 ——
     //   无探针 / 判不了 / 真没有 WIP 的回执形状与旧版**逐字不变**。
     const receipt = assignmentReceipt(created, readCharacterWorldState(host, created.characterId), origin, false, title,
-      timeoutWarningFor(created), explicitInstance, fanoutReceiptSection(fanoutOutcome));
+      timeoutWarningFor(created), explicitInstance, fanoutReceiptSection(fanoutOutcome), null, targetReceipt);
     // 预估落账（与实耗同一本 usage 账 —— 同一事实源）：
     //   落账失败只 warn（旁路记账不该绑架派单主路径；回执里的预估数字仍然有效）。
     appendFanoutEstimate(host, buildEstimateEvent(created.id, fanoutOutcome, Date.now()));
