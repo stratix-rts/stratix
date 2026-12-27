@@ -36,6 +36,28 @@ export const VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE = 'verification_e
  */
 export const VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_PREFIX = '验收环境不齐';
 
+/**
+ * **编组战报缺失**的失败分类码（@since task_1798366969699_57 · 交付门禁治本）。
+ *
+ * what：编组 mission 的合同 `brief.deliverables` **声明了战报**（写语义路径落在
+ *   `reports/weak-model/` 前缀下、文件名 `task_<本任务id>.md` 形态，占位 `<id>` 或已
+ *   实例化都算）⇒ completed 收尾时对 G2 审计的改动清单核这一条：声明路径不在改动里
+ *   ⇒ 任务落 failed（不落 complete）。
+ *
+ * why 单列一码、且归 **hold 档**（见 `mission-machine.ts` 的 hold 名单）：战报缺失
+ *   **≠ 这单做砸了** —— 活儿可能干完了，只是收尾那一步没把战报写出来（真机三案：
+ *   战报写在声明路径之外 / 根本没写 / 写了但没进交付改动）⇒ 归因不是 worker 做砸，
+ *   补交战报后即可重派 ⇒ 编组任务**不连带 cancel**（留在原相位，可重派；与
+ *   `zero_change` 同档语义：都是「没有可复核的东西，补上再派」）。
+ */
+export const MISSION_REPORT_MISSING_FAILURE_CODE = 'mission_report_missing';
+
+/** {@link MISSION_REPORT_MISSING_FAILURE_CODE} 的人话前缀（契约：首句前缀 ⇒ 上面的码）。 */
+export const MISSION_REPORT_MISSING_FAILURE_PREFIX = '缺战报';
+
+/** 战报路径的**目录前缀**（本单只钉这一前缀；其他前缀的报告类声明不动）。 */
+export const MISSION_REPORT_DIRECTORY_PREFIX = 'reports/weak-model';
+
 export interface TaskDeliveryVerificationRecord {
   readonly command: string;
   readonly cwd: string;
@@ -368,6 +390,89 @@ export function supplementTaskAllowedPaths(
  */
 export function matchesPathPrefix(candidate: string, prefix: string): boolean {
   return candidate === prefix || candidate.startsWith(`${prefix}/`);
+}
+
+/**
+ * 任务 id 与战报文件名的对应关系（@since task_1798366969699_57）。
+ *
+ * what：战报的**实例化**路径是 `reports/weak-model/task_<任务id>.md`；
+ *   编组合同里的声明常写**占位**形态 `task_<id>.md`（`<id>` = 段内占位符，泛指本任务）。
+ *   实例化口径以真机为准：任务 `task_1798366969699_57` 的战报是
+ *   `reports/weak-model/task_1798366969699_57.md` —— 即 id 自带 `task_` 前缀时
+ *   文件名就是 `${taskId}.md`（占位 `<id>` = id 去掉 `task_` 词干）；id 不带前缀时
+ *   文件名是 `task_${taskId}.md`。两种口径都收（宁可不误杀）。
+ *
+ * returns：这个声明是不是本任务的战报声明（精确匹配实例化名，或占位形态）。
+ */
+function isDeclaredMissionReportSegment(segment: string, taskId: string): boolean {
+  if (/^task_.+\.md$/i.test(segment) === false) return false;
+  if (/<[^/]*>/.test(segment)) return true;
+  const id = taskId.trim().toLowerCase();
+  const lower = segment.toLowerCase();
+  return lower === `${id}.md` || lower === `task_${id}.md`;
+}
+
+/**
+ * 这份写语义声明是不是**本任务的编组战报**声明（纯函数，@since task_1798366969699_57）。
+ *
+ * 判据（两条同时成立）：
+ *  ① 目录落在 {@link MISSION_REPORT_DIRECTORY_PREFIX} 前缀下（`matchesPathPrefix` 口径：
+ *     `reports/weak-model` / `reports/weak-model/`（尾斜杠目录条目）/ 更深子目录都算）；
+ *  ② 文件名段（前缀后的最后一段）是 `task_<本任务id>.md`（实例化精确匹配）**或**
+ *     占位形态（段内含 `<…>`，泛指本任务 —— 合同是编组维度写的，占位 `<id>` 由各任务实例化）。
+ *
+ * why 不收其他形态：`reports/task_x.md`（根形态）没落在 `reports/weak-model/` 下，
+ *   不是本单钉的战报位；文件名对不上本任务 id 的（`task_别的单.md`）也不是本单的战报。
+ */
+export function isDeclaredMissionReportPath(path: string, taskId: string): boolean {
+  const normalized = path.trim().replace(/\/+$/, '');
+  if (normalized.length === 0) return false;
+  if (matchesPathPrefix(normalized, MISSION_REPORT_DIRECTORY_PREFIX) === false) return false;
+  // 文件名段取最后一段：深子目录声明（reports/weak-model/后续批次/task_<id>.md）同样武装；
+  // 纯目录条目（reports/weak-model/）最后一段不是文件名 ⇒ 不武装（那是泛目录声明，
+  //   不是 SPEC 钉的 task_<id>.md 战报形态 —— 那一档由交付点验信号旁路留痕，不进硬门禁）。
+  const segment = normalized.slice(normalized.lastIndexOf('/') + 1);
+  return isDeclaredMissionReportSegment(segment, taskId);
+}
+
+/**
+ * 编组战报门禁（纯函数，@since task_1798366969699_57 · 交付门禁治本）。
+ *
+ * what：合同 deliverables 的**写语义**摞里声明了本任务的战报 ⇒ 对 G2 交付审计的改动
+ *   清单核「战报在不在改动里」；不在 ⇒ 返回缺失的**声明原文**（调用方据此拦 complete、
+ *   按前缀 {@link MISSION_REPORT_MISSING_FAILURE_PREFIX} 落失败原因）。
+ *
+ * 入参契约：
+ * - `declaredWritePaths`：`splitDeliverablePaths(deliverables).writePaths` 的结果 ——
+ *   「怎么从 deliverables 文本提取写语义」仍只有 src 侧那一份（本包不复制提取口径，
+ *   只消费提取结果）；
+ * - `changes`：G2 交付审计的改动清单（含 untracked；worker 未 commit 的战报也在内）。
+ *
+ * 豁免与 fail-open（按序）：
+ *  1. **纯报告单豁免优先**：改动清单非空且**全部**落在 `reports/` 下 ⇒ 恒放行（返回 null）
+ *     —— 纯报告类交付（血统台账同款口径：改动全在报告目录下）不因战报缺失拦 complete；
+ *  2. 无写语义声明 / 声明里没有本任务的战报 ⇒ 不拦（null）—— 无声明零影响；
+ *  3. 改动清单为空 ⇒ 豁免不适用，按缺失判（声明了而清单里没有 ⇒ 缺失；判定语义
+ *     不依赖上游顺序 —— 生产链上这一态先被零改动门拦下，到不了本函数）。
+ */
+export function missingDeclaredMissionReport(input: {
+  readonly taskId: string;
+  /** 写语义声明摞（`splitDeliverablePaths(deliverables).writePaths`）。 */
+  readonly declaredWritePaths: readonly string[];
+  /** G2 交付审计的改动清单（含 untracked）。 */
+  readonly changes: readonly string[];
+}): string | null {
+  // fail-open 纪律：任务 id 判不了（空 / 纯空白）⇒ 不拦（零影响）。
+  if (input.taskId.trim().length === 0) return null;
+  const declared = input.declaredWritePaths.find((path) => isDeclaredMissionReportPath(path, input.taskId));
+  if (declared === undefined) return null;
+  if (input.changes.length > 0
+    && input.changes.every((change) => matchesPathPrefix(change.trim(), 'reports'))) {
+    return null;
+  }
+  const normalized = input.changes.map((change) => change.trim().replace(/\/+$/, ''));
+  const delivered = normalized.some((change) => isDeclaredMissionReportPath(change, input.taskId));
+  return delivered ? null : declared;
 }
 
 export function auditTaskWriteScope(
