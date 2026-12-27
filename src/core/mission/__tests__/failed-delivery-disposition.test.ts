@@ -20,6 +20,7 @@
 import {
   FAILED_ABORT_EXEMPT_FAILURE_CODES,
   failedDeliveryState,
+  failedWipSnapshotNonEmpty,
   isOperationalFailureCodeExtended,
   missionDispositionForFailedTask,
   OPERATIONAL_FAILURE_CODES_EXTENDED,
@@ -246,5 +247,121 @@ describe('运营死因四类归路契约（第四类 = 上游限流 rate_limited
         otherMountedTaskStatuses: ['awaiting_approval'],
       })).toBe('kept-running');
     }
+  });
+});
+
+/**
+ * **失联探测 timeout 判死纳入可重派失败名单（hold 档）**（@since task_1798398900664_22）。
+ *
+ * what：钉住本单补的那一档 ——
+ *   ① 失联探测 timeout 判死（失败分类码 `idle_timeout`，人话前缀「空闲超时：」⇒ 包内
+ *      `taskFailureCode` 反推）**且** 登记处该任务有**非空 WIP 快照** ⇒ `hold`（可重派失败）：
+ *      任务如实落 failed，编组**不连坐 `cancelled`**（留在原相位，可对同一编组任务重派）；
+ *   ② timeout + **零 WIP** ⇒ 行为**不变**（既有通道病改道 `reassign`）；
+ *   ③ **其它分类码** ⇒ 行为**不变**（新档只对 `idle_timeout` 生效）。
+ *
+ * 真机依据：task_1798397072645_9（openclaw 断流误杀，WIP 628 行完整）failed 后，
+ *   编组 mission_1798370385200_16 被连坐打成 cancelled（终态不可 reopen）⇒ 父会话只能
+ *   新建 R2 编组任务 + 手工补 WIP 提交兜底 —— 代价不该由调用方承担。
+ *
+ * 禁止事项：不在本文件另写一份判据表 —— 判据只有实现里那一份
+ *   （`../failed-delivery-disposition.ts`），本文件是它的外部观测。
+ */
+describe('失联探测 timeout 判死 + 登记处非空 WIP 快照 ⇒ hold（可重派失败）', () => {
+  it('① timeout + 非空 WIP 快照 ⇒ hold：任务如实落 failed，编组不连坐 cancel', () => {
+    // 登记处有 WIP 快照（head ≠ base）且复核说内容非空 ⇒ hold（编组留在原相位，可重派）。
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'formed',
+      deliveryHasContent: true,
+    })).toBe('hold');
+    // 内容级判不了（复核没跑过）也算**非空** —— 判不了 ≠ 判没了（文件既有纪律）。
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'formed',
+      deliveryHasContent: null,
+    })).toBe('hold');
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'formed',
+    })).toBe('hold');
+  });
+
+  it('② timeout + 零 WIP ⇒ 行为不变（既有通道病改道 reassign，连坐口径逐字不变）', () => {
+    // 零交付（登记处没有 WIP 快照）⇒ 沿用既有 `reassign`。
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'none',
+    })).toBe('reassign');
+    // 快照成形但**空提交**（复核说改动清单是空的）⇒ 零 WIP ⇒ 行为不变。
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'formed',
+      deliveryHasContent: false,
+    })).toBe('reassign');
+    // 判不了（老信封 / 没有托管工作区）⇒ 行为不变。
+    expect(missionDispositionForFailedTask({
+      failureCode: 'idle_timeout',
+      deliveryState: 'unknown',
+    })).toBe('reassign');
+  });
+
+  it('③ 其它分类码 ⇒ 行为不变（新档只对 idle_timeout 生效）', () => {
+    // 不变量：除 idle_timeout 外，**有没有非空 WIP 快照不改变结论**（新档不外溢）。
+    for (const code of [
+      'nonzero_exit',
+      'cli_error',
+      'timeout',
+      'wall_clock_timeout',
+      'rate_limited',
+      'spawn_failed',
+      'output_budget_exceeded',
+      'workspace_unavailable',
+      'execution_body_lost',
+      'verification_failed',
+      'write_scope_violation',
+      'zero_change',
+    ]) {
+      const withWip = missionDispositionForFailedTask({
+        failureCode: code,
+        deliveryState: 'formed',
+        deliveryHasContent: true,
+      });
+      const withoutWip = missionDispositionForFailedTask({
+        failureCode: code,
+        deliveryState: 'formed',
+        deliveryHasContent: null,
+      });
+      expect(withWip).toBe(withoutWip);
+    }
+    // 既有结论逐字不变（抽查几档）：交付可复核 ⇒ 待复核；零交付 ⇒ 回 pending；门禁红 ⇒ 连坐。
+    expect(missionDispositionForFailedTask({
+      failureCode: 'nonzero_exit',
+      deliveryState: 'formed',
+      deliveryHasContent: true,
+    })).toBe('awaiting_review');
+    expect(missionDispositionForFailedTask({
+      failureCode: 'nonzero_exit',
+      deliveryState: 'none',
+    })).toBe('defer_pending');
+    expect(missionDispositionForFailedTask({
+      failureCode: 'verification_failed',
+      deliveryState: 'formed',
+      deliveryHasContent: true,
+    })).toBe('abort');
+    expect(missionDispositionForFailedTask({
+      failureCode: 'workspace_unavailable',
+      deliveryState: 'formed',
+      deliveryHasContent: true,
+    })).toBe('hold');
+  });
+
+  it('WIP 快照判据本身：成形 + 非空 ⇒ 非空；零交付 / 判不了 / 空提交 ⇒ 不算', () => {
+    expect(failedWipSnapshotNonEmpty({ deliveryState: 'formed', deliveryHasContent: true })).toBe(true);
+    expect(failedWipSnapshotNonEmpty({ deliveryState: 'formed', deliveryHasContent: null })).toBe(true);
+    expect(failedWipSnapshotNonEmpty({ deliveryState: 'formed' })).toBe(true);
+    expect(failedWipSnapshotNonEmpty({ deliveryState: 'formed', deliveryHasContent: false })).toBe(false);
+    expect(failedWipSnapshotNonEmpty({ deliveryState: 'none' })).toBe(false);
+    expect(failedWipSnapshotNonEmpty({ deliveryState: 'unknown' })).toBe(false);
   });
 });

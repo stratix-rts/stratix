@@ -31,6 +31,18 @@
  *   task_1797882798390_22 收编进包内（单一出处），但**交付状态维**仍留在本文件 ——
  *   它判的是「留下了什么」，与分类码维是**两把尺**，不许互相覆盖。
  *
+ * @since task_1798398900664_22 **失联探测 timeout 判死纳入可重派失败名单（hold 档）**：
+ *   失联探测处置链（`src/stratix-gateway/service/probe-dispatch-disposition.ts`）判定
+ *   「失联探测 timeout」后自动把仍写着 running 的任务落 failed，失败理由首句带人话前缀
+ *   `空闲超时：`（`PROBE_TIMEOUT_FAILURE_PREFIX`）⇒ 引擎 `taskFailureCode` 反推出失败分类码
+ *   **`idle_timeout`**（本文件转发包内那份常量 `IDLE_TIMEOUT_FAILURE_CODE`，不另抄一份字面量）。
+ *   真机事故（task_1798397072645_9 · openclaw 断流误杀，WIP 628 行完整）：任务 failed 后
+ *   编组 `mission_1798370385200_16` 被连坐打成 `cancelled`（终态不可 reopen）⇒ 父会话只能
+ *   新建 R2 编组任务 + 手工补 WIP 提交兜底 —— **代价不该由调用方承担**。
+ *   本单补的档：**该分类码 且 登记处该任务有非空 WIP 快照** ⇒ `hold`（可重派失败）——
+ *   任务如实落 failed，编组**不连坐 `cancelled`**（留在原相位，可对同一编组任务重派）。
+ *   零 WIP / 其它分类码 ⇒ 行为**逐字不变**（既有 `reassign` 通道病改道 / 既有兜底）。
+ *
  * 术语（照 docs/UBIQUITOUS-LANGUAGE.md）：「交付」= 角色任务在托管工作区里留下的成果；
  *   「收尾快照（WIP 快照）」= 任务终态时自动落的 WIP commit（`task-workspace-lifecycle-node.ts`）；
  *   「编组任务」= mission；「待复核」= `awaiting_review` 相位。
@@ -42,6 +54,7 @@ import {
   missionDeferralDecision,
   missionKeptRunningNote,
   MISSION_REPORT_MISSING_FAILURE_CODE,
+  IDLE_TIMEOUT_FAILURE_CODE,
   OPERATIONAL_FAILURE_CODES,
   RATE_LIMITED_FAILURE_CODE as PACKAGED_RATE_LIMITED_FAILURE_CODE,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
@@ -238,10 +251,37 @@ export function failedDeliveryVerdict(input: {
 }
 
 /**
+ * 登记处该任务有**非空 WIP 快照**？（@since task_1798398900664_22）
+ *
+ * what：**收尾快照（WIP 快照）成形 且 快照里不是空提交** —— 判据两把尺，都只用登记处
+ *   终态也拿得到的事实：
+ *   - `deliveryState === 'formed'`（提交级）：结算落下的 head 提交 ≠ 登记基点
+ *     ⇒ 工作区分支长出过提交 ⇒ **有 WIP 快照**（`failedDeliveryState` 的判据）；
+ *   - `deliveryHasContent !== false`（内容级）：复核没说改动清单是空的 ⇒ 快照**非空**。
+ *
+ * why 内容级用「≠ false」而不是「=== true」：`deliveryHasContent === null` 的意思是
+ *   「复核没跑过 / 判不了」—— **判不了 ≠ 判没了**（本文件的既有纪律）。判空是**有证据**的
+ *   结论（复核说清单是空的）；没有证据时不许把一份成形的快照当成空的。
+ *
+ * why 这条对失联探测判死特别要紧：真机那一单（task_1798397072645_9）的 worker 明明干了
+ *   628 行活儿（openclaw 断流被误判成失联 ⇒ 探测侧判死），成果就在登记处的工作区里 ——
+ *   若这档不接住，编组会被连坐烧成 `cancelled` 墓碑（终态不可 reopen），
+ *   父会话只能新建 R2 编组任务 + 手工补 WIP 提交兜底（代价转嫁给调用方）。
+ */
+export function failedWipSnapshotNonEmpty(input: {
+  readonly deliveryState: FailedDeliveryState;
+  readonly deliveryHasContent?: boolean | null;
+}): boolean {
+  if (input.deliveryState !== 'formed') return false;
+  return input.deliveryHasContent !== false;
+}
+
+/**
  * failed 任务的**编组处置**（交付状态维参与后的最终结论）。
  *
  * - `abort` —— 连坐 `cancelled`（既有口径：这次失败就是「这单做砸了」）；
- * - `hold` —— 留原相位（可重派，不收尾）：既有 hold 名单（工作区建不出来 / 执行体没了）；
+ * - `hold` —— 留原相位（可重派，不收尾）：既有 hold 名单（工作区建不出来 / 执行体没了）
+ *   **+ 失联探测 timeout 判死且登记处有非空 WIP 快照**（@since task_1798398900664_22）；
  * - `defer_pending` —— 相位回 `pending`（可再次 confirm 重派）：运营死因改道（既有）
  *   与**零交付**（本模块新增）；
  * - `awaiting_review` —— 落待复核等父会话裁决：崩溃改判（既有）与**交付可复核**（本模块新增）；
@@ -283,6 +323,13 @@ export interface FailedTaskDispositionInput {
  *    分类码属 CLI/transport 崩溃类 ⇒ `awaiting_review`
  *    （`packages/task-engine/src/mission-machine.ts` 的 `missionDispositionForTaskFailure`）。
  * ② **通道病改道**（既有）：`idle_timeout` ⇒ `reassign`（同出处）。
+ * ②-b **失联探测 timeout 判死 + 登记处有非空 WIP 快照**（@since task_1798398900664_22）：
+ *    `idle_timeout`（失联探测处置链判死；人话前缀 `空闲超时：` ⇒ 包内 `taskFailureCode` 反推）
+ *    **且** `failedWipSnapshotNonEmpty(...)` ⇒ `hold`（可重派失败）——
+ *    任务如实落 failed，编组**不连坐 `cancelled`**（留在原相位，可对同一编组任务重派）。
+ *    why 是**更细一档**而不是新分类码：分类码仍只有 `idle_timeout` 一个字面量
+ *    （前缀表判据单源），本档只在它之上**追加一条交付事实** ——
+ *    零 WIP / 判不了 ⇒ 逐字沿用既有 `reassign`（行为不变）。
    * ③ **hold 名单其余**（既有两条逐字不变 + 单 A 补的一条 + 本单补的一条）：
    *    `workspace_unavailable` / `execution_body_lost` ⇒ `hold`（留原相位；
    *    这两条是「干活之前 / 执行体没了」的既有口径）；
@@ -352,8 +399,17 @@ export function missionDispositionForFailedTask(
   ) {
     return 'awaiting_review';
   }
+  // ②-b **失联探测 timeout 判死 且 登记处该任务有非空 WIP 快照**
+  //    （@since task_1798398900664_22）⇒ `hold`（可重派失败）：任务如实落 failed，
+  //    编组**不连坐 `cancelled`**（留在原相位，可对同一编组任务重派）。
+  //    why 排在 ② 通道病改道**之前**：这一档是**同一分类码**下的**更细一档**判据
+  //    （分类码 + 一条交付事实），不是新分类码 —— 零 WIP 时逐字沿用既有 `reassign`。
+  if (
+    code === IDLE_TIMEOUT_FAILURE_CODE
+    && failedWipSnapshotNonEmpty(input)
+  ) return 'hold';
   // ② 通道病改道（既有）。
-  if (code === 'idle_timeout') return 'reassign';
+  if (code === IDLE_TIMEOUT_FAILURE_CODE) return 'reassign';
   // ③ hold 名单其余（既有两条逐字不变；单 A @since task_1798239073346_14 补第三条）。
   //    `verification_environment_unavailable` = G2 验收现场没备齐（world 路径探不到 +
   //    dev 回退物化补不上）⇒ 归因在**环境**不在「这单做砸了」⇒ 编组**不连坐**

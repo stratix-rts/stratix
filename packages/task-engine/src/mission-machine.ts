@@ -655,6 +655,18 @@ export function missionHoldNote(input: MissionHoldNoteInput): string {
       + `（reports/weak-model/task_<任务id>.md），但交付改动里没有它`
       + ` —— 编组任务「${input.missionId}」**不连带中止**（留在原相位；补交战报后可重派）`;
   }
+  if (input.code === IDLE_TIMEOUT_FAILURE_CODE) {
+    // why 单独一档（@since task_1798398900664_22 · 失联探测 timeout 判死纳入可重派失败名单）：
+    //   兜底文案「失败发生在干活之前」对这一码是**假话** —— worker 明明干了活儿
+    //   （登记处还留着非空 WIP 快照）⇒ 死因在**通道**（执行体失联被探测判死），不在工作质量。
+    //   why 不带「基础设施相位失败」字样：那一档指车道 / 工作区 / 执行体没了那类基础设施故障，
+    //   这一档是**通道病**（既有 `reassign` 档的同一归因），用词得跟死因对上。
+    //   注：这一档只在「登记处有非空 WIP 快照」时才会走到（判据在 src 侧
+    //   `failed-delivery-disposition.ts` —— 判据单源）；零 WIP 的 timeout 仍走既有通道病改道。
+    return `失联探测超时（${input.code}）：任务「${input.taskId}」被失联探测判死`
+      + `（执行体失联，死因在通道，不在工作质量；登记处留有非空 WIP 快照）`
+      + `—— 编组任务「${input.missionId}」**不连带中止**（留在原相位，可重派）`;
+  }
   // 运营死因两档（@since mission_1797729295653_32）：死因**不在干活之前** ——
   //   兜底文案「失败发生在干活之前」对它们是假话 ⇒ 各自给一句实话。
   if (input.code === TIMEOUT_FAILURE_CODE) {
