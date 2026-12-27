@@ -448,6 +448,9 @@ import {
   type LaneWarmupDisposition,
   type LaneWarmupOutcome,
 } from './cli-transport/lane-warmup';
+// 输出块的「信息量」判据（@since task_1798406627999_3）：只认有进展的输出，不认进度点 ——
+//   活性锚 / 会话面输出活动 / 零产出账三处都从这里取判据（单源）。
+import { informativeOutputChars } from './cli-transport/output-informative';
 import {
   RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER,
   RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
@@ -6023,6 +6026,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
      * null = 本轮**还没有任何输出事件** ⇒ 判「不活跃」：没有活性证据，不凭空乐观。
      */
     lastOutputAt: number | null;
+    /**
+     * **最近一次有信息量输出的字数**（@since task_1798406627999_3）——
+     *   活跃续期的留痕要写明依据（「近期有信息量输出 N 字 / 距今 X ms」）⇒ 这就是那个 N。
+     *   口径 = 最近一个**有信息量**输出块的内容字数（进度点 / 纯标点不计）。
+     *   0 = 本轮还没有过有信息量的输出（活性锚也为 null）。
+     */
+    lastInformativeChars: number;
   }
   /** characterId → 实际 transport 轮次；stopForAssignmentMove 等待它完整收尾后才返回。 */
   const activeRuns = new Map<string, ActiveTaskRun>();
@@ -8664,7 +8674,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'message') {
           output += event.text;
           const now = Date.now();
+          // —— 「输出活动」只认**有信息量**的输出（@since task_1798406627999_3）——
+          //   进度点 / 纯标点不是产出活动 ⇒ 不记这条会话埋点、不落快照
+          //   （判据单源：cli-transport/output-informative）。
+          const pullInformativeChars = informativeOutputChars(event.text);
           if (
+            pullInformativeChars > 0 &&
             now - roundStartedAt >= OUTPUT_ACTIVITY_EVENT_INTERVAL_MS &&
             now - lastOutputActivityAt >= OUTPUT_ACTIVITY_EVENT_INTERVAL_MS
           ) {
@@ -8752,11 +8767,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 口径：**每个输出事件记一次，不节流** —— 与会话面那条 60s 节流的「输出活动」埋点不是同一件事：
    *   那条是给人看的（回答「还活着吗 / 在推进吗」），这一笔是给巡检读的活性账；
    *   节流会把「刚出过声」抹成「很久没出声」⇒ 判据就废了。
+   *
+   * ============ 只认有信息量的输出（@since task_1798406627999_3）============
+   *   `informativeChars` = 这个输出块的内容字数（判据单源：cli-transport/output-informative）。
+   *   **0 = 只有进度点 / 纯标点 ⇒ 不推进活性锚** ⇒ 既不续 idle 窗口，也不满足活跃续期条件。
+   *   事故形态（task_1798396193931_7 · dsh 车道）：98 分钟只吐 348 字符的进度点、零文件写入 ——
+   *   那些字节把活性锚一路顶到墙钟到点前 ⇒ 触发了两次活跃续期（+60min ×2）⇒ 零交付的活占了车道近 2 小时。
    */
-  const noteRunOutputActivity = (task: CharacterTask, at: number): void => {
+  const noteRunOutputActivity = (task: CharacterTask, at: number, informativeChars: number): void => {
     const run = activeRuns.get(task.characterId);
     if (!run || run.taskId !== task.id) return;
+    // —— 进度点 / 纯标点 ⇒ 这段输出没有信息量 ⇒ 活性锚不动（判据单源）。
+    if (informativeChars <= 0) return;
     run.lastOutputAt = at;
+    run.lastInformativeChars = informativeChars;
   };
 
   /**
@@ -8768,6 +8792,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const run = activeRuns.get(task.characterId);
     if (!run || run.taskId !== task.id) return;
     run.lastOutputAt = null;
+    // —— 信息量计数同步清零（换轮 = 换了进程，上一轮的字数不算这一轮的）—— @since task_1798406627999_3。
+    run.lastInformativeChars = 0;
   };
 
   /**
@@ -8803,6 +8829,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 口径：最近一次输出活动距今 < 该任务的空闲判定窗口（= idle 检测通过）。
    *   - 本轮**还没有任何输出事件** ⇒ 不活跃（没有活性证据，不凭空乐观）；
    *   - 输出活动落在窗口内 ⇒ 活跃（看门狗此刻不会判它死）。
+   *
+   * ============ 「输出活动」只认有信息量的输出（@since task_1798406627999_3）============
+   *   活性锚 `run.lastOutputAt` 只在**有信息量**的输出块上推进（进度点 / 纯标点不算 ——
+   *   判据单源：cli-transport/output-informative）⇒ 「一直有点动静、但永远收不了尾」的形态
+   *   判「不活跃」⇒ 不续期（事故：task_1798396193931_7 靠 348 字符进度点续了两轮命）。
    */
   const isRunOutputActive = (task: CharacterTask, run: ActiveTaskRun, now: number): boolean => {
     if (run.lastOutputAt === null) return false;
@@ -8861,9 +8892,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const addedMs = ACTIVE_TIMEOUT_RENEWAL_STEP_MS;
     const silenceMs = now - (run.lastOutputAt ?? now);
     const windowMs = effectiveIdleWindowMs(task);
+    // —— 续期依据（@since task_1798406627999_3）：**近期有信息量输出 N 字 / 距今 X ms**。
+    //   N = 最近一个**有信息量**输出块的内容字数（进度点 / 纯标点不计 —— 那些不是进展）。
+    //   这行是续期的**唯一**依据 ⇒ 留痕里必须写得出「凭什么续」，
+    //   只续标点的任务压根走不到这里（活性锚不推进 ⇒ 判「不活跃」⇒ 不续期、不留痕）。
+    const informativeChars = run.lastInformativeChars;
+    const basis = `近期有信息量输出 ${informativeChars} 字 / 距今 ${Math.round(silenceMs)}ms`;
     const reason =
       `活跃续期（第 ${count} 次）：墙钟到点在即（剩余 ${Math.max(0, Math.round(remainingMs))}ms）且 ` +
-      `worker 近期有输出活动（最近输出距今 ${Math.round(silenceMs)}ms < 空闲判定窗口 ${windowMs}ms）` +
+      `worker ${basis}（< 空闲判定窗口 ${windowMs}ms）` +
       `⇒ 自动续期 +${addedMs}ms`;
     const outcome = await extendTaskTimeout(task.id, addedMs, reason, ACTIVE_TIMEOUT_RENEWAL_ACTOR, {
       addedMs,
@@ -8880,12 +8917,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     activeRenewalCounts.set(task.id, count);
     logger(
       `[task-service] 活跃续期（${task.id}）：第 ${count} 次，+${addedMs}ms ⇒ 新到期时刻 ` +
-        `${new Date(outcome.newDeadlineAt).toISOString()}（worker 仍在出声，不硬杀）`
+        `${new Date(outcome.newDeadlineAt).toISOString()}（worker 仍在出声，不硬杀；依据：${basis}）`
     );
     recorder.step(
       task.id,
       '活跃续期',
-      `第 ${count} 次；+${addedMs}ms；最近输出距今 ${Math.round(silenceMs)}ms < 空闲判定窗口 ${windowMs}ms`
+      `第 ${count} 次；+${addedMs}ms；${basis} < 空闲判定窗口 ${windowMs}ms`
     );
     return true;
   };
@@ -11139,6 +11176,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       finish,
       // —— 活性锚初值 = null（本轮还没有任何输出事件）—— @since task_1798219214484_41。
       lastOutputAt: null,
+      // —— 信息量计数初值 = 0（还没有过有信息量的输出）—— @since task_1798406627999_3。
+      lastInformativeChars: 0,
     };
     activeRuns.set(task.characterId, entry);
     // 硬超时兜底巡检是**随执行现场起停**的：第一条现场挂上、最后一条撤下（task_1797213020364_51）。
@@ -11670,8 +11709,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               settleSteerDeliveryOutcome(task.id, 'delivered');
               roundOutput += event.text;
               emitChunk(task.characterId, event.text);
-              noteRunOutputActivity(task, Date.now()); // 活性锚（@since task_1798219214484_41）：巡检判「idle 检测通过」用
-              noteOutputActivity(roundOutput); // 输出活动上会话面（@since task_1797232279463_33）
+              // —— 活性锚只认**有信息量**的输出（@since task_1798406627999_3）——
+              //   进度点 / 纯标点（`.` / `…`）⇒ 不推进活性锚 ⇒ 既不续 idle 窗口，
+              //   也不满足活跃续期条件（判据单源：cli-transport/output-informative）。
+              const steerInformativeChars = informativeOutputChars(event.text);
+              noteRunOutputActivity(task, Date.now(), steerInformativeChars); // 活性锚（@since task_1798219214484_41）：巡检判「idle 检测通过」用
+              if (steerInformativeChars > 0) {
+                noteOutputActivity(roundOutput); // 输出活动上会话面（@since task_1797232279463_33）
+              }
               applyGeneratedTitle(roundOutput); // 标题回写与首轮同一口径（续轮往往是第一份完整回报）
               continue;
             }
@@ -12028,11 +12073,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'message') {
           output += event.text;
           roundProducedOutput = true; // 首个输出事件已产出（boot 判据的一半，@since task_1797989290139_1）
+          // —— 「有产出」只认**有信息量**的输出（@since task_1798406627999_3）——
+          //   进度点 / 纯标点不是产出（零产出账要能看出「它其实什么都没干」）；
+          //   判据单源：cli-transport/output-informative。
+          const roundInformativeChars = informativeOutputChars(event.text);
           // 零产出账的「有产出」信号之一：输出事件（@since task_1798130490415_29）。
-          idleProducedSinceCheck = true;
+          if (roundInformativeChars > 0) idleProducedSinceCheck = true;
           emitChunk(task.characterId, event.text); // 实时 tail 视图（task_046）：原序转发，不拦流
-          noteRunOutputActivity(task, Date.now()); // 活性锚（@since task_1798219214484_41）：巡检判「idle 检测通过」用
-          noteOutputActivity(output); // 输出活动上会话面（@since task_1797232279463_33）
+          noteRunOutputActivity(task, Date.now(), roundInformativeChars); // 活性锚（@since task_1798219214484_41）：巡检判「idle 检测通过」用
+          if (roundInformativeChars > 0) {
+            noteOutputActivity(output); // 输出活动上会话面（@since task_1797232279463_33）
+          }
           applyGeneratedTitle(output); // 标题回写（task_155）：首行一完整就写回，不必等任务跑完
           continue;
         }
@@ -12434,8 +12485,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'message') {
           output += event.text;
           emitChunk(task.characterId, event.text);
-          noteRunOutputActivity(task, Date.now()); // 活性锚（@since task_1798219214484_41）：巡检判「idle 检测通过」用
-          noteContinuationProgress(output); // 运行中产出快照落库（@since task_1797489309069_9，D2）
+          // —— 活性锚只认**有信息量**的输出（@since task_1798406627999_3）——
+          //   进度点 / 纯标点 ⇒ 不推进活性锚（判据单源：cli-transport/output-informative）。
+          const continuationInformativeChars = informativeOutputChars(event.text);
+          noteRunOutputActivity(task, Date.now(), continuationInformativeChars); // 活性锚（@since task_1798219214484_41）：巡检判「idle 检测通过」用
+          if (continuationInformativeChars > 0) {
+            noteContinuationProgress(output); // 运行中产出快照落库（@since task_1797489309069_9，D2）
+          }
           continue;
         }
         if (event.type === 'session') sawSessionEvent = true;
