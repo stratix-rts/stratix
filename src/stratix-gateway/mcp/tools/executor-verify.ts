@@ -29,7 +29,9 @@ import { join } from 'path';
 
 import {
   EXECUTOR_PROBE_KINDS,
+  executorProbeTool,
   runExecutorProbe,
+  type ExecutorProbeGatherer,
   type ExecutorProbeReport,
   type ProbeStepVerdict,
 } from './executor-probe';
@@ -352,12 +354,28 @@ export interface ExecutorVerificationReport {
 export async function runExecutorVerificationSuite(options: {
   readonly kinds?: readonly string[];
   readonly probeCliFlags?: boolean;
+  /**
+   * 证据搬运口（可注入 —— 单测用假证据；实跑脚本用它缓存证据，避免同一执行体扫两遍）。
+   *
+   * why 要这个口子：V2–V5 的判据全靠探针实测，搬运口是唯一会碰执行体存储的地方。
+   *   注入一次 ⇒ 「一次扫描、一份证据」，探针报告与读口留证（尾文本）来自**同一次**观测，
+   *   不会两边读到不同时刻的存储（那会让报告自相矛盾）。
+   */
+  readonly gatherer?: ExecutorProbeGatherer;
+  /** 当前时刻（注入 ⇒ 判据纯函数不读时钟；缺省取系统时间）。 */
+  readonly nowMs?: number;
 }): Promise<ExecutorVerificationReport> {
   const kinds = options.kinds ?? EXECUTOR_PROBE_KINDS;
-  const nowMs = Date.now();
+  const nowMs = options.nowMs ?? Date.now();
   const probes: ExecutorProbeReport[] = [];
   for (const kind of kinds) {
-    probes.push(await runExecutorProbe(kind, { nowMs, probeCliFlags: options.probeCliFlags === true }));
+    probes.push(
+      await runExecutorProbe(kind, {
+        nowMs,
+        probeCliFlags: options.probeCliFlags === true,
+        ...(options.gatherer !== undefined ? { gatherer: options.gatherer } : {}),
+      })
+    );
   }
   const checks: VerificationCheck[] = [
     judgeV1MatrixSelfCheck(),
@@ -474,8 +492,12 @@ export const EXECUTOR_ONBOARD_MCP_TOOLS: readonly ToolSpec[] = [executorProbeToo
 
 /**
  * 探针工具的再导出（组合根只认这一份清单；探针本体在 executor-probe.ts）。
+ *
+ * why 改成「import 后再 export」而不是 `export … from`：`export … from` 只转发出名、
+ *   **不把名字带进本文件作用域** ⇒ 上面 EXECUTOR_ONBOARD_MCP_TOOLS 引用它时是
+ *   未定义标识符（TS2304，2026-12-27 typecheck 实测红）。转发语义不变，仍是同一份 ToolSpec。
  */
-export { executorProbeTool } from './executor-probe';
+export { executorProbeTool };
 
 /** 仓内报告目录（V1 的公布出处；文件不在 ⇒ V1 只用代码侧声明，不影响判定）。 */
 export function matrixReportPath(repoRoot: string = process.cwd()): string {
