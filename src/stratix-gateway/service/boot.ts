@@ -72,6 +72,7 @@ import {
 } from '../../app/services/backend-preferences';
 import type { ChatTransportPort } from '../../app/services/chat-service';
 import { createTransportFor } from '../../app/services/cli-transport';
+import { openclawStateDbPath } from '../../app/services/cli-transport/openclaw-session-events';
 import { createNodeCopilotCredentialStore } from '../../app/services/copilot-credential-store';
 import {
   createCopilotModelService,
@@ -233,6 +234,7 @@ import {
 import {
   createLostContactProbe,
   createProbeActivityFeed,
+  PROBE_SWEEP_INTERVAL_DEFAULT_MS,
   type LostContactEvent,
 } from './probe-dispatch';
 import { createLostContactTimeoutDispositionNode } from './probe-dispatch-disposition';
@@ -243,7 +245,12 @@ import {
 } from './retained-workspace-reclaim';
 import type { ServiceStorage } from './storage';
 import { createStratixService, type StratixService } from './stratix-service';
-import { createNodeCliTransportFactory, laneProfileForKind } from './task-execution';
+import {
+  createNodeCliTransportFactory,
+  laneProfileForKind,
+  readLaunchSessionLastEventAt,
+  type LaunchSessionRecord,
+} from './task-execution';
 import {
   createWorldPersister,
   readWorldSnapshotFile,
@@ -1137,6 +1144,19 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   });
   let evalLoops: EvalOptimizeLoopService | null = null;
   let workerRecordTaskResults: TaskResultService | null = null;
+
+  // ===== 独占会话台账（@since task_1798397883456_16 · openclaw 断流修复）=====
+  // 任务号 → 本轮生效的独占会话（sessionId + 受理时刻）。why 放在组合根：只有这里同时
+  //   看得见执行环（taskExecution 的观测口）与失联探测面（probe 块里的 activityFeed）——
+  //   执行环不认识探测器，探测器不该认识执行环，台账就是两者之间的窄缝。
+  // 数据来源：默认 transport 工厂里新加的旁路观测包装层（wrapTransportWithLaunchSessionWatch）
+  //   经 SpawnOptions.onLaunchSessionId 回执上报 —— 那份「生效的独占会话 id」只有
+  //   runtime（prepare 之后）知道，钩子回执是唯一不越域的信号源（task_1798275970352_96 先例）。
+  // 有界：probe 每拍按 running 清理非运行行（标记泵里做），受理重派 = set 覆盖，台账不会长。
+  const launchSessions = new Map<string, { readonly sessionId: string; readonly startedAt: number }>();
+  const recordLaunchSession = (record: LaunchSessionRecord): void => {
+    launchSessions.set(record.taskId, { sessionId: record.sessionId, startedAt: record.startedAt });
+  };
   const service = createStratixService({
     store,
     drivers,
@@ -1179,7 +1199,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // transport 工厂缺省 = cli-transport 的 node-process 工厂（真实 CLI）；
     // 给了 createTransport 就用它（e2e 剧本注入 fake adapter，见 ServiceBootOptions）。
     taskExecution: {
-      ...(options.createTransport ? { createTransport: options.createTransport } : {}),
+      // 独占会话回执的旁路观测（@since task_1798397883456_16）：只在**缺省工厂**路上才传 ——
+      //   注入了 createTransport（e2e 剧本的 fake）时观测口不生效（工厂是调用方的，不包装）。
+      ...(options.createTransport
+        ? { createTransport: options.createTransport }
+        : { onLaunchSessionSignal: recordLaunchSession }),
       ...(options.dataDir ? { dataDir: options.dataDir } : {}),
       // 作用域凭据口（SAC A3 × A1 接线）：认领成功处签发作用域令牌；与 MCP 守门同一个实例。
       ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
@@ -1741,6 +1765,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     });
     const probe = createLostContactProbe({
       getState: () => store.getState(),
+      // ①级信号源接通（@since task_1798397883456_16 · openclaw 断流修复）：
+      //   feed 此前建了但从未进 deps（判据链①级整级悬空 ⇒ openclaw 缓冲通道整轮零事件、
+      //   恒走 startedAt 基线被 idle_timeout 误杀）。判定逻辑与事件形状零改动 ——
+      //   这里只把台账读口递进去，让①级真的吃得到信号。
+      activityFeed: { read: () => activityFeed.read() },
       deliver: (event: LostContactEvent): void => {
         upstreamDeliver(event);
         if (event.type === 'timeout') timeoutDisposition.handle(event);
@@ -1762,8 +1791,55 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         ? { deadLetterMaxLines: schedule.deadLetterMaxLines }
         : {}),
     });
+    // —— 会话事件标记泵（@since task_1798397883456_16）——
+    //   每拍两件事：① 台账清理（只留此刻 running 的任务行，防无界）；② 对台账内每个任务查
+    //   openclaw 会话流最近一条活动事件（只读、不抛、有界扫描窗，复用既有②级读口），
+    //   查到 ⇒ activityFeed.mark(taskId, lastEventAt) —— 这是①级台账的**唯一喂食口**。
+    //   fail closed：驱动缺失 / 无事件 ⇒ 不 mark（绝不编造活性；判死好过假活）。
+    //   周期与 probe 同拍（schedule.sweepIntervalMs，缺省同常量）；`<=0` = probe 手动拍，
+    //   这里同样不起泵（不给手动 sweep 旁边偷偷挂一条自动喂食路径）。
+    const markSweepIntervalMs = schedule.sweepIntervalMs ?? PROBE_SWEEP_INTERVAL_DEFAULT_MS;
+    let markTimer: ReturnType<typeof setInterval> | null = null;
+    const markSweep = (): void => {
+      const runningIds = new Set(
+        (store.getState().tasks ?? [])
+          .filter((task) => task.status === 'running')
+          .map((task) => task.id),
+      );
+      for (const taskId of launchSessions.keys()) {
+        if (!runningIds.has(taskId)) launchSessions.delete(taskId);
+      }
+      if (launchSessions.size === 0) return;
+      const nowMs = Date.now();
+      const dbPath = openclawStateDbPath();
+      for (const [taskId, launch] of launchSessions) {
+        const lastEventAt = readLaunchSessionLastEventAt({
+          sessionId: launch.sessionId,
+          sinceMs: launch.startedAt,
+          nowMs,
+          dbPath,
+        });
+        if (lastEventAt !== null) activityFeed.mark(taskId, lastEventAt);
+      }
+    };
+    if (markSweepIntervalMs > 0) {
+      markTimer = setInterval(markSweep, markSweepIntervalMs);
+      // 不吊住进程退出（boot 周期面同款纪律）。
+      markTimer.unref?.();
+    }
     probe.start();
-    return { probe, activityFeed, stop: (): void => probe.stop() };
+    return {
+      probe,
+      activityFeed,
+      stop: (): void => {
+        // 泵先停（后起先停）：停了就不再有新的 mark/查询；probe 的周期定时器随后停。
+        if (markTimer !== null) {
+          clearInterval(markTimer);
+          markTimer = null;
+        }
+        probe.stop();
+      },
+    };
   })();
 
   // ===== ②-b-4 会话结束残留清单（task_1797909300380_12 · 运行态失联必达）=====
