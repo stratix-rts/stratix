@@ -37,6 +37,7 @@ import {
   type CustomAgentAdapterSpec,
   type CustomPermissionMode,
 } from './adapters/custom';
+import type { SessionTailFormat } from './executor-capabilities';
 import type { CliAdapter, CliOutputMode } from './transport';
 
 // ============================================================================
@@ -189,6 +190,20 @@ export type AdapterDeliveryMode = 'worker-commit-and-snapshot' | 'snapshot-only'
  *   3. 证据状态五值（verified / documented / unknown / unsupported / blocked）的语义见文件头，
  *      本表不复制那套分级。
  */
+/**
+ * 会话读口定位（路径模板 + 读法）—— 探针 T1 的落点、读口链路的唯一形状。
+ *
+ * why 单独一个形状而不塞进 CapabilityClaim：CapabilityClaim 讲「证据状态」，
+ *   这里讲「**读哪个路径、按哪种格式读**」⇒ 是带值字段（ManifestValueField），
+ *   不是无值声明。未实测的执行体**整块缺席**（value=null + status=unknown），不是「有但空」。
+ */
+export interface SessionTailDescriptor {
+  /** 读口路径模板（home 相对；含 <占位符>）。 */
+  readonly path: string;
+  /** 读法（怎么从那个路径读出事件）。 */
+  readonly format: SessionTailFormat;
+}
+
 /** 能力声明组：可指挥性 / 机器事件 / 最终结构化输出 / session / 视觉 / 模型 / 交付。 */
 export interface AdapterCapabilities {
   /** 可指挥性：headless 非交互能否真跑通（exit 0 级别的实测/文档）。 */
@@ -207,6 +222,20 @@ export interface AdapterCapabilities {
   readonly canCommit: ManifestValueField<boolean>;
   /** worker 自提交 + 收尾快照，或仅由宿主生成收尾快照。 */
   readonly deliveryMode: ManifestValueField<AdapterDeliveryMode>;
+  /**
+   * 活体旁支提问（探针 T3 判据的**证据态投影**；@since task_1798344639199_1）。
+   *
+   * why 与 {@link AdapterCapabilities.steer} 分开：steer 讲的是「adapter 有没有 steer 钩子」
+   *   （CLI 侧），这里讲的是「**执行体自己的存储**里有没有注入口」（执行体侧）——
+   *   两者是不同轴的事实，合成一个字段会把「CLI 没旗标」与「存储没注入口」混成一件事。
+   */
+  readonly canSteer: CapabilityClaim;
+  /** 会话可读（探针 T2 判据的证据态投影；@since task_1798344639199_1）。 */
+  readonly canReadSession: CapabilityClaim;
+  /** 可探针（探针 T4 判据的证据态投影；@since task_1798344639199_1）。 */
+  readonly canProbe: CapabilityClaim;
+  /** 会话读口定位（探针 T1 判据的证据态投影；@since task_1798344639199_1）。 */
+  readonly sessionTail: ManifestValueField<SessionTailDescriptor>;
 }
 
 /** 七家内置 adapter 的统一 Manifest 形状。 */
@@ -308,6 +337,204 @@ const WORKER_COMMIT_DELIVERY_CAPABILITIES = {
  *   - 没证据 ⇒ unknown（不冒充 unsupported）；
  *   - verified / documented 的 evidence 必须非空（单测强制：无引用的状态不许可）。
  */
+/**
+ * 探针三格的证据出处（@since task_1798344639199_1）。
+ *
+ * - PROBE_MATRIX_EVIDENCE：能力矩阵草案 §2.1 的**公布实测表** —— 三格判定的出处；
+ * - PROBE_VERIFY_REPORT：接入协议落地后的**实跑报告**（探针 T1–T5 真机留证）；
+ * - PROBE_TOOL：探针工具落点（T1–T5 判据纯函数所在处）。
+ *
+ * why 两侧各写一份（registry 侧写判定等级、manifest 侧写证据状态）再由契约测试钉住：
+ *   合成一份 = 投影自动一致 = 守卫形同虚设（改表不改码不会红）。
+ */
+const PROBE_MATRIX_EVIDENCE = 'reports/design/executor-capability-matrix.md#2.1';
+const PROBE_VERIFY_REPORT = 'reports/executor-onboard/2026-12-27-verify.md';
+const PROBE_TOOL = 'src/stratix-gateway/mcp/tools/executor-probe.ts';
+
+/** 探针四字段的形状（供七家分组 satisfies 用）。 */
+type ProbeCapabilityGroup = Pick<AdapterCapabilities, 'canSteer' | 'canReadSession' | 'canProbe' | 'sessionTail'>;
+
+/**
+ * 未实测执行体的**黑盒降级默认**投影（codex：草案 §2.1 未覆盖）。
+ *
+ * why 三格全 unknown 而不是 unsupported：unsupported 是「**明确没有**」（有明确负向证据），
+ *   codex 是「**没测过**」⇒ 按文件头第 3 条禁令保持 unknown，不冒充 unsupported；
+ *   能力级那侧落最保守档（三格全 no），证据态这侧落 unknown —— 两侧不混，各说各的真话。
+ */
+const UNMEASURED_PROBE_CAPABILITIES = {
+  canSteer: {
+    status: 'unknown',
+    note: '未进实测矩阵（草案 §2.1 只盖六执行体）⇒ 黑盒降级默认：能力级三格全 no，本侧保持 unknown（没观测 ≠ 明确没有）。',
+  },
+  canReadSession: {
+    status: 'unknown',
+    note: '未实测 ⇒ 黑盒降级默认：能力级 canReadSession=no（读口不可信），本侧 unknown（没探测过，不编 unsupported）。',
+  },
+  canProbe: {
+    status: 'unknown',
+    note: '未实测 ⇒ 黑盒降级默认：能力级 canProbe=no（探活信号不可信），本侧 unknown。',
+  },
+  sessionTail: {
+    status: 'unknown',
+    value: null,
+    note: '未实测 ⇒ 无读口定位（黑盒降级默认下整块缺席，不是「有但空」）。',
+  },
+} satisfies ProbeCapabilityGroup;
+
+/** claude-code 的探针三格（矩阵 §2.1：steer=no / read=yes / probe=yes）。 */
+const CLAUDE_PROBE_CAPABILITIES = {
+  canSteer: {
+    status: 'unsupported',
+    note: '通道级实测无注入口：CLI 无 steer/inject/ask 旗标（矩阵 §2.1 判 no）⇒ 问进度回落「中止 + 续轮」或只读尾 20 条。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  canReadSession: {
+    status: 'verified',
+    note: '会话转写是 JSONL 追加流：实测读口能读出并解析最后 20 条事件（探针 T2 通过；实跑报告留证）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_VERIFY_REPORT, PROBE_TOOL],
+  },
+  canProbe: {
+    status: 'verified',
+    note: '产出证据之外的探活信号存在：会话文件 mtime 增长 + 运行期进程树（探针 T4 通过；实跑报告留证）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_VERIFY_REPORT, PROBE_TOOL],
+  },
+  sessionTail: {
+    status: 'verified',
+    value: { path: '~/.claude/projects/<slug>/<sessionId>.jsonl', format: 'jsonl' },
+    note: '读口定位：Claude Code 转写文件（JSONL 追加流）；路径模板与读法同矩阵 §2.1 实测表逐字一致。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_VERIFY_REPORT],
+  },
+} satisfies ProbeCapabilityGroup;
+
+/** kimi 的探针三格（矩阵 §2.1：steer=yes / read=yes / probe=yes）。 */
+const KIMI_PROBE_CAPABILITIES = {
+  canSteer: {
+    status: 'verified',
+    note: '存储面有旁支提问位（进程内能力；headless 通道接不到 ⇒ 通道接入走 notify_user 或等旗标）——矩阵 §2.1 判 yes。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_VERIFY_REPORT, PROBE_TOOL],
+  },
+  canReadSession: {
+    status: 'verified',
+    note: 'wire.jsonl 是 JSONL 追加流：实测读口能读出并解析最后 20 条事件（探针 T2 通过；实跑报告留证）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_VERIFY_REPORT, PROBE_TOOL],
+  },
+  canProbe: {
+    status: 'verified',
+    note: '非产出证据的探活信号存在：presence/*.json（pid + startedAt）随会话落盘（探针 T4 通过；实跑报告留证）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_VERIFY_REPORT, PROBE_TOOL],
+  },
+  sessionTail: {
+    status: 'verified',
+    value: { path: '~/.kimi-code/sessions/<wd>/session_<id>/agents/main/wire.jsonl', format: 'jsonl' },
+    note: '读口定位：kimi 主代理 wire.jsonl（JSONL 追加流）；路径模板与读法同矩阵 §2.1 实测表逐字一致。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_VERIFY_REPORT],
+  },
+} satisfies ProbeCapabilityGroup;
+
+/** codex 的探针三格（未实测 ⇒ 黑盒降级默认）。 */
+const CODEX_PROBE_CAPABILITIES = UNMEASURED_PROBE_CAPABILITIES;
+
+/** opencode 的探针三格（矩阵 §2.1：steer=yes / read=yes / probe=yes）。 */
+const OPENCODE_PROBE_CAPABILITIES = {
+  canSteer: {
+    status: 'verified',
+    note: '存储面有注入口：opencode.db 的 session_inbox 表（通道面 0 流量）——矩阵 §2.1 判 yes。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  canReadSession: {
+    status: 'verified',
+    note: 'opencode.db 的 session_message 表是事件流：读口能按 seq 取最后 20 条（探针 T2 通过；sqlite 一律 immutable=1 只读）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  canProbe: {
+    status: 'verified',
+    note: '非产出证据的探活信号存在：opencode.db 的 mtime 增长 + serve 端口面（矩阵 §2.1 判 yes）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  sessionTail: {
+    status: 'verified',
+    value: { path: '~/.local/share/opencode/opencode.db#session_message', format: 'sqlite' },
+    note: '读口定位：opencode 状态库（sqlite；一律 immutable=1 只读打开）；路径与读法同矩阵 §2.1 实测表逐字一致。',
+    evidence: [PROBE_MATRIX_EVIDENCE],
+  },
+} satisfies ProbeCapabilityGroup;
+
+/** openclaw 的探针三格（矩阵 §2.1：steer=yes / read=yes / probe=partial）。 */
+const OPENCLAW_PROBE_CAPABILITIES = {
+  canSteer: {
+    status: 'verified',
+    note: '存储面有注入口：openclaw-agent.sqlite 的 session_pending_inputs 表（通道面 0 流量）——矩阵 §2.1 判 yes。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  canReadSession: {
+    status: 'verified',
+    note: 'openclaw-agent.sqlite 的 transcript_events 是事件流：读口能按 seq 取最后 20 条（sqlite 一律 immutable=1 只读）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  canProbe: {
+    status: 'documented',
+    note: '**受限能力**：无心跳文件，靠 session_nodes.status + updated_at 顶上（矩阵 §2.1 判 partial）⇒ 落 documented（实测到部分面，不冒充完整能力）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  sessionTail: {
+    status: 'verified',
+    value: { path: '~/.openclaw/agents/<agent>/agent/openclaw-agent.sqlite#transcript_events', format: 'sqlite' },
+    note: '读口定位：openclaw 代理库（sqlite；一律 immutable=1 只读打开）；路径与读法同矩阵 §2.1 实测表逐字一致。',
+    evidence: [PROBE_MATRIX_EVIDENCE],
+  },
+} satisfies ProbeCapabilityGroup;
+
+/** dsh 的探针三格（矩阵 §2.1：steer=no / read=yes / probe=yes）。 */
+const DSH_PROBE_CAPABILITIES = {
+  canSteer: {
+    status: 'unsupported',
+    note: '通道级实测无注入口：CLI 无 steer/inject/ask 旗标（矩阵 §2.1 判 no）—— contract-question 回路方向相反（不是把指令注回执行体）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  canReadSession: {
+    status: 'verified',
+    note: 'session.v4.jsonl.zstd 解压后是 JSONL 事件流：读口能取最后 20 条（探针 T2 通过；解压只读不改文件）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  canProbe: {
+    status: 'verified',
+    note: '非产出证据的探活信号存在：session.v4.jsonl.zstd 的 mtime 增长（矩阵 §2.1 判 yes）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  sessionTail: {
+    status: 'verified',
+    value: { path: '~/.dsh/sessions/<cwd-bucket>/session-<uuid>/session.v4.jsonl.zstd', format: 'zstd-jsonl' },
+    note: '读口定位：dsh 会话文件（zstd 压缩 JSONL）；路径与读法同矩阵 §2.1 实测表逐字一致。',
+    evidence: [PROBE_MATRIX_EVIDENCE],
+  },
+} satisfies ProbeCapabilityGroup;
+
+/** minimax 的探针三格（矩阵 §2.1：steer=partial / read=yes / probe=yes）。 */
+const MINIMAX_PROBE_CAPABILITIES = {
+  canSteer: {
+    status: 'documented',
+    note: '**受限能力**：存储面有 sidechats，通道面无入口（矩阵 §2.1 判 partial）⇒ 落 documented（实测到部分面，不冒充完整能力）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  canReadSession: {
+    status: 'verified',
+    note: 'messages.jsonl 是 JSONL 事件流：读口能读出并解析最后 20 条事件（探针 T2 通过；实跑报告留证）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_VERIFY_REPORT, PROBE_TOOL],
+  },
+  canProbe: {
+    status: 'verified',
+    note: '非产出证据的探活信号存在：runtime-owner-leases/*.owner（租约）+ messages.jsonl（矩阵 §2.1 判 yes）。',
+    evidence: [PROBE_MATRIX_EVIDENCE, PROBE_TOOL],
+  },
+  sessionTail: {
+    status: 'verified',
+    value: { path: '~/.minimax/v2/sessions/YYYY/MM/DD/…-session_*/messages.jsonl', format: 'jsonl' },
+    note: '读口定位：mcode 会话消息流（JSONL）；路径与读法同矩阵 §2.1 实测表逐字一致。',
+    evidence: [PROBE_MATRIX_EVIDENCE],
+  },
+} satisfies ProbeCapabilityGroup;
+
+
 export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, AdapterCapabilityEvidence>> = {
   'claude-code': {
     auth: {
@@ -320,6 +547,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
+      ...CLAUDE_PROBE_CAPABILITIES,
       drivability: {
         status: 'verified',
         note: '`claude -p` + `--output-format stream-json --verbose` 实测可指挥（G1/G2b/G3 exit 0）；无 --verbose 时 stream-json 直接 exit 1（G2a 反证）；stderr 每轮 unrecognized_model 提示不影响调用。',
@@ -371,6 +599,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
+      ...KIMI_PROBE_CAPABILITIES,
       drivability: {
         status: 'verified',
         note: '`kimi --prompt … --output-format stream-json` 实测可指挥（K2/K3 exit 0）；**普通 worker 缺省即该形态**（task_217_02_02 起 adapter 默认 stream-json，不再是整段纯文本）；`--prompt` 不可与 `--yolo` 同用（2.x 实测，adapter 也不传 --yolo）。',
@@ -414,6 +643,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     requiredEnv: ['NEWAPI_API_KEY'],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
+      ...CODEX_PROBE_CAPABILITIES,
       drivability: {
         status: 'documented',
         note: 'headless 语义 `codex exec`（exec 即非交互模式）出自 docs/AGENT-MATRIX 与 CLI 文档；本机无真实调用样例（不升 verified）。',
@@ -444,6 +674,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
+      ...OPENCODE_PROBE_CAPABILITIES,
       drivability: {
         status: 'documented',
         note: '`opencode run` headless + serve 端口优先 / `--attach` 降级策略（AGENT-MATRIX 集成要点第 3 条）；降级路径有测试，真实调用样例不在本任务证据内。',
@@ -478,6 +709,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
+      ...OPENCLAW_PROBE_CAPABILITIES,
       drivability: {
         status: 'verified',
         note: '`openclaw agent --message --json` 经本机 gateway 真机两轮验证（task_055，2026-10-25，openclaw 2026.4.2）；真实信封样例内嵌于既有测试可重放。`--local` 路径未实测。',
@@ -533,6 +765,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
         note: 'dsh 只改工作区文件，不执行 git commit、不造 bundle 或临时 GIT_DIR；交付由 Stratix settle() 的 WIP 收尾快照完成。',
         evidence: [TASK_SERVICE_TEST, WORKSPACE_LIFECYCLE],
       },
+      ...DSH_PROBE_CAPABILITIES,
       drivability: {
         status: 'verified',
         note: 'task_088 真机实测：新建 DSH_HOME 首次 `npx -y @deepseek-ai/dsh --profile headless --json` 跑通（profile 自动铺设）。',
@@ -580,6 +813,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
+      ...MINIMAX_PROBE_CAPABILITIES,
       drivability: {
         status: 'blocked',
         note: '**对真实模型执行**是 blocked：`mcode exec` 真实调用被凭据挡住（MCODE5 exit 3）。但安装/版本/help 面已实测可用（node26 下 `--version` → 0.8.3、`--help` / `exec --help` exit 0；node23 下静默失败，故默认走 mise exec node@26.14.0）。版本与帮助面按证据为 verified，真实执行为 blocked。',
