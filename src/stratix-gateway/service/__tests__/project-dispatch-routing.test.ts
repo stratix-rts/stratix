@@ -199,6 +199,43 @@ describe('派单根按项目解析（project-register-r1）', () => {
     }
   });
 
+  it('world 项目按实例 id 字面量直登 ⇒ 派单根命中登记检出（不落实例清单/cwd）', () => {
+    // task_1798354347777_3：world 源项目的 projectId 就是实例 id 字面量（如 wsp_world，
+    // 带**下划线**）—— canonical 折叠（下划线→连字符）后不再是它，修表前只能落空
+    // （实例清单里没有 ⇒ 一路退到进程 cwd，代码落错仓）。修表后直查优先、canonical
+    // 只作迁移回落 ⇒ 命中注册表登记的检出路径。
+    const worldCheckout = makeGitCheckout(path.join(root, 'world-repo'));
+    const registered = registry.register({
+      projectId: 'wsp_world',
+      name: 'world 仓',
+      checkoutPath: worldCheckout,
+    });
+    expect(registered.ok).toBe(true);
+
+    const materialized = materializeRosterCharacters(db(), {
+      instanceId: 'wsp_world',
+      roles: [
+        {
+          id: 'ch-world',
+          name: 'world 工人',
+          persona: '在 world 仓里干活',
+          agentKind: 'claude-code',
+          level: 1,
+          experience: 0,
+          contextEnabled: true,
+        },
+      ],
+    });
+    expect(materialized.created).toHaveLength(1);
+
+    const booted = boot();
+    try {
+      expect(booted.resolveDispatchRoot(materialized.created[0], 'wsp_world')).toBe(worldCheckout);
+    } finally {
+      booted.stop();
+    }
+  });
+
   it('既没登记、也不在实例清单里 ⇒ 回落进程 cwd（既有口径的最后一级）', () => {
     const materialized = materializeRosterCharacters(db(), {
       instanceId: 'wsp_unknown',

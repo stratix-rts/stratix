@@ -877,13 +877,34 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
    *   角色档案的归属可以是 null（待分配）⇒ 只看角色会一路退回进程 cwd；
    *   而派单时调用方已经显式指定了项目 ⇒ 任务行的 `instanceId` 才是这次派发的项目真相源。
    */
+  /**
+   * 实例 id → 项目注册表条目（@since task_1798354347777_3 · world 源任务派单）。
+   *
+   * why 不能只走 `canonicalProjectId`：那张迁移映射表把**所有**未知 `wsp_*` 都映射到
+   *   `stratix`（旧动态副本口径），而「新登记项目 id = 实例 id 原样」的登记形态
+   *   （project-registry.ts 的 ProjectRegistryMirror 约定）下，`wsp_world` 这类
+   *   **显式登记过的项目**会被误映射成宿主仓 ⇒ 派单根落错仓（world 单派进主仓）。
+   *
+   * 取值顺序：① 按**原始实例 id 直查**（新登记项目 id 就是实例 id ⇒ 直接命中）；
+   *   ② 未命中再走 `canonicalProjectId`（旧 `wsp_*` 迁移期兼容：`wsp_sandbox`→`stratix`）。
+   *   对既有 id 行为逐字不变（`wsp_sandbox` 直查不命中 ⇒ 落②，与旧路径同一落点）；
+   *   显式登记过的项目（`wsp_world`）在①命中，不再被②误吸走。
+   */
+  const registeredProjectForInstance = (instanceId: string) => {
+    const registry = options.projectRegistry;
+    if (!registry) return undefined;
+    // 不走 registry.get()：它把入参 canonical 化（下划线→连字符），会把「wsp_world」
+    // 这类**实例 id 字面量登记**折成不存在的项目 —— 直查按登记 id 原样比对。
+    const literal = registry.list().find((item) => item.projectId === instanceId);
+    if (literal) return literal;
+    return registry.get(canonicalProjectId(instanceId));
+  };
   const resolveDispatchRoot = (characterId?: string, instanceId?: string): string => {
     // 任务自带的项目维度优先：派单时调用方显式指定了项目（`instance` 参数），
     // 而角色档案可能还没分配归属（instance_id = null = 待分配）⇒ 只看角色会退回进程 cwd。
     const target = instanceId ?? resolveDispatchInstanceId(characterId);
     if (target) {
-      const projectId = canonicalProjectId(target);
-      const registered = options.projectRegistry?.get(projectId);
+      const registered = registeredProjectForInstance(target);
       if (registered && registered.status === 'active' && registered.checkoutPath) {
         return registered.checkoutPath;
       }
@@ -917,7 +938,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // why 老档案（归属缺省）也走这条路：它按既有口径归活跃副本，而活跃副本在清单里查不到时
     //   **不猜**（不回落进程 cwd）⇒ 查不到就是查不到。
     if (!target) return undefined;
-    const registered = options.projectRegistry?.get(canonicalProjectId(target));
+    const registered = registeredProjectForInstance(target);
     if (registered && registered.status === 'active' && registered.checkoutPath) {
       return registered.checkoutPath;
     }
@@ -961,7 +982,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       const rawInstanceId = query.instanceId ?? resolveDispatchInstanceId(query.characterId);
       // 解析不到实例 ⇒ 没有项目身份 ⇒ 不取项目级备忘录（不猜、不回落默认项目）。
       if (!rawInstanceId) return null;
-      const projectId = canonicalProjectId(rawInstanceId);
+      // 直查注册表（原始实例 id 优先，canonical 只作迁移回落 —— 见 registeredProjectForInstance）
+      // ⇒ 显式登记过的项目拿自己的分域备忘录，不再被旧 wsp 迁移映射误吸进宿主分域。
+      const projectId = options.projectRegistry?.get(rawInstanceId)
+        ? rawInstanceId
+        : canonicalProjectId(rawInstanceId);
       const memos = [
         ...memoStore.list(`${MEMO_PROJECT_SCOPE_PREFIX}${projectId}`),
         ...(query.taskId ? memoStore.list(`${MEMO_TASK_SCOPE_PREFIX}${query.taskId}`) : []),

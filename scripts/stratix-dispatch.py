@@ -15,6 +15,7 @@
       [--whitespace-exempt-path PATH ...] \
       [--preset-path PATH ...] \
       [--baseline-preflight fast|all|off] \
+      [--target-repo server|world] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
@@ -264,6 +265,21 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
                           留在 MCP；非法条目随合同归一零副作用拒收）。
                           不传 ⇒ 请求体**不出现** presetPaths 键
                           （既有请求形状逐字不变）。
+
+目标仓（仅 assign 生效；缺省不发送，保持公开默认）：
+  --target-repo server|world   这条单的 worktree 物化在哪**一份**仓（透传 MCP 的
+                          workspace.target_repo，线上键名 snake_case 零映射）。
+                          world = Stratix World 仓（拆仓规划的 UI / HUD / Electron /
+                          画布份），前提是该实例（--instance）已在 projectRegistry
+                          按 projectId 直登 world 检出（projectId = 实例 id 字面量）；
+                          受理面按拆仓归属清单（scripts/repo-split/manifest.json）
+                          交叉校验写范围，归属冲突即零副作用拒收（报错含仓归属与
+                          改派建议）；清单判不了（缺文件 / 坏 JSON）⇒ 放行留痕。
+                          显式给出（server / world 都算）⇒ --instance 会随 assign
+                          透传（MCP schema 顶层 instance：守门要求承接角色归属该副本，
+                          world 派单根按 projectId 直登命中登记检出）；
+                          不传 ⇒ 请求体不出现 target_repo 键、instance 键也不发
+                          （缺省 server 语义，既有请求形状逐字不变，零回归）。
 
 基线与合并指引（m12 · task_179788224957_17）：
   派单合同不再要求 worker 执行 git merge / fetch —— 沙箱内任务工作区的 .git 对共享
@@ -1339,6 +1355,11 @@ WORKER_MERGE_STEP_GUIDANCE = (
 # WORKER_MERGE_STEP_GUIDANCE：不做 merge，记录重叠面论证，父会话 union 兜底。
 BASE_REF_DEFAULT = "origin/master"
 LOCAL_MASTER_REF = "master"
+
+# 目标仓词表（@since task_1798354347777_3 · world-源任务交付形态）——
+# 与 MCP 侧 src/stratix-gateway/service/repo-ownership.ts 的 TARGET_REPO_VALUES 逐字同源：
+# choices=sorted(...)（帮助文本按字母序展示，词表本身保持与 TS 侧同序）。
+TARGET_REPO_CHOICES = ("server", "world")
 
 
 def find_base_ref_drift_warning(repo_root: str, base_ref: str,
@@ -3969,7 +3990,7 @@ def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("cmd", choices=["status", "assign", "result"])
-    ap.add_argument("--instance", help="项目实例 id，仅用于 driver_claim")
+    ap.add_argument("--instance", help="项目实例 id；assign 必给（driver_claim 与 stratix_task_assign 各透传一次）")
     ap.add_argument("--character",
                     help="角色 id（stratix_registry characters 里的 id，形如 character_<id>）；"
                          "角色名不接受，给了名字会先调 stratix_registry 确定性解析："
@@ -3999,6 +4020,23 @@ def parser() -> argparse.ArgumentParser:
                          "与 --base-ref 互斥（基点只有一个说法）：同给即入口拒收；"
                          "不传 ⇒ 请求体不出现 continueFromTaskId 键")
     ap.add_argument("--branch")
+    # workspace.target_repo（@since task_1798354347777_3 · world-源任务交付形态）：
+    # 旗标名 kebab（--target-repo）、请求键 snake（target_repo）—— 线上名零映射
+    # （MCP schema 就是 workspace.target_repo，见 src/stratix-gateway/mcp/tools/task.ts
+    # 的 optionalEnum(value, 'target_repo', TARGET_REPO_VALUES)）。
+    # 缺省 None ⇒ 请求体不出现该键（缺省 server 语义，既有请求形状逐字不变）。
+    # 显式 world ⇒ MCP 受理面按拆仓归属清单交叉校验写范围（归属冲突 ⇒ 零副作用拒收，
+    # 报错含仓归属与改派建议），且 --instance 会随 assign 透传（定位 world 项目）。
+    ap.add_argument("--target-repo", dest="target_repo", choices=sorted(TARGET_REPO_CHOICES),
+                    default=None, metavar="{server,world}",
+                    help="目标仓：这条单的 worktree 物化在哪一份仓。"
+                         "缺省（不给旗标）= server（Stratix 主仓，行为逐字不变）；"
+                         "world = Stratix World 仓（UI / HUD / Electron / 画布份），"
+                         "前提是该实例（--instance）已在 projectRegistry 按 projectId 直登 world 检出；"
+                         "受理面按拆仓归属清单（scripts/repo-split/manifest.json）交叉校验写范围，"
+                         "归属冲突即拒收并给改派建议；"
+                         "显式 world 时 --instance 会随 assign 透传（定位 world 项目）；"
+                         "不传 ⇒ 请求体不出现 target_repo 键（既有请求形状逐字不变）")
     # --no-retain 缺省 None（不是 True）：「没给这个旗标」与「显式给了 false」是两回事 ——
     #   缺省 ⇒ 请求里不出现 retain 键（不被物化成「显式保留」）；
     #   给了 ⇒ retain=false 原样发出。
@@ -4261,6 +4299,7 @@ def main(argv: list[str] | None = None) -> int:
                             ("--whitespace-exempt-path", a.whitespace_exempt_path or None),
                             ("--preset-path", a.preset_path or None),
                             ("--side-effect-exempt-path", a.side_effect_exempt_path or None),
+                            ("--target-repo", a.target_repo),
                             ("--continue-from-task-id", a.continue_from_task_id),
                             ("--allow-reroute", a.allow_reroute),
                             ("--reroute-policy", a.reroute_policy),
@@ -4594,6 +4633,11 @@ def main(argv: list[str] | None = None) -> int:
     # 不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
     if a.extra_rw_path:
         workspace["extra_rw_paths"] = a.extra_rw_path
+    # 目标仓（@since task_1798354347777_3）：只在显式给旗标时拼进 workspace ——
+    # target_repo 线上键名 snake_case 零映射；不传 ⇒ 键不出现（既有请求形状逐字不变）。
+    target_repo_declared = a.target_repo is not None
+    if target_repo_declared:
+        workspace["target_repo"] = a.target_repo
     # 写范围缺省：显式条目原样保留（既有行为零改动），再并入派生出来的
     # 「同目录树 __tests__」白名单 —— 只补白名单，forbidden 判定不动。
     # （显式/派生两份清单在上面自洽预检那一步已算好，这里直接复用。）
@@ -4613,6 +4657,12 @@ def main(argv: list[str] | None = None) -> int:
     # （既有请求形状逐字不变，零回归）。
     if continue_order:
         args["continueFromTaskId"] = a.continue_from_task_id
+    # 目标仓单的实例定位（@since task_1798354347777_3）：显式 --target-repo 时才把
+    # --instance 透传进 assign（MCP schema 顶层 instance；守门要求承接角色归属该副本，
+    # world 项目按 projectId=实例 id 字面量直登）⇒ 派单根命中 world 登记检出。
+    # 未声明 target_repo ⇒ 不发 instance 键（既有请求形状逐字不变，零回归）。
+    if target_repo_declared:
+        args["instance"] = a.instance
     # 定向门禁补强：只在调用方显式给了旗标时把 glob 追加进 verification_commands
     # 尾部（顺序保持、原样透传）；缺省不追加 —— 请求体与既有公开默认行为逐字一致。
     if a.extra_verify_glob:
@@ -4733,6 +4783,9 @@ def main(argv: list[str] | None = None) -> int:
     # 基线预检档位回显：显式给了才打一行，调用方一眼核对进请求的 baselinePreflight。
     if a.baseline_preflight is not None:
         print(f"baselinePreflight: {a.baseline_preflight}")
+    # 目标仓回显：显式给了才打一行，调用方一眼核对进 workspace.target_repo。
+    if target_repo_declared:
+        print(f"target_repo: {a.target_repo}")
     # 续 WIP 源任务号回显：显式给了才打一行，调用方一眼核对进请求的 continueFromTaskId。
     if continue_order:
         print(f"continue_from_task_id: {a.continue_from_task_id}")
