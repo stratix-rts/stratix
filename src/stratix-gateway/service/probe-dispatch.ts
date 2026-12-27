@@ -23,7 +23,10 @@
  *   执行环接线后 timeout / stalled 吃真实活动流）、可配阈值、deliver sink 端口、时钟 / 日志注入口。
  *
  * 禁止事项：
- *   1. 不改任务相位 / 不写 WorldState（只读 getState）—— 处置是别的环的事；
+ *   1. 本模块自身不改任务相位 / 不写 WorldState（只读 getState）—— 处置是别的环的事；
+ *      （例外，@since task_1798378584096_10）：`timeout` 事件的**直投接收端处置节点**
+ *      （`probe-dispatch-disposition.ts`，挂在 boot 的 deliver 包装里）会在收到 timeout
+ *      判定后自动落 failed —— 处置动作在接收端发生，探测器本体的判定与事件形状零改动；
  *   2. 不经总线 / pushNotice —— 直投语义就是「派发方在本进程收到同步调用」；
  *   3. 台账与死信不许无界增长 —— 上限常量钉死（内存 512 行 / 死信 500 行滚动保尾）。
  *

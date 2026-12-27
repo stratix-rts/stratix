@@ -228,6 +228,7 @@ import {
   createProbeActivityFeed,
   type LostContactEvent,
 } from './probe-dispatch';
+import { createLostContactTimeoutDispositionNode } from './probe-dispatch-disposition';
 import {
   createRetainedWorkspaceReclaimer,
   isTerminalTaskStatus,
@@ -536,6 +537,14 @@ export interface ServiceBootOptions {
     readonly deliverBackoffBaseMs?: number;
     /** 死信台账滚动上限（行）；缺省 500。 */
     readonly deadLetterMaxLines?: number;
+    /**
+     * timeout 判定后的处置策略（@since task_1798378584096_10）：
+     *   `'fail'`（缺省）= 探测判定 timeout ⇒ 自动把失联任务落 failed（失败前缀
+     *   `空闲超时：` ⇒ 引擎 idle_timeout 分类码 ⇒ 改派由既有改道链按码自行裁决，
+     *   本处置不碰 mission 相位）；`'reassign'` = 处置留痕写明改派意图
+     *   （**动作仍是落 failed** —— 改派由既有改道链承接，不做第二套双结算改派）。
+     */
+    readonly timeoutDisposition?: 'fail' | 'reassign';
     /**
      * 直投 sink 端口（进程内同步直调；缺省 = console.log）。
      * 抛错 = 投递失败 ⇒ 走指数退避重试 → 超限落死信台账。
@@ -1687,11 +1696,28 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     const schedule = options.lostContactProbe;
     if (!schedule || schedule.enabled === false || !options.dataDir) return null;
     const activityFeed = createProbeActivityFeed();
+    // timeout 处置节点（@since task_1798378584096_10）：探测判定 timeout ⇒ 自动落 failed
+    //   （检查点留痕 + idle_timeout 分类码；改派由既有改道链承接，节点不碰 mission 相位）。
+    //   挂在 deliver 直投路径上：通知面（缺省 logger / 部署方的 sink）与处置面互不替代 ——
+    //   事件先过通知面再过处置面；事件类型非 timeout 时节点自会跳过（只认 timeout）。
+    const timeoutDisposition = createLostContactTimeoutDispositionNode({
+      getState: () => store.getState(),
+      failTask: (taskId, reason) => orphanTaskWriter.failTask(taskId, reason),
+      // 检查点留痕走编组写面的既有静默口（service 构造先于本块 ⇒ 闭包直接可用；
+      //   留痕失败只在节点内部 warn，不挡处置）。
+      checkpoint: (missionId, note) => service.mission.checkpointMission(missionId, note),
+      policy: schedule.timeoutDisposition === 'reassign' ? 'reassign' : 'fail',
+      logger,
+    });
+    const upstreamDeliver = schedule.deliver ?? ((event: LostContactEvent): void => {
+      logger(`[probe-dispatch][lost-contact] ${JSON.stringify(event)}`);
+    });
     const probe = createLostContactProbe({
       getState: () => store.getState(),
-      deliver: schedule.deliver ?? ((event: LostContactEvent): void => {
-        logger(`[probe-dispatch][lost-contact] ${JSON.stringify(event)}`);
-      }),
+      deliver: (event: LostContactEvent): void => {
+        upstreamDeliver(event);
+        if (event.type === 'timeout') timeoutDisposition.handle(event);
+      },
       logger,
       ...(schedule.sweepIntervalMs !== undefined ? { sweepIntervalMs: schedule.sweepIntervalMs } : {}),
       ...(schedule.inactivityTimeoutMs !== undefined
