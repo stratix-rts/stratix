@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "worldRoot": "../../../../stratix-world",
+  "worldRoot": "stratix-world",
   "files": [
     {
       "path": "src/electron/main.ts",
       "source": "src/electron/main.ts",
-      "sourceBlob": "bd9a01cd2716adc38c9c10b710a260651b9795e1"
+      "sourceBlob": "8bb730d80ad7b4ee1e11b4464c24a8c43a340d67"
     },
     {
       "path": "src/electron/preload.ts",
@@ -16,26 +16,6 @@
       "path": "src/hud/README.md",
       "source": "src/hud/README.md",
       "sourceBlob": "ece14849b2219334c60aad68e75470f1f58aed29"
-    },
-    {
-      "path": "src/hud/__tests__/fixtures/demo/completed-entries.json",
-      "source": "src/hud/__tests__/fixtures/demo/completed-entries.json",
-      "sourceBlob": "4514ed170f8c7649adcf9ff5285309c04d44e08c"
-    },
-    {
-      "path": "src/hud/__tests__/fixtures/demo/completed-envelope.json",
-      "source": "src/hud/__tests__/fixtures/demo/completed-envelope.json",
-      "sourceBlob": "8a73db5a2dc4d69f620eb77901b8f18f5993e49b"
-    },
-    {
-      "path": "src/hud/__tests__/fixtures/demo/failed-entries.json",
-      "source": "src/hud/__tests__/fixtures/demo/failed-entries.json",
-      "sourceBlob": "200fafeaad0efe53860e0671b52ad9632968fefa"
-    },
-    {
-      "path": "src/hud/__tests__/fixtures/demo/failed-envelope.json",
-      "source": "src/hud/__tests__/fixtures/demo/failed-envelope.json",
-      "sourceBlob": "606ca84254dd039e99fc35f2eb76ca97f4d7d117"
     },
     {
       "path": "src/hud/__tests__/helpers/jsdom-styles.ts",
@@ -110,7 +90,7 @@
     {
       "path": "src/hud/components/demo-mode/battle-report.ts",
       "source": "src/hud/components/demo-mode/battle-report.ts",
-      "sourceBlob": "1ad0a67947603cb94b9de4abca21931493bd3726"
+      "sourceBlob": "6afb1d7ed1db5f8974f331f46a778c572274910d"
     },
     {
       "path": "src/hud/components/demo-mode/demo-candidates.ts",
@@ -120,7 +100,7 @@
     {
       "path": "src/hud/components/demo-mode/demo-playback.ts",
       "source": "src/hud/components/demo-mode/demo-playback.ts",
-      "sourceBlob": "277ff61eee46cf19aaa28a677bc36603ca787426"
+      "sourceBlob": "a8df2d511f1847758f84fcc4e5da1cdecf3a3c43"
     },
     {
       "path": "src/hud/components/demo-mode/demo-registry.ts",
@@ -145,7 +125,7 @@
     {
       "path": "src/hud/components/demo-mode/demo-task-replay.ts",
       "source": "src/hud/components/demo-mode/demo-task-replay.ts",
-      "sourceBlob": "cb461a3f3c7bb6a7b18e50d42b9a885fe3c28d80"
+      "sourceBlob": "503bc6696e57de9a2b52e0b2413d417707b2038f"
     },
     {
       "path": "src/hud/components/empty-state/empty-state.ts",
@@ -165,12 +145,12 @@
     {
       "path": "src/hud/components/marquee/marquee-catalog.ts",
       "source": "src/hud/components/marquee/marquee-catalog.ts",
-      "sourceBlob": "1835bedc0c27247ac4983a6bb4d3001e63f9fe92"
+      "sourceBlob": "82eb9d274d1e874aeec101e3c4c9ff45900982e4"
     },
     {
       "path": "src/hud/components/marquee/marquee.ts",
       "source": "src/hud/components/marquee/marquee.ts",
-      "sourceBlob": "17142852def46744c2a47f3a3152aabea4ad214f"
+      "sourceBlob": "cd776dda20b209e966bb1291a2864203fe7e721d"
     },
     {
       "path": "src/hud/components/marquee/milestone.ts",
@@ -185,7 +165,7 @@
     {
       "path": "src/hud/components/minimap/minimap.ts",
       "source": "src/hud/components/minimap/minimap.ts",
-      "sourceBlob": "0c62bb766e35b6574739b84c4880f23598fa71fe"
+      "sourceBlob": "38e7a8485f04973c393fbc6f6cfbf649b8f29a91"
     },
     {
       "path": "src/hud/components/mode-strip/mode-strip.ts",
@@ -225,12 +205,7 @@
     {
       "path": "src/hud/components/replay/day-replay.ts",
       "source": "src/hud/components/replay/day-replay.ts",
-      "sourceBlob": "4211051d289b0d331196e166944c421f45d90bb1"
-    },
-    {
-      "path": "src/hud/components/replay/now-card.ts",
-      "source": "src/hud/components/replay/now-card.ts",
-      "sourceBlob": "afb848b8cdc120e1ca4449e883a97855d902d146"
+      "sourceBlob": "1743fed40be6c488caf5b4dd65850803da350c88"
     },
     {
       "path": "src/hud/components/replay/replay-catalog.ts",
@@ -320,7 +295,7 @@
     {
       "path": "src/hud/components/toast/toast-host.ts",
       "source": "src/hud/components/toast/toast-host.ts",
-      "sourceBlob": "736be8b16308c6a006d843648fd45ff5745e75a1"
+      "sourceBlob": "4fe814116069be35d0c5892b1920b260d4cafa54"
     },
     {
       "path": "src/hud/dev/hud-dev-entry.ts",
@@ -525,12 +500,12 @@
     {
       "path": "src/hud/panels/task-board-catalog.ts",
       "source": "src/hud/panels/task-board-catalog.ts",
-      "sourceBlob": "5144a8846131b87d8fcf563b1ddacb169da96014"
+      "sourceBlob": "58929748b5f515204496a0777eba8a619fcb335b"
     },
     {
       "path": "src/hud/panels/task-board.ts",
       "source": "src/hud/panels/task-board.ts",
-      "sourceBlob": "3842c47dc960ddfc3a7b358fe11e5998b7d72e24"
+      "sourceBlob": "4abc0f718a0db7758d8242c2f60852b3dd55c2ca"
     },
     {
       "path": "src/hud/panels/task-status-line.ts",
@@ -540,7 +515,7 @@
     {
       "path": "src/hud/panels/trophy-catalog.ts",
       "source": "src/hud/panels/trophy-catalog.ts",
-      "sourceBlob": "a7bd6a63dcd1d63177ef494961bd1defaf0e9118"
+      "sourceBlob": "3440afa4c24e47d9c0cb4757048333d4bdb98822"
     },
     {
       "path": "src/hud/panels/trophy-wall.ts",
@@ -816,381 +791,6 @@
       "path": "src/hud/widgets/strat-button.ts",
       "source": "src/hud/widgets/strat-button.ts",
       "sourceBlob": "4bd7544b93ba29e86978a992b94bd30a382173a1"
-    },
-    {
-      "path": "src/spike/carve-stack/README.md",
-      "source": "src/spike/carve-stack/README.md",
-      "sourceBlob": "606b7b0a17ffb6e293d890445167a1713718039f"
-    },
-    {
-      "path": "src/spike/carve-stack/artifacts/doubao-stack-slices.png",
-      "source": "src/spike/carve-stack/artifacts/doubao-stack-slices.png",
-      "sourceBlob": "9a8733c2c5a15464e57084fca0838bb9bcf29445"
-    },
-    {
-      "path": "src/spike/carve-stack/artifacts/doubao-stack.manifest.json",
-      "source": "src/spike/carve-stack/artifacts/doubao-stack.manifest.json",
-      "sourceBlob": "eb67bfb42e6877d038fb9d0c98f88a172e87365b"
-    },
-    {
-      "path": "src/spike/carve-stack/artifacts/provenance.json",
-      "source": "src/spike/carve-stack/artifacts/provenance.json",
-      "sourceBlob": "d5c3974249256ec1ae970e8de1cf86870623f5ba"
-    },
-    {
-      "path": "src/spike/carve-stack/assets.d.ts",
-      "source": "src/spike/carve-stack/assets.d.ts",
-      "sourceBlob": "4083b5fc328189f657c7d9fd3785de9e4abb060c"
-    },
-    {
-      "path": "src/spike/carve-stack/index.html",
-      "source": "src/spike/carve-stack/index.html",
-      "sourceBlob": "04f053724d0fefa84db0aee78a434de9b88e934d"
-    },
-    {
-      "path": "src/spike/carve-stack/main.ts",
-      "source": "src/spike/carve-stack/main.ts",
-      "sourceBlob": "11a1263fd1c20a8ffefabdbb7535bf493b766fe5"
-    },
-    {
-      "path": "src/spike/carve-stack/run-carve.mjs",
-      "source": "src/spike/carve-stack/run-carve.mjs",
-      "sourceBlob": "69f3d73125b633901752998ee27afd1af601e8c4"
-    },
-    {
-      "path": "src/spike/carve-stack/run-verify.mjs",
-      "source": "src/spike/carve-stack/run-verify.mjs",
-      "sourceBlob": "5bddfccf36fb574dd9d38049cb089cf115b92297"
-    },
-    {
-      "path": "src/spike/carve-stack/screens/carve-stack-default.png",
-      "source": "src/spike/carve-stack/screens/carve-stack-default.png",
-      "sourceBlob": "43231d497f6b482502f994a9c7270153fb76be43"
-    },
-    {
-      "path": "src/spike/carve-stack/screens/carve-stack-pitch.png",
-      "source": "src/spike/carve-stack/screens/carve-stack-pitch.png",
-      "sourceBlob": "ddc2b1e8628eb51b51299b64ce5a7b55644e6952"
-    },
-    {
-      "path": "src/spike/carve-stack/screens/carve-stack-side.png",
-      "source": "src/spike/carve-stack/screens/carve-stack-side.png",
-      "sourceBlob": "d12316b4c476e82ff8fe00379ff5da5827e7867a"
-    },
-    {
-      "path": "src/spike/carve-stack/verification.json",
-      "source": "src/spike/carve-stack/verification.json",
-      "sourceBlob": "f2d1cc9071af8cf8371c41fcf605afe92118f5df"
-    },
-    {
-      "path": "src/spike/planet-lod/README.md",
-      "source": "src/spike/planet-lod/README.md",
-      "sourceBlob": "2ebaf5ba61bffeb1fc40d130ceeaa5e5d3c380a1"
-    },
-    {
-      "path": "src/spike/planet-lod/VERDICT.md",
-      "source": "src/spike/planet-lod/VERDICT.md",
-      "sourceBlob": "b28efc6ab6f90e900016b6dfb7986e408cdde65a"
-    },
-    {
-      "path": "src/spike/planet-lod/catalog.html",
-      "source": "src/spike/planet-lod/catalog.html",
-      "sourceBlob": "2c8aba4c8aaa9f6c264a51c0d42f2668ac2893a8"
-    },
-    {
-      "path": "src/spike/planet-lod/catalog.ts",
-      "source": "src/spike/planet-lod/catalog.ts",
-      "sourceBlob": "e13b9c4a73d013a07eaed6d60e3cfe36aba838c4"
-    },
-    {
-      "path": "src/spike/planet-lod/frame.ts",
-      "source": "src/spike/planet-lod/frame.ts",
-      "sourceBlob": "3270dccc27a4fbeb2f0a0aa907009b38bb52b874"
-    },
-    {
-      "path": "src/spike/planet-lod/index.html",
-      "source": "src/spike/planet-lod/index.html",
-      "sourceBlob": "c85fcb14a2d9fdb6d39794a7b1acf75f871f7b57"
-    },
-    {
-      "path": "src/spike/planet-lod/interaction-loop/artifacts/interaction-loop.mp4",
-      "source": "src/spike/planet-lod/interaction-loop/artifacts/interaction-loop.mp4",
-      "sourceBlob": "d8f014826a894d6246c8a54cf6326b8327320b16"
-    },
-    {
-      "path": "src/spike/planet-lod/interaction-loop/artifacts/npc-card.png",
-      "source": "src/spike/planet-lod/interaction-loop/artifacts/npc-card.png",
-      "sourceBlob": "e579fb2f239aebba603d90385f046224b31921ff"
-    },
-    {
-      "path": "src/spike/planet-lod/interaction-loop/artifacts/validation.json",
-      "source": "src/spike/planet-lod/interaction-loop/artifacts/validation.json",
-      "sourceBlob": "161ff0842964d8a8ea0af924b1c7b5af402251ff"
-    },
-    {
-      "path": "src/spike/planet-lod/interaction-loop/demo-data.json",
-      "source": "src/spike/planet-lod/interaction-loop/demo-data.json",
-      "sourceBlob": "429ab70fbf5c1e8abbd61dd1e5e8a88bf6f2e588"
-    },
-    {
-      "path": "src/spike/planet-lod/interaction-loop/index.html",
-      "source": "src/spike/planet-lod/interaction-loop/index.html",
-      "sourceBlob": "fd49d789de00b85e7e27c9a3f13141ab97a3bc4e"
-    },
-    {
-      "path": "src/spike/planet-lod/interaction-loop/main.ts",
-      "source": "src/spike/planet-lod/interaction-loop/main.ts",
-      "sourceBlob": "6a0a94aa4f77368cb936d6b2609f9e496b0b2de5"
-    },
-    {
-      "path": "src/spike/planet-lod/interaction-loop/orbit-flight.ts",
-      "source": "src/spike/planet-lod/interaction-loop/orbit-flight.ts",
-      "sourceBlob": "0b8d25d9b3127ae90bf39a1503a0a44f31610a15"
-    },
-    {
-      "path": "src/spike/planet-lod/interaction-loop/run-video.mjs",
-      "source": "src/spike/planet-lod/interaction-loop/run-video.mjs",
-      "sourceBlob": "813a7dc9029b381bfb1e83a04ade5e22373a5299"
-    },
-    {
-      "path": "src/spike/planet-lod/lod.ts",
-      "source": "src/spike/planet-lod/lod.ts",
-      "sourceBlob": "8e7545699d174ce06d39ac3c0959c025cc6489e7"
-    },
-    {
-      "path": "src/spike/planet-lod/main.ts",
-      "source": "src/spike/planet-lod/main.ts",
-      "sourceBlob": "aff7242bd6988d3f3b5b43a5d823316dad8feaa5"
-    },
-    {
-      "path": "src/spike/planet-lod/palette.ts",
-      "source": "src/spike/planet-lod/palette.ts",
-      "sourceBlob": "37687a1763afde9b63ed730273dd8268ee569a4d"
-    },
-    {
-      "path": "src/spike/planet-lod/perf-results.json",
-      "source": "src/spike/planet-lod/perf-results.json",
-      "sourceBlob": "7f9c9e978b4c2ae565cec86b8a5330ef9134bcf4"
-    },
-    {
-      "path": "src/spike/planet-lod/pipeline-canvas2d.ts",
-      "source": "src/spike/planet-lod/pipeline-canvas2d.ts",
-      "sourceBlob": "805116fbaeda8f2491ac187cc6359a029845cd7b"
-    },
-    {
-      "path": "src/spike/planet-lod/pipeline-ply2d.ts",
-      "source": "src/spike/planet-lod/pipeline-ply2d.ts",
-      "sourceBlob": "394d70111886591686fa1cb2d7ca6b55b0d0c875"
-    },
-    {
-      "path": "src/spike/planet-lod/pipeline.ts",
-      "source": "src/spike/planet-lod/pipeline.ts",
-      "sourceBlob": "dddd62695b0e42ef6a945283b718bf57638b7024"
-    },
-    {
-      "path": "src/spike/planet-lod/planet-field.ts",
-      "source": "src/spike/planet-lod/planet-field.ts",
-      "sourceBlob": "502cd6d3e9aa9fbf7f68ec2c26d7dbd38a9fe3bf"
-    },
-    {
-      "path": "src/spike/planet-lod/run-catalog.mjs",
-      "source": "src/spike/planet-lod/run-catalog.mjs",
-      "sourceBlob": "abf80fbcdb9699e7dd596d7fdc9b22bf03122cb0"
-    },
-    {
-      "path": "src/spike/planet-lod/run-perf.mjs",
-      "source": "src/spike/planet-lod/run-perf.mjs",
-      "sourceBlob": "5ae9b8d6ff59744b7fe03df0267218ffa7cd8a22"
-    },
-    {
-      "path": "src/spike/planet-lod/run-video.mjs",
-      "source": "src/spike/planet-lod/run-video.mjs",
-      "sourceBlob": "e7e5158a303310706f6814a10b5e1fe30127fe7e"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/AB-L0-left-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/AB-L0-left-canvas2d.png",
-      "sourceBlob": "a5a279f6bfafb032dc85f258bc5dffb8fdb950a3"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/AB-L0-right-ply2d.png",
-      "source": "src/spike/planet-lod/screens/AB-L0-right-ply2d.png",
-      "sourceBlob": "27b94315c66ccfbf6bf517499d5e947b161d61f2"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/AB-L1-left-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/AB-L1-left-canvas2d.png",
-      "sourceBlob": "a491aa49d662db128dcbef5149a6c24aa4cdca35"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/AB-L1-right-ply2d.png",
-      "source": "src/spike/planet-lod/screens/AB-L1-right-ply2d.png",
-      "sourceBlob": "750b0f14b8be4558f8b8cf3626df149b5d410d73"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/AB-L2-left-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/AB-L2-left-canvas2d.png",
-      "sourceBlob": "122ee69eddffe891b81be1f49e04249aa7032085"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/AB-L2-right-ply2d.png",
-      "source": "src/spike/planet-lod/screens/AB-L2-right-ply2d.png",
-      "sourceBlob": "7ce5f39831c987a55f18fc308af37738456719dd"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L0-day-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/L0-day-canvas2d.png",
-      "sourceBlob": "a5a279f6bfafb032dc85f258bc5dffb8fdb950a3"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L0-day-ply2d.png",
-      "source": "src/spike/planet-lod/screens/L0-day-ply2d.png",
-      "sourceBlob": "27b94315c66ccfbf6bf517499d5e947b161d61f2"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L0-dusk-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/L0-dusk-canvas2d.png",
-      "sourceBlob": "af3287f09bb85cbad8fd3b88caf5b08de5c967a8"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L0-dusk-ply2d.png",
-      "source": "src/spike/planet-lod/screens/L0-dusk-ply2d.png",
-      "sourceBlob": "11a8b819e7e959e0c9ff1265a95eb15b623d99e3"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L0-handoff1-mid-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/L0-handoff1-mid-canvas2d.png",
-      "sourceBlob": "8dd5bf944897275736ff61ef42bc8fd8260507d3"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L0-handoff1-mid-ply2d.png",
-      "source": "src/spike/planet-lod/screens/L0-handoff1-mid-ply2d.png",
-      "sourceBlob": "753df7b37d8258fb57f8f81b38ec285f74ea1438"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L0-night-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/L0-night-canvas2d.png",
-      "sourceBlob": "31ab4fc8b7302ec184c0b4e9d4519a9919347ddc"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L0-night-ply2d.png",
-      "source": "src/spike/planet-lod/screens/L0-night-ply2d.png",
-      "sourceBlob": "a57853055072517453841e58a4eac1b7c45c3d4a"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L1-day-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/L1-day-canvas2d.png",
-      "sourceBlob": "a491aa49d662db128dcbef5149a6c24aa4cdca35"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L1-day-ply2d.png",
-      "source": "src/spike/planet-lod/screens/L1-day-ply2d.png",
-      "sourceBlob": "0682abd0d2820321267658016458dd15d973698e"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L1-handoff2-mid-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/L1-handoff2-mid-canvas2d.png",
-      "sourceBlob": "4c7c6416937d3cf712f2762829b0064c67c383bb"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L1-handoff2-mid-ply2d.png",
-      "source": "src/spike/planet-lod/screens/L1-handoff2-mid-ply2d.png",
-      "sourceBlob": "98ce4331f0fbace2b65e1a297903cdc6df89a907"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L1-night-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/L1-night-canvas2d.png",
-      "sourceBlob": "bb2ade1a1eb4e168f047a56a76b8dfd48fdfe50e"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L1-night-ply2d.png",
-      "source": "src/spike/planet-lod/screens/L1-night-ply2d.png",
-      "sourceBlob": "3f824093cb313c243a3591270ba2eecacf2615de"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L2-day-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/L2-day-canvas2d.png",
-      "sourceBlob": "122ee69eddffe891b81be1f49e04249aa7032085"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L2-day-ply2d.png",
-      "source": "src/spike/planet-lod/screens/L2-day-ply2d.png",
-      "sourceBlob": "c001f2872bd6d8840175f0ac4336f2966cb82e7c"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L2-night-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/L2-night-canvas2d.png",
-      "sourceBlob": "1536dc6869902580b2b880d87dccebbd33d02c1b"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/L2-night-ply2d.png",
-      "source": "src/spike/planet-lod/screens/L2-night-ply2d.png",
-      "sourceBlob": "ca533a89ecb9cfe5383263c8a7b045d250d57cd5"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-AB-L0-day.png",
-      "source": "src/spike/planet-lod/screens/recal-AB-L0-day.png",
-      "sourceBlob": "83d38d8541a0e44d73411e7510f102d9936eb54b"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-AB-L0-dusk.png",
-      "source": "src/spike/planet-lod/screens/recal-AB-L0-dusk.png",
-      "sourceBlob": "6562ff909abef67a5b52529d6c789dbf958a76b2"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-AB-L0-night.png",
-      "source": "src/spike/planet-lod/screens/recal-AB-L0-night.png",
-      "sourceBlob": "0a453a7a4f76d400816ee98b19ec37bd11e13eaf"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-L0-day-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/recal-L0-day-canvas2d.png",
-      "sourceBlob": "4fce4054b2b5506f099756cea2c07c845b12b6ad"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-L0-dusk-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/recal-L0-dusk-canvas2d.png",
-      "sourceBlob": "66a215c6aba925624adac0cf97c679be2c05098d"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-L0-handoff1-mid-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/recal-L0-handoff1-mid-canvas2d.png",
-      "sourceBlob": "d258c8a73becca2e3a2fc3c138230ba1ddd3887e"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-L0-night-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/recal-L0-night-canvas2d.png",
-      "sourceBlob": "19fdb97ae75d1a183baedef5c59b260daaef7eee"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-L1-day-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/recal-L1-day-canvas2d.png",
-      "sourceBlob": "57d39c89da19df02190ef4965a1b53fbb9e43d8c"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-L1-handoff2-mid-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/recal-L1-handoff2-mid-canvas2d.png",
-      "sourceBlob": "7974a866a76a9ee44f8e57cff98eb509d3662964"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-L1-night-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/recal-L1-night-canvas2d.png",
-      "sourceBlob": "267f0f5d409e5a4610ce1f89b505167a1806e040"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-L2-day-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/recal-L2-day-canvas2d.png",
-      "sourceBlob": "4dd933c9a598caf3b56bf73eca45a3c46d0bfb57"
-    },
-    {
-      "path": "src/spike/planet-lod/screens/recal-L2-night-canvas2d.png",
-      "source": "src/spike/planet-lod/screens/recal-L2-night-canvas2d.png",
-      "sourceBlob": "7b419a0a16dc49ec9b2aa4bdfe14579469af915a"
-    },
-    {
-      "path": "src/spike/planet-lod/volumes.ts",
-      "source": "src/spike/planet-lod/volumes.ts",
-      "sourceBlob": "5abf17e75382f0bd22dc57a31591212432c86d3b"
     },
     {
       "path": "src/world/README.md",
@@ -1540,7 +1140,7 @@
     {
       "path": "src/world/objects/dependency-flow-layer.ts",
       "source": "src/world/objects/dependency-flow-layer.ts",
-      "sourceBlob": "5cfab0dd9e3c544749f37ed349471d3471909c83"
+      "sourceBlob": "2997315fbb82e768b42139245a8f61de2001394d"
     },
     {
       "path": "src/world/objects/dependency-flow.ts",
@@ -1708,206 +1308,6 @@
       "sourceBlob": "97a5884de498b13c9d45105cd8f0084f9a8a1d97"
     },
     {
-      "path": "src/world/planet-bundle/README.md",
-      "source": "src/world/planet-bundle/README.md",
-      "sourceBlob": "43d31ba17df3b35e10d66d8a2c844129a1ff7294"
-    },
-    {
-      "path": "src/world/planet-bundle/__tests__/helpers/fixtures.ts",
-      "source": "src/world/planet-bundle/__tests__/helpers/fixtures.ts",
-      "sourceBlob": "507c5069afd0f665de0c3debd1ca9038f2a6e01f"
-    },
-    {
-      "path": "src/world/planet-bundle/completeness.ts",
-      "source": "src/world/planet-bundle/completeness.ts",
-      "sourceBlob": "c8c6e128f5771d8420976a68f8b48abfa974a71d"
-    },
-    {
-      "path": "src/world/planet-bundle/gamespec.ts",
-      "source": "src/world/planet-bundle/gamespec.ts",
-      "sourceBlob": "0001fcf7252a4d87f986ec3602486354913aa198"
-    },
-    {
-      "path": "src/world/planet-bundle/headless.ts",
-      "source": "src/world/planet-bundle/headless.ts",
-      "sourceBlob": "d761f8bc3e355ab880448df8ecb1a4a6461b4d56"
-    },
-    {
-      "path": "src/world/planet-bundle/index.ts",
-      "source": "src/world/planet-bundle/index.ts",
-      "sourceBlob": "cb75179d2e852bd3e02eb0dce652f706b1e6af8e"
-    },
-    {
-      "path": "src/world/planet-bundle/legacy.ts",
-      "source": "src/world/planet-bundle/legacy.ts",
-      "sourceBlob": "95c0acc035b66be1564cb49d16785da7c80ee31f"
-    },
-    {
-      "path": "src/world/planet-bundle/loader.ts",
-      "source": "src/world/planet-bundle/loader.ts",
-      "sourceBlob": "869a05187ff937494230ceeb8092009522dbb1b0"
-    },
-    {
-      "path": "src/world/planet-bundle/manifest.ts",
-      "source": "src/world/planet-bundle/manifest.ts",
-      "sourceBlob": "8282757b09110e1780b57f2382b3b51043cd86f6"
-    },
-    {
-      "path": "src/world/planet-bundle/planet.ts",
-      "source": "src/world/planet-bundle/planet.ts",
-      "sourceBlob": "f27bd8ee4f4830b740d03585e3f37ad6de202d42"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge-lite/README.md",
-      "source": "src/world/planet-bundle/samples/bellforge-lite/README.md",
-      "sourceBlob": "450363b854dda719b649bd153ddef0d6cae22afa"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge-lite/assets/bell-tower/voxels.json",
-      "source": "src/world/planet-bundle/samples/bellforge-lite/assets/bell-tower/voxels.json",
-      "sourceBlob": "8a93d34c1ecbc21d9401beec713fbf9e7a5abcaf"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge-lite/assets/stargate/voxels.json",
-      "source": "src/world/planet-bundle/samples/bellforge-lite/assets/stargate/voxels.json",
-      "sourceBlob": "d01815a423207a417d412277077bb814d2866fec"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge-lite/bundle.manifest.json",
-      "source": "src/world/planet-bundle/samples/bellforge-lite/bundle.manifest.json",
-      "sourceBlob": "ef974a19a35cf3d4fc287f3442c8b256b340f3aa"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge-lite/gamespec.json",
-      "source": "src/world/planet-bundle/samples/bellforge-lite/gamespec.json",
-      "sourceBlob": "0a7b607996f1593eef69b22867347f25ca02db93"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge-lite/walkable.json",
-      "source": "src/world/planet-bundle/samples/bellforge-lite/walkable.json",
-      "sourceBlob": "f58b9404706264ec2a76e01d052b75cc1912987d"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/README.md",
-      "source": "src/world/planet-bundle/samples/bellforge/README.md",
-      "sourceBlob": "da57a711b68f4a11f9c94d804d9519e659ba8494"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/bell-tower/manifest.json",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/bell-tower/manifest.json",
-      "sourceBlob": "44cea9eda7d1a16f646912457c761c306aa6a539"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/bell-tower/preview.svg",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/bell-tower/preview.svg",
-      "sourceBlob": "9f40de7fcbf13d61a352c3f8f931984360d292ff"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/bell-tower/voxels.json",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/bell-tower/voxels.json",
-      "sourceBlob": "8a93d34c1ecbc21d9401beec713fbf9e7a5abcaf"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern-east/manifest.json",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/lantern-east/manifest.json",
-      "sourceBlob": "7b9f7280312956857db1076cdf33df166707ba67"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern-east/preview.svg",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/lantern-east/preview.svg",
-      "sourceBlob": "b873ec8d870b8f111c376497459de6741ad13ac7"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern-east/voxels.json",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/lantern-east/voxels.json",
-      "sourceBlob": "2782b6a0b1a7105dd1e4a2a52b24248ac85f690d"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern/manifest.json",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/lantern/manifest.json",
-      "sourceBlob": "533f6f5c105a9758b9dafc6adb36e3dad7d3fc66"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern/preview.svg",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/lantern/preview.svg",
-      "sourceBlob": "b873ec8d870b8f111c376497459de6741ad13ac7"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern/voxels.json",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/lantern/voxels.json",
-      "sourceBlob": "2782b6a0b1a7105dd1e4a2a52b24248ac85f690d"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/stargate/manifest.json",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/stargate/manifest.json",
-      "sourceBlob": "eff15d3e45ddc9247c2a20a3676fe8b39b75f025"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/stargate/preview.svg",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/stargate/preview.svg",
-      "sourceBlob": "7966a1623953dd5a69764be755448df8bd8809e2"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/assets/stargate/voxels.json",
-      "source": "src/world/planet-bundle/samples/bellforge/assets/stargate/voxels.json",
-      "sourceBlob": "d01815a423207a417d412277077bb814d2866fec"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/bundle.manifest.json",
-      "source": "src/world/planet-bundle/samples/bellforge/bundle.manifest.json",
-      "sourceBlob": "232f0a7b00e9e52c3fdc63f0c3827c3004e276dd"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/gamespec.json",
-      "source": "src/world/planet-bundle/samples/bellforge/gamespec.json",
-      "sourceBlob": "8e4d76867e3390318df9341ea3af9354134efac4"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/planet.json",
-      "source": "src/world/planet-bundle/samples/bellforge/planet.json",
-      "sourceBlob": "097ff115d6b840124acb5b8abc5cbd05c60d652c"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/walkable.json",
-      "source": "src/world/planet-bundle/samples/bellforge/walkable.json",
-      "sourceBlob": "7585c33c570507768306c2e60ecf2eb367a4bba7"
-    },
-    {
-      "path": "src/world/planet-bundle/samples/bellforge/world.json",
-      "source": "src/world/planet-bundle/samples/bellforge/world.json",
-      "sourceBlob": "a96a07b46f747aab8a6ec805b8d5328d61e71be4"
-    },
-    {
-      "path": "src/world/planet-bundle/semver.ts",
-      "source": "src/world/planet-bundle/semver.ts",
-      "sourceBlob": "fa781f63ec5a1774489dabde2dece4963f391881"
-    },
-    {
-      "path": "src/world/planet-bundle/source.ts",
-      "source": "src/world/planet-bundle/source.ts",
-      "sourceBlob": "a3e1b8806a89d824e9442322372fda38b9e8eaaa"
-    },
-    {
-      "path": "src/world/planet-bundle/stargate-duet.ts",
-      "source": "src/world/planet-bundle/stargate-duet.ts",
-      "sourceBlob": "d5ec1a1dd57abfc7b383a4ea8d16b08934562ccb"
-    },
-    {
-      "path": "src/world/planet-bundle/validate.ts",
-      "source": "src/world/planet-bundle/validate.ts",
-      "sourceBlob": "ea254068aaceb2feb76105138e036db8b3110386"
-    },
-    {
-      "path": "src/world/planet-bundle/version.ts",
-      "source": "src/world/planet-bundle/version.ts",
-      "sourceBlob": "7e08eb52533a75b54fa591f641bf1a28709b29b4"
-    },
-    {
-      "path": "src/world/planet-bundle/walkable.ts",
-      "source": "src/world/planet-bundle/walkable.ts",
-      "sourceBlob": "141a0fd1ff22da620f26d35cf22b854d334f4fec"
-    },
-    {
       "path": "src/world/scenes/BattlefieldScene.ts",
       "source": "src/world/scenes/BattlefieldScene.ts",
       "sourceBlob": "411bff487af0c42035ce4b6705c4191bf494e109"
@@ -2033,11 +1433,6 @@
       "sourceBlob": "4a70286a13f523e63825ef317e2cad9166f34449"
     }
   ],
-  "cacheRoot": ".dev-fallback",
-  "worldCommit": "973d898b20dd06d5cb34b59b871f61f9649fb76f",
-  "fileCount": 406,
-  "ownedTrackedFiles": [
-    "scripts/repo-split/dev-fallback-manifest.json"
-  ],
-  "materializationDigest": "sha256:a66316140cb9a317d4b41c979466f734d1a7fa2cfa32762c9b13fc7057769742"
+  "worldCommit": "164c4b8bfc5c2cae7d4ff99774db4ea64f03fe85",
+  "fileCount": 286
 }
