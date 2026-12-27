@@ -54,9 +54,9 @@
 | 10 | `stratix_release` | deploy/drift | release_* 2 |
 | 11 | `stratix_delivery` | merge/unmerged | delivery_merge + unmerged_deliveries |
 | 12 | `stratix_executor` | probe/verify | executor_* 2 |
-| 13 | `stratix_team` | bootstrap/create | team_* 2 |
+| 13 | `stratix_team` | bootstrap/create/roster_create/roster_edit/roster_delete | team_* 2 + character_* 3（角色名册=编排者事务）|
 | 14 | `stratix_context` | append/compact/get | context_* 3 |
-| 15 | `stratix_observe` | registry/capability_get/queue_status/reconcile_report/usage_list/copilot_status | registry/capability_get/queue_status/reconcile_report/usage_list/copilot_status 6 |
+| 15 | `stratix_observe` | registry/capability_get/queue_status/reconcile_report/usage_list/copilot_status/world_snapshot | registry 等 6 + world_snapshot（战场态势读数，只读）|
 | 16 | `stratix_admin` | label_define/worker_profile_set/eval_confirm/dualtrack_synthesize/review_submit/escalate_report | label/worker_profile/eval/dualtrack/review/escalate 6 |
 | 17 | `stratix_vision` | describe | vision_describe（副驾看图复核也用） |
 
@@ -66,15 +66,15 @@
 |---|---|---|---|
 | W1 | `stratix_work` | claim/heartbeat/status(self)/complete/fail | task_claim/task_heartbeat/task_status(self)/task_complete/task_fail |
 | W2 | `stratix_task_ask_progress` | ——（语义独立：暂停+向 owner 提问，保留独立工具） | task_ask_progress |
-| W3+ | 域选配（按工种发放）：`stratix_camera`（center/enter_overview/exit_overview/focus_unit）、`stratix_character`（create/edit/delete）、`stratix_world`（snapshot） | 各自 action | camera_* 4、character_* 3、world_snapshot |
+| W3 | 域选配（仅截图评审工种发放）：`stratix_camera`（enter_overview/exit_overview/center/focus_unit——战场取景动作） | 各自 action | camera_* 4（唯一真域工具）|
 
 Worker 视图标准发放 = **2 个**；域工种 +最多 3 个。**worker 不再看到任何编排工具（最小权限修复）。**
 
 #### 汇总
 
-- MCP 工具**并集 = 22**（编排 17 + work 2 + ask 1 + 域 3 类）；
+- MCP 工具**并集 = 19**（编排 17 + work 2 + ask 1 + 域 1）；
 - copilot 视图 17、worker 标准视图 2、域工种 ≤6；
-- 87 → 22 并集（**-75%**），单角色所见 ≤17（**-80%**）——超过「砍一半」目标。
+- 87 → 19 并集（**-78%**），单角色所见 ≤17（**-80%**）——超过「砍一半」目标。
 
 ### 3.3 CLI：全量命令树（Agent 零配置通道 + 人类可读）
 
