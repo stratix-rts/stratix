@@ -19,7 +19,10 @@
  *   ① 组合根（A1）：core runtime 起来 → 命令开始落地（这是「大脑醒了」的那一刻）；
  *   ② 世界态恢复（A4）：角色档案从库里回来 → 写进同一份 store（MCP 立刻见真世界态）；
  *   ③ agent 探测（A4，后台）：detectedAgents 逐条进 store → 执行环的出队守门才认得出
- *      「这个 CLI 装了没」——放最后是因为它最慢（最坏 11×10s），不该挡住 boot。
+ *      「这个 CLI 装了没」——放最后是因为它最慢（最坏 11×10s），不该挡住 boot；
+ *   ④-b 网关周期内存遥测（@since task_1798397827376_14 · SPEC m16，续跑自 task_1798397072645_9 WIP）：
+ *      排在装配末尾 —— 基线行要反映
+ *      **装完之后**的进程；stop 序列里最先停（逆序起停，不留悬垂定时器）。
  *
  * @since v3.43（task_080 / service-split A4）。
  */
@@ -219,6 +222,10 @@ import {
   type LostSessionStopOutcome,
 } from './lost-session-residue';
 import type { ProcResidueFacts } from '../../app/services/cli-transport/proc-residue-facts';
+import {
+  createMemoryTelemetry,
+  type MemoryTelemetrySink,
+} from './memory-telemetry';
 import {
   createOrphanTaskReconcileNode,
   type OrphanTaskReconcileNode,
@@ -576,6 +583,26 @@ export interface ServiceBootOptions {
     }) => Promise<{ readonly status: 'delivered' | 'recorded' | 'channel_unavailable' | 'failed' }>;
     /** 进程残留事实探针（可选注入口；缺省 = 清单里如实标「进程事实不可得」）。 */
     readonly procFactsOf?: (taskId: string) => ProcResidueFacts | null;
+  };
+  /**
+   * 网关周期内存遥测（@since task_1798397072645_9 · SPEC m16）—— 每周期落一行结构化 JSON
+   * （RSS / heap / external / arrayBuffers + 可归因子系统计数）；RSS 超阈值 ⇒ 同一行升格 warn。
+   *
+   * why 是参数块而不是硬开关：周期与阈值是运维口径 ⇒ 交给组合根。缺省 = **开**（300 秒一行、
+   *   4 GiB 升格）—— 事故（2026-12-27 systemd-oomd 杀网关本体）之后，「没有内存遥测」才是异常态。
+   * `enabled: false` ⇒ 完全不起（嵌入式 / 单测用）；`intervalMs: 0` ⇒ 只采开机基线一行。
+   * `sink` 缺省 = console.info / console.warn 直写 —— 不走 boot 的单线 `logger`（那条线无级别，
+   *   且 index.ts 给它套了降噪门的 observePeriodic；遥测自带级别、不进采样与合并）。
+   */
+  readonly memoryTelemetry?: {
+    /** 显式 false 可关（嵌入式 / 单测用）；缺省 = 开。 */
+    readonly enabled?: boolean;
+    /** 采样周期（毫秒）；缺省 300_000；`<= 0` = 只采开机基线（不起定时器）。 */
+    readonly intervalMs?: number;
+    /** RSS 升格阈值（字节）；缺省 4_294_967_296（4 GiB）。 */
+    readonly rssWarnBytes?: number;
+    /** 输出口（缺省 console.info / console.warn；单测注入收集 sink）。 */
+    readonly sink?: MemoryTelemetrySink;
   };
 }
 
@@ -1807,10 +1834,50 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const detection =
     options.detectAgents === false ? null : startAgentDetection(service.store, { logger });
 
+  // ===== ④-b 网关周期内存遥测（@since task_1798397072645_9 · SPEC m16）=====
+  // 事故形状（2026-12-27 18:59）：systemd-oomd 杀死本服务单元（Mem peak 6.4G、4h11m）；worker 有
+  //   独立 cgroup，被杀的是网关本体 —— 而服务单元没有任何周期性内存构成遥测，只剩事后一个峰值数。
+  // 本面只观测不处置：每周期一行（RSS + heap + 可归因子系统计数），超阈值升格 warn；根治另立单。
+  // why 排在装配末尾、stop 序列最前：基线行要反映**装完之后**的进程；逆序起停 ⇒ 最后起的最先停。
+  // 可归因子系统计数（全部是网关内存里**正在维护**的集合，各条落点见 reports/weak-model/task_1798397827376_14.md）：
+  //   - driverRegistryEntries：驱动者注册表（app/services/task-driver.ts 的 states Map，经 list() 读条数）；
+  //   - worldMissions / worldTasks / worldSessions：世界态里随广播全量走的三条集合（core store 快照）；
+  //   - missionCheckpoints：编组任务检查点链总长（append-only、按 MAX_MISSION_CHECKPOINTS 截尾）。
+  //   世界态读口各在本拍读一次快照（getState 返回当前引用，廉价），不订阅、不持引用。
+  const memoryTelemetrySchedule = options.memoryTelemetry;
+  const memoryTelemetry = memoryTelemetrySchedule?.enabled === false
+    ? null
+    : createMemoryTelemetry({
+        ...(memoryTelemetrySchedule?.intervalMs !== undefined
+          ? { intervalMs: memoryTelemetrySchedule.intervalMs }
+          : {}),
+        ...(memoryTelemetrySchedule?.rssWarnBytes !== undefined
+          ? { rssWarnBytes: memoryTelemetrySchedule.rssWarnBytes }
+          : {}),
+        ...(memoryTelemetrySchedule?.sink ? { sink: memoryTelemetrySchedule.sink } : {}),
+        counters: [
+          { name: 'driverRegistryEntries', read: () => drivers.list().length },
+          { name: 'worldMissions', read: () => store.getState().missions.length },
+          { name: 'worldTasks', read: () => store.getState().tasks?.length ?? 0 },
+          { name: 'worldSessions', read: () => store.getState().sessions?.length ?? 0 },
+          {
+            name: 'missionCheckpoints',
+            read: () =>
+              store.getState().missions.reduce(
+                (total, mission) => total + (mission.checkpoints?.length ?? 0),
+                0,
+              ),
+          },
+        ],
+      });
+  memoryTelemetry?.start();
+
   let stopped = false;
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
+    // 内存遥测的周期定时器最后起、最先停（逆序起停：不留悬垂定时器；@since task_1798397072645_9）。
+    memoryTelemetry?.stop();
     // 回收器的周期定时器随服务一起退（不留悬垂定时器）。
     // 管线变更登记随服务一起撤（不留悬垂回调；@since task_1798220727984_47）。
     setPipelineChangeListener(null);
