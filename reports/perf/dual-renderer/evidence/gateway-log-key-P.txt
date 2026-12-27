@@ -1,0 +1,1 @@
+16:[Gateway] Serving frontend from /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798333049622_1/worktree/tmp/perf-dual-inst/repo/dist/frontend

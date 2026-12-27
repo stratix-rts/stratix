@@ -1,0 +1,45 @@
+{
+ "phase": "P",
+ "expect": "7524 ∈ DEV_PORTS(7523-7530)",
+ "gatewayPid": 31,
+ "electronPid": 87,
+ "rendererCountT1": 1,
+ "rendererCountT2": 1,
+ "rendererRssKbT1": [
+  {
+   "pid": 278,
+   "rss": 117760,
+   "pss": 75565
+  }
+ ],
+ "rendererRssKbT2": [
+  {
+   "pid": 278,
+   "rss": 117760,
+   "pss": 75565
+  }
+ ],
+ "electronTreeRssKbT1": 548684,
+ "gatewayRssKbT1": 137696,
+ "pageTargets": [
+  {
+   "type": "page",
+   "url": "http://127.0.0.1:7524/index.html",
+   "title": "Stratix · 指挥台"
+  }
+ ],
+ "devtoolsTargets": [],
+ "headIndexHtml": {
+  "status": 200,
+  "contentType": "text/html; charset=utf-8"
+ },
+ "logScanHit": [
+  "[Electron] Loading from Vite dev server: http://127.0.0.1:7524/index.html"
+ ],
+ "logExplicitEnv": [],
+ "logLocalFile": [],
+ "logLoadFail": [],
+ "logEntry": [
+  "[Electron] Entry: index.html (v3 new UI, 单入口)"
+ ]
+}

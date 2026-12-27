@@ -1,0 +1,60 @@
+[
+ {
+  "phase": "P",
+  "rendererCountT1": 2,
+  "rendererCountT2": 2,
+  "devtoolsTargets": 1,
+  "scanHit": true,
+  "loadFile": false,
+  "rendererRssKbT1": [
+   {
+    "pid": 303,
+    "rss": 120364,
+    "pss": 58903
+   },
+   {
+    "pid": 476,
+    "rss": 332616,
+    "pss": 264370
+   }
+  ],
+  "electronTreeRssKbT1": 886044
+ },
+ {
+  "phase": "N",
+  "rendererCountT1": 1,
+  "rendererCountT2": 1,
+  "devtoolsTargets": 0,
+  "scanHit": false,
+  "loadFile": true,
+  "rendererRssKbT1": [
+   {
+    "pid": 1083,
+    "rss": 116148,
+    "pss": 74719
+   }
+  ],
+  "electronTreeRssKbT1": 540488
+ },
+ {
+  "phase": "P2",
+  "rendererCountT1": 2,
+  "rendererCountT2": 2,
+  "devtoolsTargets": 1,
+  "scanHit": true,
+  "loadFile": false,
+  "rendererRssKbT1": [
+   {
+    "pid": 1765,
+    "rss": 120024,
+    "pss": 58918
+   },
+   {
+    "pid": 1939,
+    "rss": 323224,
+    "pss": 255678
+   }
+  ],
+  "electronTreeRssKbT1": 883548
+ }
+]

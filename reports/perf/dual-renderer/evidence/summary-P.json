@@ -1,0 +1,61 @@
+{
+ "phase": "P",
+ "expect": "7524 ∈ DEV_PORTS(7523-7530)",
+ "gatewayPid": 55,
+ "electronPid": 111,
+ "rendererCountT1": 2,
+ "rendererCountT2": 2,
+ "rendererRssKbT1": [
+  {
+   "pid": 303,
+   "rss": 120364,
+   "pss": 58903
+  },
+  {
+   "pid": 476,
+   "rss": 332616,
+   "pss": 264370
+  }
+ ],
+ "rendererRssKbT2": [
+  {
+   "pid": 303,
+   "rss": 120364,
+   "pss": 58903
+  },
+  {
+   "pid": 476,
+   "rss": 332616,
+   "pss": 264370
+  }
+ ],
+ "electronTreeRssKbT1": 886044,
+ "gatewayRssKbT1": 142152,
+ "pageTargets": [
+  {
+   "type": "page",
+   "url": "http://127.0.0.1:7524/index.html",
+   "title": "Stratix · 指挥台"
+  }
+ ],
+ "devtoolsTargets": [
+  {
+   "type": "page",
+   "url": "devtools://devtools/bundled/devtools_app.html?remoteBase=https://chrome-devtools-frontend.appspot.com/serve_file/@6f938f",
+   "title": "DevTools"
+  }
+ ],
+ "headIndexHtml": {
+  "status": 200,
+  "contentType": "text/html; charset=utf-8"
+ },
+ "logScanHit": [
+  "[Electron] Loading from Vite dev server: http://127.0.0.1:7524/index.html"
+ ],
+ "logExplicitEnv": [],
+ "logLocalFile": [],
+ "logLoadFail": [],
+ "logEntry": [
+  "[Electron] Entry: index.html (v3 new UI, 单入口)"
+ ]
+}

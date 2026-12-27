@@ -1,0 +1,10 @@
+{
+ "http://127.0.0.1:8724/index.html": {
+  "status": 200,
+  "contentType": "text/html; charset=utf-8"
+ },
+ "http://127.0.0.1:8724/": {
+  "status": 200,
+  "contentType": "application/json; charset=utf-8"
+ }
+}

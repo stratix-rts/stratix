@@ -1,0 +1,11 @@
+[
+ {
+  "description": "",
+  "devtoolsFrontendUrl": "/devtools/inspector.html?ws=127.0.0.1:9244/devtools/page/F29EB0E1378581DE5DE837841C541D1D",
+  "id": "F29EB0E1378581DE5DE837841C541D1D",
+  "title": "Stratix · 指挥台",
+  "type": "page",
+  "url": "file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798333049622_1/worktree/tmp/perf-dual-inst/repo/dist/frontend/index.html",
+  "webSocketDebuggerUrl": "ws://127.0.0.1:9244/devtools/page/F29EB0E1378581DE5DE837841C541D1D"
+ }
+]

@@ -1,0 +1,45 @@
+{
+ "phase": "N",
+ "expect": "8724 ∉ DEV_PORTS",
+ "gatewayPid": 802,
+ "electronPid": 934,
+ "rendererCountT1": 1,
+ "rendererCountT2": 1,
+ "rendererRssKbT1": [
+  {
+   "pid": 1083,
+   "rss": 116148,
+   "pss": 74719
+  }
+ ],
+ "rendererRssKbT2": [
+  {
+   "pid": 1083,
+   "rss": 116148,
+   "pss": 74719
+  }
+ ],
+ "electronTreeRssKbT1": 540488,
+ "gatewayRssKbT1": 143500,
+ "pageTargets": [
+  {
+   "type": "page",
+   "url": "file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798333049622_1/worktree/tmp/perf-dual-inst/repo/dist/frontend/index.html",
+   "title": "Stratix · 指挥台"
+  }
+ ],
+ "devtoolsTargets": [],
+ "headIndexHtml": {
+  "status": 200,
+  "contentType": "text/html; charset=utf-8"
+ },
+ "logScanHit": [],
+ "logExplicitEnv": [],
+ "logLocalFile": [
+  "[Electron] Loading from local file: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798333049622_1/worktree/tmp/perf-dual-inst/repo/dist/frontend/index.html"
+ ],
+ "logLoadFail": [],
+ "logEntry": [
+  "[Electron] Entry: index.html (v3 new UI, 单入口)"
+ ]
+}
