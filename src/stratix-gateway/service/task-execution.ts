@@ -107,6 +107,7 @@ import type { TaskManager } from '../../core/task';
 import { isCustomAgentKind } from '../../core/types';
 import { AGENT_KINDS, type AgentKind, type BuiltinAgentKind } from '../../core/types';
 import { withCredentialPresetLifecycle } from '../agent/AgentOrchestrationService';
+import { withReviveWipSnapshotLifecycle } from './revive-wip-snapshot';
 
 import { readDeliveryDiscardsSync } from '../mcp/tools/governance';
 
@@ -856,12 +857,19 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
           }
         },
       }) satisfies DeliverableExistenceProbe,
+    // 复活前 WIP 快照（@since task_1798371242031_11）：给 restore 接缝套一层「复活先快照」——
+    //   跨重启续跑找回租约后、spawn 前，把压着的脏改动先落成 WIP 快照提交（干净 ⇒ 零提交，
+    //   行为逐字不变）。最内层 = Node 托管器（显式注入优先，单测可换），凭据预置包裹器照旧
+    //   套在外面（prepare 顺序不变）；快照本身 no-throw，失败只留日志不挡复活续跑。
     workspaceLifecycle: withCredentialPresetLifecycle(
-      deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
-        dataDir,
-        rescueTaskArtifacts,
-        logger: deps.logger,
-      }),
+      withReviveWipSnapshotLifecycle(
+        deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
+          dataDir,
+          rescueTaskArtifacts,
+          logger: deps.logger,
+        }),
+        { logger: deps.logger },
+      ),
       { logger: deps.logger },
     ),
     logger: deps.logger,
