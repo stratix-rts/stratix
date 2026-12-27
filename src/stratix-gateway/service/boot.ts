@@ -245,12 +245,8 @@ import {
 } from './retained-workspace-reclaim';
 import type { ServiceStorage } from './storage';
 import { createStratixService, type StratixService } from './stratix-service';
-import {
-  createNodeCliTransportFactory,
-  laneProfileForKind,
-  readLaunchSessionLastEventAt,
-  type LaunchSessionRecord,
-} from './task-execution';
+import { createNodeCliTransportFactory, laneProfileForKind } from './task-execution';
+import { readLaunchSessionLastEventAt, type LaunchSessionRecord } from './task-execution';
 import {
   createWorldPersister,
   readWorldSnapshotFile,
