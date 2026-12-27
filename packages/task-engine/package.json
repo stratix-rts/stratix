@@ -15,6 +15,7 @@
   },
   "files": [
     "dist",
+    "LICENSE",
     "README.md",
     "!dist/**/*.map",
     "!dist/**/__tests__/**"
