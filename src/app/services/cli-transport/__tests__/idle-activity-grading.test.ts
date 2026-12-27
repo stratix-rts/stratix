@@ -159,37 +159,45 @@ describe('runtime：分级快照里挂起型子进程不豁免顺延', () => {
 // ============================================================================
 
 describe('runtime：豁免顺延上限（连续 ≤2 次 / 顺延总时长 ≤ 窗口 × 2）', () => {
-  test('分级快照一直有产出型子进程：连续豁免 2 次后，第 3 个整窗强收', async () => {
+  test('R2：分级快照一直有产出型子进程 ⇒ 连豁到顶也顺延，扛到墙钟兜底', async () => {
     const probe: ChildProcessActivityProbe = () => ({
       rootAlive: true,
       activeChildren: 1,
       productiveChildren: 1,
       suspendedChildren: 0,
     });
+    // R2（task_1798363695469_36）：活跃子进程在场 ⇒ 静默超帽（连豁上限 / 静默预算）
+    //   一律顺延不收尸 —— 唯一兜底是 spawn 的 timeoutMs 墙钟。连豁上限的「无子进程
+    //   形态照样第 3 拍强收」由 idle-lane-budget / busy-deferral ⑧ 钉死。
     const fake = createFakeProcessFactory({ autoClose: false, pid: 424252 });
+    const lines: string[] = [];
     const transport = createCliTransport(createClaudeAdapter(), {
       factory: fake.factory,
       childProcessActivityProbe: probe,
+      logger: (line) => lines.push(line),
     });
 
     jest.useFakeTimers();
+    const timeoutMs = 240; // 墙钟上界：8 个整窗 —— 最终兜底。
     const pumping = collect(
-      transport.spawn('一直有活子代理', { timeoutMs: 5_000, idleTimeoutMs: 30 })
+      transport.spawn('一直有活子代理', { timeoutMs, idleTimeoutMs: 30 })
     );
     await spinUntil(() => fake.calls.length === 1);
-    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 连豁上限照旧生效）。
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是连豁上限 / R2 顺延本身）。
     fake.pushStdout(ASSISTANT_LINE);
     await jest.advanceTimersByTimeAsync(0);
 
     await jest.advanceTimersByTimeAsync(60); // 前两个整窗：豁免顺延
     expect(fake.kills).toEqual([]);
 
-    await jest.advanceTimersByTimeAsync(30); // 第 3 个整窗：顺延上限到顶 ⇒ 强收
+    // 第 3 个整窗起连豁上限到顶：R2 起活跃子进程在场 ⇒ 顺延不收尸，一路硬扛到墙钟。
+    await jest.advanceTimersByTimeAsync(180);
     expect(fake.kills).toEqual(['SIGTERM']);
+    expect(lines.some((line) => line.includes('活跃子进程在场'))).toBe(true);
 
     const events = await pumping;
-    // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前）。
-    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 终局是墙钟兜底的 timeout，不是 idle_timeout（判死只推迟不取消）。
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'timeout' });
   });
 
   test('有输出活动打断：连续豁免计数归零（重新从 0 数）', async () => {

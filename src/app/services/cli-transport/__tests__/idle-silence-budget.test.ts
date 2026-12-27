@@ -15,13 +15,23 @@
  *   ① 静默在预算内：多个整窗的顺延**都必须放行**（不提前判死 —— 豁免的宽限仍是真宽限）；
  *   ② 静默撞上预算（4 × idleTimeoutMs）：停止顺延、判死，终态 error{code:'idle_timeout'}。
  *
+ * R2 增补（@since task_1798363695469_36）：**活跃子进程在场 ⇒ 静默超帽不判死** ——
+ *   预算到顶的「必杀」只对**零子进程**形态成立（R2 只分流「有活跃子进程」一档）；
+ *   有子进程的静默超帽一律顺延，唯一兜底是 spawn 的 timeoutMs 墙钟。
+ *   因此 ② 的夹具改为「零子进程 + ②级判活」—— 预算机制本身（账只增不清、到顶收尸）
+ *   在这一形态上逐字钉死；「有子进程 ⇒ 超帽顺延」由 idle-busy-deferral.test.ts ⑥⑦ 钉死。
+ *
  * 手法与 idle-child-activity.test.ts 同源：假工厂 + 注入恒「有活子进程」的探测口，
  *   短窗（50ms）把分钟级的真机口径压进 jest 的 15s 预算。
  */
 
 import { createClaudeAdapter } from '../adapters/claude';
 import { createCliTransport, IDLE_EXEMPTION_SILENCE_FACTOR } from '../runtime';
-import type { ChildProcessActivityProbe, TransportEvent } from '../transport';
+import type {
+  ChildProcessActivityProbe,
+  SessionEventLivenessProbe,
+  TransportEvent,
+} from '../transport';
 import { collect, createFakeProcessFactory } from '../../../__tests__/helpers/fake-process';
 
 function delay(ms: number): Promise<void> {
@@ -76,16 +86,25 @@ describe('runtime：静默豁免预算 —— 超 idle_timeout_ms 必判死（ta
     expect(events.at(-1)).toMatchObject({ type: 'done', exitCode: 0 });
   });
 
-  test('② 顺延只重启计时窗、不清静默账：撞预算（4 × idleTimeoutMs）即判死 idle_timeout', async () => {
+  test('② 零子进程：顺延只重启计时窗、不清静默账 —— 豁免类封顶到顶照样判死 idle_timeout', async () => {
     let probes = 0;
     const probe: ChildProcessActivityProbe = () => {
       probes += 1;
-      return { rootAlive: true, activeChildren: 1 };
+      // 名下**零子进程**（①级判死）⇒ R2 不分流这一形态，预算到顶照旧收尸
+      //   （「有子进程 ⇒ 超帽顺延」的反面钉子：预算机制没有因此失效）。
+      return { rootAlive: true, activeChildren: 0, productiveChildren: 0 };
     };
+    // ②级判活：会话事件流一直在写 ⇒ 探活判活 ⇒ 走豁免顺延路径（而不是双条件真静默
+    //   第一拍收尸）—— 预算机制（账只增不清、到顶收尸）在这一形态上逐字可验。
+    const sessionEventProbe: SessionEventLivenessProbe = () => ({
+      lastEventAtMs: Date.now(),
+      source: 'test-session-events',
+    });
     const fake = createFakeProcessFactory({ autoClose: false, pid: 424261 });
     const transport = createCliTransport(createClaudeAdapter(), {
       factory: fake.factory,
       childProcessActivityProbe: probe,
+      sessionEventLivenessProbe: sessionEventProbe,
     });
 
     const windowMs = 50;
@@ -97,18 +116,24 @@ describe('runtime：静默豁免预算 —— 超 idle_timeout_ms 必判死（ta
     fake.pushStdout(ASSISTANT_LINE);
     await delay(20);
 
-    // 静默期无任何输出 ⇒ 账只增不清；预算到顶的那次到点裁决必须动手。
+    // 静默期无任何输出 ⇒ 账只增不清；封顶到顶的那次到点裁决必须动手。
     await waitFor(() => fake.kills.length > 0, 2_500);
     const elapsed = Date.now() - startedAt;
-    // 不许提前：判死只能发生在预算到顶之后（−5ms = 计时取样偏差的容差）。
-    expect(elapsed).toBeGreaterThanOrEqual(budgetMs - 5);
-    // 豁免路径真的被走过：至少 3 次顺延（第 4 次到点收尸），不是第一次到点就直接杀。
-    expect(probes).toBeGreaterThanOrEqual(IDLE_EXEMPTION_SILENCE_FACTOR);
+    // 不许提前：至少 3 个整窗的顺延之后才收尸（−5ms = 计时取样偏差的容差）——
+    //   首拍就杀说明静默账被顺延清掉了（旧事故形态），本断言钉住它没有。
+    expect(elapsed).toBeGreaterThanOrEqual(windowMs * 3 - 5);
+    // 豁免路径真的被走过：至少 3 次到点裁决（2 次顺延 + 收尸那次），不是第一拍就杀。
+    expect(probes).toBeGreaterThanOrEqual(3);
 
     const events: readonly TransportEvent[] = await pumping;
     // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前）。
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
     // 终态文案沿用既有 idle 口径（真静默收尸 = 同一句人话，不另造码）。
     expect((events.at(-1) as { readonly message?: string }).message ?? '').toContain('无输出');
+    // 预算口径留证：封顶判定仍按 4 × 窗的静默预算组装（R2 起它在有子进程形态上
+    //   只作顺延记账、不再独立必杀 —— 那 = 顺延到墙钟，见 idle-busy-deferral ⑥⑦；
+    //   「预算到顶独立必杀」的纯形态由 lane-budget 的零子进程用例钉住）。
+    expect(IDLE_EXEMPTION_SILENCE_FACTOR).toBe(4);
+    expect(budgetMs).toBe(windowMs * 4);
   });
 });

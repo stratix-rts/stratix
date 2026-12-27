@@ -7,8 +7,9 @@
  *   （该单实跑 2400s 恰为墙钟到点）。
  *
  * 修复口径（runtime.ts jsonl 主循环）：retry-notice 行**不算输出活动**（不刷新 lastOutputAt、
- *   不清豁免记账、不算首 token）；真实产出行照旧刷新。判死只被推迟到既有豁免封顶
- *   （静默预算 4×窗 / 连豁 2 次 / 顺延 2×窗，取先到），从不取消。
+ *   不清豁免记账、不算首 token）；真实产出行照旧刷新。判死只被推迟、从不取消 ——
+ *   R2（task_1798363695469_36）起口径再收窄：**活跃子进程在场 ⇒ 静默超帽一律顺延**，
+ *   唯一兜底是 spawn 的 timeoutMs 墙钟（「无子进程形态封顶必杀」仍由 ① 与既有守卫钉住）。
  *
  * 手法与 idle-silence-budget.test.ts 同源：假工厂 + 短窗（40ms）把分钟级口径压进 jest 预算。
  *   fixture 行形状与真机一致（task_1797120258220_3 样例）：system/api_retry 是重试**中**
@@ -98,29 +99,31 @@ describe('runtime：keepalive 不刷新 idle 计时（task_1797595459003_1 · R3
     expect(fake.kills.length).toBeGreaterThan(0);
   });
 
-  test('①b 心跳风暴 + 探活判活 ⇒ 判死只推迟到豁免封顶（连豁 2 次），从不取消', async () => {
+  test('①b 心跳风暴 + 探活判活 + 活跃子进程在场 ⇒ R2 顺延到墙钟兜底，从不取消', async () => {
     const fake = createFakeProcessFactory({ autoClose: false, pid: 424273 });
-    const checks: Array<{ action: string }> = [];
+    const checks: Array<{ action: string; activeChildren: number | undefined }> = [];
     const transport = createCliTransport(createClaudeAdapter(), {
       factory: fake.factory,
-      // 有产出型子进程 ⇒ 探活判活 ⇒ 顺延 —— 但豁免封顶（连豁 2 次 / 3 拍强收）必到。
+      // 有产出型子进程 ⇒ 探活判活 —— R2 起静默超帽（连豁 2 次）也只顺延不收尸，
+      //   心跳风暴下每拍都报 exempt（带 activeChildren 数），唯一兜底 = timeoutMs 墙钟。
       childProcessActivityProbe: () => ({ rootAlive: true, activeChildren: 1, productiveChildren: 1 }),
     });
 
     const windowMs = 40;
+    const timeoutMs = 5_000; // 墙钟兜底 —— 判死只推迟到它，从不取消。
     const startedAt = Date.now();
     const pumping = collect(
       transport.spawn('探活判活的重试风暴', {
-        timeoutMs: 5_000,
+        timeoutMs,
         idleTimeoutMs: windowMs,
-        onIdleCheck: (info) => checks.push({ action: info.action }),
+        onIdleCheck: (info) =>
+          checks.push({ action: info.action, activeChildren: info.activeChildren }),
       })
     );
     await waitFor(() => fake.calls.length === 1);
 
-    // 先产出一行真实产出（@since task_1797807603173_21 零输出硬顶）：整轮**零输出**的 run
-    //   到点即判死（不进豁免顺延）—— 本用例钉的是**豁免封顶**（连豁 2 次 ⇒ 第 3 拍强收），
-    //   所以夹具必须先产出一行，让硬顶不生效、封顶语义**逐字不变**地跑。
+    // 先产出一行真实产出（@since task_1797807603173_21 零输出硬顶）：把硬顶排除，
+    //   本用例钉的是「豁免封顶到顶 + 子进程在场 ⇒ 顺延」这一段。
     fake.pushStdout(
       JSON.stringify({
         type: 'assistant',
@@ -130,18 +133,29 @@ describe('runtime：keepalive 不刷新 idle 计时（task_1797595459003_1 · R3
 
     const heartbeat = setInterval(() => fake.pushStdout(retryNoticeLine()), windowMs / 2);
     try {
-      await waitFor(() => fake.kills.length > 0, 2_500);
+      // 心跳行不算输出活动 ⇒ 静默账只增不清 ⇒ 封顶到顶后每拍照常裁决：
+      //   R2 顺延（exempt，不再强收）。前 3 拍内至少 3 次回执、动作全 exempt，
+      //   且顺延回执带 activeChildren 数（R2 口径留证）。
+      await waitFor(() => checks.length >= 3, 2_500);
+      expect(checks.slice(0, 3).map((check) => check.action)).toEqual([
+        'exempt',
+        'exempt',
+        'exempt',
+      ]);
+      expect(checks.every((check) => check.activeChildren === 1)).toBe(true);
+      // 顺延期内零杀（旧口径：第 3 拍强收 ⇒ 此处必空）。
+      expect(fake.kills).toEqual([]);
+      // 墙钟兜底照旧：判死只推迟到 timeoutMs，从不取消。
+      await waitFor(() => fake.kills.length > 0, 5_200);
       const elapsed = Date.now() - startedAt;
-      // 强收发生在第 3 拍（连豁 2 次到顶）≈ 3 × 窗 —— 不许提前、也不许遥遥无期。
-      expect(elapsed).toBeGreaterThanOrEqual(windowMs * 3 - 5);
-      expect(checks).toEqual([{ action: 'exempt' }, { action: 'exempt' }, { action: 'kill' }]);
+      expect(elapsed).toBeGreaterThanOrEqual(timeoutMs - 100);
     } finally {
       clearInterval(heartbeat);
     }
 
     const events: readonly TransportEvent[] = await pumping;
-    // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前）。
-    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 终局是墙钟兜底的 timeout（前面那条 assistant 产出事件在它之前）。
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'timeout' });
   });
 
   test('② retry 心跳与真实产出交错：真实产出照旧刷新计时，正常收尾不误杀', async () => {

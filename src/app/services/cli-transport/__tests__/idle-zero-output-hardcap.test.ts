@@ -3,10 +3,12 @@
  * mission_1797807517607_21）。
  *
  * ============ 钉住的（验收 §2 / §3）============
- *   ① **零输出 + 子进程活 ⇒ 判死**（`idle_timeout`）：整轮一个输出事件都没有
- *      （`runOutputEventCount === 0`）且静默到点 ⇒ **不进豁免顺延**，直接收尸。
+ *   ① **零输出 + 零子进程 ⇒ 第一拍判死**（`idle_timeout`）：整轮一个输出事件都没有
+ *      （`runOutputEventCount === 0`）且名下没有活跃子进程 ⇒ **不进豁免顺延**，直接收尸。
  *      实证基线 task_1797749894989_3：worker 全程零输出却因子进程存活连续顺延 4 次、
- *      烧满 40 分钟墙钟 —— 「进程还在」不等于「它在产出」；
+ *      烧满 40 分钟墙钟 —— 「进程还在」不等于「它在产出」；零子进程形态下硬顶必杀逐字不变。
+ *      R2（task_1798363695469_36）起「零输出 + **子进程活**」改判顺延（活跃子进程是干活
+ *      的直接证据）—— 该形态由 idle-busy-deferral.test.ts ⑥⑦ 钉死，本单不再钉反面；
  *   ② **有输出 + 子进程活 ⇒ 顺延**（现行豁免语义**逐字不变**）：
  *      这一轮产出过东西之后再静默，子进程活照样能顺延；
  *   ③ **车道体制不进硬顶**（对照）：缓冲型通道（千问 exec 形态缓冲 stdout 到退出才吐）
@@ -46,11 +48,18 @@ afterEach(() => {
 });
 
 describe('runtime：零输出硬顶（task_1797807603173_21）', () => {
-  test('① 零输出 + 子进程活 ⇒ 到点判死（不进豁免顺延）', async () => {
+  test('① 零输出 + 零子进程 ⇒ 第一拍判死（不进豁免顺延）', async () => {
     const fake = createFakeProcessFactory({ autoClose: false, pid: 424280 });
+    // 名下**零子进程**（①级判死 + 硬顶守卫的 evidenceChildren === 0 命中），且无②级
+    //   判活证据 ⇒ 整轮零输出的静默到点直接收尸（R2 只豁免「有活跃子进程」一档）。
+    const probe: ChildProcessActivityProbe = () => ({
+      rootAlive: true,
+      activeChildren: 0,
+      productiveChildren: 0,
+    });
     const transport = createCliTransport(createClaudeAdapter(), {
       factory: fake.factory,
-      childProcessActivityProbe: productiveTreeProbe,
+      childProcessActivityProbe: probe,
     });
 
     jest.useFakeTimers();
@@ -59,7 +68,7 @@ describe('runtime：零输出硬顶（task_1797807603173_21）', () => {
     );
     await spinUntil(() => fake.calls.length === 1);
 
-    // 第一个 idle 窗到点：整轮零输出 ⇒ 硬顶判死（子进程活**不再**豁免）。
+    // 第一个 idle 窗到点：整轮零输出且零子进程 ⇒ 硬顶判死（第一拍，零豁免）。
     await jest.advanceTimersByTimeAsync(30);
     expect(fake.kills).toEqual(['SIGTERM']);
 

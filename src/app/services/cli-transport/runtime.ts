@@ -2431,9 +2431,17 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       //       ⇒ 照旧豁免顺延；没有新提交的沉默才落到本段；
       //     - 探活裁决之后：子进程活 / 会话事件活 / CLI 状态活这些「还活着但没产出」的
       //       形态**正是本段要收掉的那一类** ⇒ 本段必须走在它们前面。
+      //   R2 口径（@since task_1798363695469_36）：**活跃子进程在场 ⇒ 不进硬顶** ——
+      //     `evidenceChildren >= 1` 时静默超帽一律走豁免顺延（重置静默窗、顺延下一个 idle 周期），
+      //     不进零输出硬顶、不进真静默收尸。why：活跃子进程是 worker 正在干活的直接证据；
+      //     openclaw 型 worker 的 transcript 产出集中在收尾，静默 ≠ 挂死；误杀已 commit 待收尾的
+      //     worker 的损失（战报丢失、交付缺件）远大于多等一个 idle 周期的成本
+      //     （实证 task_1798356266188_11：看门狗把刚 commit 完正要写战报的 worker 判死）。
+      //     墙钟合同超时（spawn 的 --timeout-ms）仍是最终兜底，不因本改动受影响。
       if (
         runOutputEventCount === 0 &&
         laneIdleExemptionBudgetMs === null &&
+        evidenceChildren === 0 &&
         adapter.outputMode === 'jsonl'
       ) {
         logger(
@@ -2543,6 +2551,40 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
                 ? `／车道预算 ${laneIdleExemptionBudgetMs}ms`
                 : `／静默累计 ${Math.round(silenceMs)}ms（预算 ${silenceBudgetMs}ms）`) +
               `），下一拍重新裁决；绝对上界仍是 spawn 的 timeoutMs（墙钟兜底不动）`
+          );
+          reportIdleCheck('exempt', liveness);
+          restartIdleWindow();
+          return;
+        }
+        // —— 活跃子进程在场 ⇒ 静默超帽不判死（@since task_1798363695469_36 · mission_1798357591446_28）——
+        //   到达这里的形态：探活已判活（liveness.aliveBy !== null）且当拍 busyDescendants === 0，
+        //   活性证据 = `evidenceChildren >= 1`。此时各体制封顶任一到顶 ⇒ **一律豁免顺延**
+        //   （重置静默窗、顺延下一个 idle 周期），**不进零输出硬顶、不进真静默收尸**。
+        //
+        //   why：活跃子进程是 worker 正在干活的直接证据；openclaw 型 worker 的 transcript
+        //   产出集中在收尾，「有子进程 + 无 transcript 输出」是**结构形态**不是挂死信号；
+        //   误杀已 commit 待收尾的 worker 的损失（战报丢失、交付缺件）远大于多等一个
+        //   idle 周期的成本（实证 task_1798356266188_11：+20min 拍把刚 commit 完正要写
+        //   战报的 worker 判死）。
+        //
+        //   口径（红线不松）：
+        //     - **只分流「有活跃子进程」这一档**：`evidenceChildren === 0` 时不进本段，
+        //       老封顶逻辑（静默预算／连豁上限／车道预算到顶必杀）原语义一字不动；
+        //     - 忙树顺延已在上面优先裁决：busy>0 的拍不落进本段，审计文案两路分明；
+        //     - 本段**只覆盖探活判活的拍**：探活失败（aliveBy === null）⇒ 走下面的真静默
+        //       收尸，R2 不拦它 —— 「子进程在场」救不了「双条件已成立」的真挂死；
+        //     - 墙钟合同超时（spawn 的 timeoutMs）仍是最终兜底，不因本段受影响；
+        //     - 顺延审计照旧：日志行 + `onIdleCheck` 回执照报 activeChildren 数与豁免
+        //       动作（「为什么没杀」可诊断）。
+        if (evidenceChildren >= 1 && capTopped) {
+          idleExemptStreak += 1;
+          if (idleDeferralStartedAt === null) idleDeferralStartedAt = Date.now();
+          logger(
+            `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：活跃子进程在场 ` +
+              `（${evidenceChildren} 个，静默超帽不判死）—— 豁免顺延，顺延下一个 idle 周期 ` +
+              `（探活判活：${formatLivenessAssessment(liveness)}；硬顶与真静默收尸均不进；` +
+              `墙钟 timeoutMs 仍是最终兜底；累计静默 ${Math.round(silenceMs)}ms；` +
+              `连续豁免 ${idleExemptStreak}/${IDLE_EXEMPTION_MAX_CONSECUTIVE}；子代理还在干活，等它收尾）`
           );
           reportIdleCheck('exempt', liveness);
           restartIdleWindow();

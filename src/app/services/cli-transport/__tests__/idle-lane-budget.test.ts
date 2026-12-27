@@ -4,9 +4,11 @@
  * ============ 钉住的三条（brief §2 D2）============
  *   ① **缓冲型通道 + 进程树活 ⇒ 顺延不杀**：命中车道画像的 spawn 走**车道体制**
  *     （唯一封顶 = 顺延总时长预算）—— 缺省体制里第 3 拍强收的连豁上限与 4×窗静默预算
- *     都不在车道体制内生效；预算没到顶就不杀，直到新预算上限；
- *   ② **预算到顶仍必杀**（红线不松）：车道体制的封顶到点照发 idle_timeout ——
- *     判死只推迟不取消，杀的能力从不让渡；
+ *     都不在车道体制内生效。
+ *     R2（task_1798363695469_36）叠加口径：**活跃子进程在场 ⇒ 静默超帽一律顺延**
+ *     —— 车道预算到顶也不再杀有子进程的 run（唯一兜底是 spawn 的 timeoutMs 墙钟）；
+ *   ② **零子进程 + 车道预算到顶仍必杀**（红线不松）：R2 只分流「有活跃子进程」一档，
+ *     名下没子进程的 run 封顶到点照发 idle_timeout —— 判死只推迟不取消；
  *   ③ **无车道画像 ⇒ 缺省行为逐字节不变**：不注入 `laneIdleProfileFor`（或钩子给不出
  *     预算）时，既有豁免封顶（静默预算 4×窗 + 连豁上限 2 次 / 顺延 2×窗）原样生效 ——
  *     同一夹具在缺省体制下第 3 拍强收（与 idle-liveness-probe.test.ts 的口径互为印证）。
@@ -20,6 +22,7 @@ import { createCliTransport } from '../runtime';
 import type {
   ChildProcessActivityProbe,
   IdleCheckInfo,
+  SessionEventLivenessProbe,
   TransportEvent,
   WorkspaceGitActivity,
 } from '../transport';
@@ -59,7 +62,7 @@ const ASSISTANT_LINE = JSON.stringify({
 // ============================================================================
 
 describe('runtime：车道豁免预算 —— 预算内顺延不杀', () => {
-  test('进程树判活 + 大预算：跨过缺省体制的连豁上限（第 3 拍）仍不杀，直到预算上限', async () => {
+  test('进程树判活 + 大预算：跨过缺省体制的连豁上限（第 3 拍）仍不杀（R2：预算到顶也不杀有子进程的 run）', async () => {
     const fake = createFakeProcessFactory({ autoClose: false, pid: 424270 });
     const transport = createCliTransport(createClaudeAdapter(), {
       factory: fake.factory,
@@ -78,8 +81,9 @@ describe('runtime：车道豁免预算 —— 预算内顺延不杀', () => {
     await jest.advanceTimersByTimeAsync(90);
     expect(fake.kills).toEqual([]);
 
-    // 再跨过静默预算（4×窗 = 120ms）也照样不杀 —— 车道体制里它不是封顶。
-    await jest.advanceTimersByTimeAsync(90);
+    // 再跨过静默预算（4×窗 = 120ms）与车道预算（300ms）也照样不杀 ——
+    //   车道体制里它不是封顶；R2 起预算到顶也不再收「有活跃子进程」的 run。
+    await jest.advanceTimersByTimeAsync(210);
     expect(fake.kills).toEqual([]);
 
     // worker 出声 + 正常退出 ⇒ 终局是 done，不是 idle_timeout。
@@ -96,11 +100,23 @@ describe('runtime：车道豁免预算 —— 预算内顺延不杀', () => {
 // ============================================================================
 
 describe('runtime：车道豁免预算 —— 到顶必杀', () => {
-  test('顺延总时长到车道预算：哪怕探活仍判活，也照发 idle_timeout', async () => {
+  test('零子进程 + 顺延总时长到车道预算：②级判活的静默照发 idle_timeout', async () => {
     const fake = createFakeProcessFactory({ autoClose: false, pid: 424271 });
+    // 名下**零子进程**（①级判死），活性证据只剩②级会话事件流 —— R2 只分流
+    //   「有活跃子进程」一档，这一形态封顶到顶照样必杀（红线不松）。
+    const probe: ChildProcessActivityProbe = () => ({
+      rootAlive: true,
+      activeChildren: 0,
+      productiveChildren: 0,
+    });
+    const sessionEventProbe: SessionEventLivenessProbe = () => ({
+      lastEventAtMs: Date.now(),
+      source: 'test-session-events',
+    });
     const transport = createCliTransport(createClaudeAdapter(), {
       factory: fake.factory,
-      childProcessActivityProbe: productiveTreeProbe, // 进程树一直判活
+      childProcessActivityProbe: probe,
+      sessionEventLivenessProbe: sessionEventProbe,
       laneIdleProfileFor: () => 60, // 预算 = 2 × 窗口
     });
 
@@ -109,6 +125,9 @@ describe('runtime：车道豁免预算 —— 到顶必杀', () => {
       transport.spawn('预算到顶必收', { timeoutMs: 60_000, idleTimeoutMs: 30 })
     );
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是车道预算封顶本身）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     // 第 1、2 拍：豁免记账 0ms / 30ms，都 < 60ms 预算 ⇒ 顺延。
     await jest.advanceTimersByTimeAsync(60);
@@ -119,8 +138,9 @@ describe('runtime：车道豁免预算 —— 到顶必杀', () => {
     expect(fake.kills).toEqual(['SIGTERM']);
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 事件流 = 夹具产出的一行 + 终局 idle_timeout。
+    expect(events).toHaveLength(2);
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 });
 
@@ -129,11 +149,23 @@ describe('runtime：车道豁免预算 —— 到顶必杀', () => {
 // ============================================================================
 
 describe('runtime：无车道画像 —— 缺省豁免封顶逐字不变', () => {
-  test('不注入 laneIdleProfileFor：同一夹具在缺省体制下第 3 拍强收（连豁上限 2）', async () => {
+  test('零子进程 + ②级判活：缺省体制下第 3 拍强收（连豁上限 2 —— R2 不拦无子进程形态）', async () => {
     const fake = createFakeProcessFactory({ autoClose: false, pid: 424272 });
+    // 名下零子进程（①级判死），活性证据只剩②级会话事件流 —— R2 只分流「有活跃
+    //   子进程」一档，这一形态的缺省封顶（连豁上限）逐字不变。
+    const probe: ChildProcessActivityProbe = () => ({
+      rootAlive: true,
+      activeChildren: 0,
+      productiveChildren: 0,
+    });
+    const sessionEventProbe: SessionEventLivenessProbe = () => ({
+      lastEventAtMs: Date.now(),
+      source: 'test-session-events',
+    });
     const transport = createCliTransport(createClaudeAdapter(), {
       factory: fake.factory,
-      childProcessActivityProbe: productiveTreeProbe,
+      childProcessActivityProbe: probe,
+      sessionEventLivenessProbe: sessionEventProbe,
       // 不注入 laneIdleProfileFor —— 与本单之前完全相同的装配。
     });
 
@@ -150,8 +182,8 @@ describe('runtime：无车道画像 —— 缺省豁免封顶逐字不变', () =
     await jest.advanceTimersByTimeAsync(60);
     expect(fake.kills).toEqual([]);
 
-    // 第 3 拍：夹具带 productiveChildren（graded）⇒ capApplies=true，连豁 2 次到上限
-    //   ⇒ 强收 —— 这正是六连死的判死形态（车道体制才会把这一拍救回来，见 ①）。
+    // 第 3 拍：capApplies=true（②级判活），连豁 2 次到上限 ⇒ 强收 —— 无子进程形态
+    //   的既有封顶逐字不变（有子进程的形态 R2 起一律顺延，见 ① 与 busy-deferral 套件）。
     await jest.advanceTimersByTimeAsync(30);
     expect(fake.kills).toEqual(['SIGTERM']);
 
@@ -161,35 +193,59 @@ describe('runtime：无车道画像 —— 缺省豁免封顶逐字不变', () =
   });
 
   test('钩子给不出预算（undefined / 非法值 / 抛错）⇒ 回落缺省体制，不崩 spawn', async () => {
+    // 缺省体制口径的形态：零子进程（①级判死）+ ②级判活 + 有产出 ⇒ 既有封顶照旧生效
+    //   （连豁 2 次 → 第 3 拍强收）—— R2 不拦这一形态（活跃子进程不在场）。
+    const probe: ChildProcessActivityProbe = () => ({
+      rootAlive: true,
+      activeChildren: 0,
+      productiveChildren: 0,
+    });
+    const sessionEventProbe: SessionEventLivenessProbe = () => ({
+      lastEventAtMs: Date.now(),
+      source: 'test-session-events',
+    });
     for (const profile of [undefined, null, 0, -5, Number.NaN] as const) {
       const fake = createFakeProcessFactory({ autoClose: false, pid: 424273 });
       const transport = createCliTransport(createClaudeAdapter(), {
         factory: fake.factory,
-        childProcessActivityProbe: productiveTreeProbe,
+        childProcessActivityProbe: probe,
+        sessionEventLivenessProbe: sessionEventProbe,
         laneIdleProfileFor: () => profile as number | undefined,
       });
-      const events: readonly TransportEvent[] = await collect(
+      jest.useFakeTimers();
+      const pumping = collect(
         transport.spawn('非法预算回落', { timeoutMs: 5_000, idleTimeoutMs: 25 })
       );
-      // 缺省体制：探活判活（进程树）⇒ 顺延到静默预算（4×25=100ms）才收。
+      await spinUntil(() => fake.calls.length === 1);
+      fake.pushStdout(ASSISTANT_LINE);
+      await jest.advanceTimersByTimeAsync(0);
+      // 缺省体制：探活判活（②级）⇒ 连豁上限（2 次）第 3 拍强收 —— 回落语义逐字不变。
+      await jest.advanceTimersByTimeAsync(75);
       expect(fake.kills).toEqual(['SIGTERM']);
-      expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+      const events: readonly TransportEvent[] = await pumping;
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
+      jest.useRealTimers();
     }
 
     // 钩子抛错：按「没有车道画像」处理，spawn 链照常走完。
     const fake = createFakeProcessFactory({ autoClose: false, pid: 424274 });
     const transport = createCliTransport(createClaudeAdapter(), {
       factory: fake.factory,
-      childProcessActivityProbe: productiveTreeProbe,
+      childProcessActivityProbe: probe,
+      sessionEventLivenessProbe: sessionEventProbe,
       laneIdleProfileFor: () => {
         throw new Error('车道表炸了');
       },
     });
-    const events: readonly TransportEvent[] = await collect(
-      transport.spawn('钩子炸了', { timeoutMs: 5_000, idleTimeoutMs: 25 })
-    );
+    jest.useFakeTimers();
+    const pumping = collect(transport.spawn('钩子炸了', { timeoutMs: 5_000, idleTimeoutMs: 25 }));
+    await spinUntil(() => fake.calls.length === 1);
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
+    await jest.advanceTimersByTimeAsync(75);
     expect(fake.kills).toEqual(['SIGTERM']);
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    const events: readonly TransportEvent[] = await pumping;
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 });
 
@@ -264,12 +320,14 @@ describe('runtime：陈旧提交分支 —— 转入探活裁决，不在分支�
     expect(logs.slice(staleIndex + 1).some((line) => line.includes('顺延等待'))).toBe(true);
     expect(receipts.at(-1)).toMatchObject({ action: 'exempt' });
 
-    // —— 守卫 ④：杀的能力从不让渡 —— 车道预算到顶仍必杀，
-    //   而那一刀发生在**探活裁决**里（顺延总时长 300ms ≥ 车道预算 300ms），不在陈旧分支上。
-    await jest.advanceTimersByTimeAsync(300);
+    // —— 守卫 ④：杀的能力从不让渡，但兜底换挡 —— R2（task_1798363695469_36）起
+    //   活跃子进程在场 ⇒ 各体制预算到顶也一律顺延；本形态 productiveTreeProbe 名下
+    //   有产出型子进程 ⇒ 车道预算 / 静默预算 / 连豁上限全都只顺延不杀，
+    //   唯一兜底是 spawn 的 timeoutMs 墙钟（终局分类 timeout，判死只推迟不取消）。
+    await jest.advanceTimersByTimeAsync(60_000 - 150);
     expect(fake.kills).toEqual(['SIGTERM']);
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
   });
 });
