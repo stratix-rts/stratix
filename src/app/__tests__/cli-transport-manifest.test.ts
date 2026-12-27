@@ -479,12 +479,23 @@ describe('Claude 2.1.337 合同：stream-json 机器事件 / result 信封 / 模
 // ============================================================================
 
 describe('其余四家 Manifest：documented / unknown 不冒充 verified', () => {
-  test('codex：无本任务真实证据 ⇒ drivability/session documented、model/vision unknown', () => {
+  test('codex：drivability/machineEvents/session 仍 documented、model/vision unknown；finalStructuredOutput 因 S3 真机样例升 verified', () => {
     const manifest = manifestForKind('codex');
     expect(manifest.capabilities.drivability.status).toBe('documented');
     expect(manifest.capabilities.machineEvents.status).toBe('documented');
     expect(manifest.capabilities.session.status).toBe('documented');
-    expect(manifest.capabilities.finalStructuredOutput.status).toBe('documented');
+    // @since task_1798355196938_8：codex 0.179.0 `--output-schema` 真机成功回合样例入仓
+    //   （__fixtures__/task-1797916649390_17/）⇒ finalStructuredOutput 由 documented 升 verified
+    //   （**唯一一处**因本单而改的既有断言）。证据必须钉到那份真机样例 + 重放它的守卫测试；
+    //   结构化结果位置 = agent_message 正文 JSON（无 result 信封）。
+    expect(manifest.capabilities.finalStructuredOutput.status).toBe('verified');
+    expect(manifest.capabilities.finalStructuredOutput.evidence).toContain(
+      'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-turn.jsonl'
+    );
+    expect(manifest.capabilities.finalStructuredOutput.evidence).toContain(
+      'src/app/__tests__/cli-transport-response-schema-p0.test.ts'
+    );
+    expect(manifest.capabilities.finalStructuredOutput.note ?? '').toContain('agent_message');
     expect(manifest.capabilities.model.status).toBe('unknown');
     expect(manifest.capabilities.vision.status).toBe('unknown');
     expect(manifest.auth.status).toBe('unknown');
