@@ -27,7 +27,10 @@
  * ── 起停纪律（与 boot.ts 既有周期节点同一手法）──────────────────────────────────
  *   - start() 幂等；起即采一行**开机基线**（不等第一个周期 —— 基线是「涨了多少」的原点）；
  *   - 定时器 unref（不吊住进程退出）；stop() 幂等、清定时器（不留悬垂句柄）；停后再起 ⇒ 新基线；
- *   - intervalMs <= 0（或非有限数）⇒ 只采基线、不起定时器（与保留工作区回收 `intervalMs: 0` 同语义）。
+ *   - intervalMs <= 0 ⇒ 只采基线、不起定时器（与保留工作区回收 `intervalMs: 0` 同语义）；
+ *   - intervalMs 非有限（NaN / Infinity）⇒ 回缺省 300_000；intervalMs > Node 定时器上限（2^31-1
+ *     毫秒）⇒ 夹到上限 —— 两者都**绝不原样交给 setInterval**：Node 对超限 / Infinity 的延迟一律
+ *     **回落成 1ms**（一拍 1 行的日志热循环），且一个坏参数不该让遥测静默停摆。
  *
  * 禁止事项：
  *   1. 遥测不许成为新的崩溃源 —— 一拍里的任何抛错都接住、降成一行 warn（定时器回调里的未捕获
@@ -42,6 +45,13 @@ export const MEMORY_TELEMETRY_INTERVAL_DEFAULT_MS = 300_000;
 
 /** RSS 升格阈值缺省值（字节）：4 GiB（票面口径：网关本体超过它就该被看见）。 */
 export const MEMORY_TELEMETRY_RSS_WARN_DEFAULT_BYTES = 4_294_967_296;
+
+/**
+ * Node 定时器延迟上限（毫秒）：setInterval 的延迟是 32 位有符号整数，超出（含 Infinity / NaN）
+ *   一律被 Node **回落成 1ms**（TimeoutOverflowWarning）⇒ 遥测周期若原样透传，一拍 1 行日志热循环。
+ *   故周期一律先夹到本上限再交给 setInterval。
+ */
+export const MEMORY_TELEMETRY_MAX_INTERVAL_MS = 2_147_483_647;
 
 /** 行的 grep / jq 锚点（`grep -F '"kind":"memory-telemetry"'`）。 */
 export const MEMORY_TELEMETRY_LINE_KIND = 'memory-telemetry';
@@ -61,8 +71,8 @@ export interface MemoryTelemetryCounter {
 export interface MemoryTelemetrySample {
   readonly kind: typeof MEMORY_TELEMETRY_LINE_KIND;
   readonly level: MemoryTelemetryLevel;
-  /** 采样时刻（ISO-8601，UTC）。 */
-  readonly at: string;
+  /** 采样时刻（ISO-8601，UTC）；注入时钟坏了 ⇒ null（形状不许漂，值可以缺）。 */
+  readonly at: string | null;
   readonly pid: number;
   /** 进程 uptime（毫秒，取整）—— 与 systemd 的「跑了多久」同一把尺。 */
   readonly uptimeMs: number;
@@ -84,7 +94,11 @@ export interface MemoryTelemetrySink {
 }
 
 export interface MemoryTelemetryOptions {
-  /** 采样周期（毫秒）；缺省 300_000；`<= 0`（或非有限数）= 只采开机基线、不起定时器。 */
+  /**
+   * 采样周期（毫秒）；缺省 300_000；`<= 0` = 只采开机基线、不起定时器；
+   * 非有限数 ⇒ 回缺省；超 Node 定时器上限（2^31-1）⇒ 夹到上限
+   *   （setInterval 对超限 / Infinity 延迟会回落成 1ms ⇒ 日志热循环）。
+   */
   readonly intervalMs?: number;
   /** RSS 升格阈值（字节）；缺省 4 GiB；非有限数 / 负数回缺省（不让一个坏参数静默关掉升格）。 */
   readonly rssWarnBytes?: number;
@@ -114,7 +128,7 @@ export interface MemoryTelemetry {
 interface MemoryTelemetryFailureLine {
   readonly kind: typeof MEMORY_TELEMETRY_LINE_KIND;
   readonly level: 'warn';
-  readonly at: string;
+  readonly at: string | null;
   readonly error: string;
 }
 
@@ -130,7 +144,21 @@ const DEFAULT_SINK: MemoryTelemetrySink = {
  *   生产链路上没法制造「RSS 超过 4 GiB」那一刻，也不能为测试真等 5 分钟。
  */
 export function createMemoryTelemetry(options: MemoryTelemetryOptions = {}): MemoryTelemetry {
-  const intervalMs = options.intervalMs ?? MEMORY_TELEMETRY_INTERVAL_DEFAULT_MS;
+  const requestedIntervalMs = options.intervalMs ?? MEMORY_TELEMETRY_INTERVAL_DEFAULT_MS;
+  // 周期解析三档（why 与阈值坏值回缺省同一口径 —— 坏参数不许**静默关掉遥测**）：
+  //   ① 非有限数（NaN / ±Infinity）⇒ 回缺省 300_000：
+  //      why 不用「回缺省」以外的口径：Infinity 原样进 setInterval，Node 会回落成 **1ms**
+  //      ⇒ 每毫秒一行 JSON 日志 ⇒ 日志热循环 + CPU 打满（观测件自己成了噪声源，比没观测更糟）；
+  //      而「静默只采基线」同样不可取 —— 配置写错就让遥测悄悄停摆，正是本单事故（没遥测 ⇒ 事后只有
+  //      一个峰值数）的翻版。
+  //   ② 有限且 > 0 ⇒ 夹到 Node 定时器上限（2^31-1）：同样是超限回落成 1ms 的坑。
+  //   ③ 有限且 <= 0 ⇒ **显式**只要基线（不起定时器）：与保留工作区回收 `intervalMs: 0` 同语义，
+  //      是有意为之的降级开关，不是坏参数 ⇒ 照旧照办。
+  const intervalMs = !Number.isFinite(requestedIntervalMs)
+    ? MEMORY_TELEMETRY_INTERVAL_DEFAULT_MS
+    : requestedIntervalMs <= 0
+      ? requestedIntervalMs
+      : Math.min(requestedIntervalMs, MEMORY_TELEMETRY_MAX_INTERVAL_MS);
   const requestedWarnBytes = options.rssWarnBytes ?? MEMORY_TELEMETRY_RSS_WARN_DEFAULT_BYTES;
   const rssWarnBytes =
     Number.isFinite(requestedWarnBytes) && requestedWarnBytes >= 0
@@ -143,10 +171,17 @@ export function createMemoryTelemetry(options: MemoryTelemetryOptions = {}): Mem
   let started = false;
   let timer: ReturnType<typeof setInterval> | null = null;
 
-  /** 取一拍：内存读口 + 各计数读口 → 采样对象（升格裁决在这一拍，不缓存上一拍）。不写出。 */
+  /**
+   * 取一拍：内存读口 + 各计数读口 → 采样对象（升格裁决在这一拍，不缓存上一拍）。不写出。
+   *
+   * why 时间戳单独兜住：`new Date(now()).toISOString()` 在 now 返回非法值（NaN / 超范围）时
+   *   抛 RangeError（Invalid time value）。旧写法让它裸奔在 collect 里 ⇒ 一拍直接抛出 ⇒
+   *   降级行也用同一个坏时钟 ⇒ 降级行自己再抛 ⇒ 定时器回调里出现未捕获异常 ⇒ **杀掉网关进程**。
+   *   故这里降级成「时间戳写 null」：宁可这一拍少一个时间字段，也不许把观测件变成崩溃源。
+   */
   const collect = (): MemoryTelemetrySample => {
     const usage = readMemoryUsage();
-    const at = new Date(now()).toISOString();
+    const at = safeTimestamp();
     const counted: Record<string, number | null> = {};
     for (const counter of counters) {
       try {
@@ -173,6 +208,20 @@ export function createMemoryTelemetry(options: MemoryTelemetryOptions = {}): Mem
     };
   };
 
+  /**
+   * 安全时间戳：注入的时钟坏了（抛错 / 非法值）⇒ 记 null，绝不让采样因「打时间戳」失败。
+   *   why 记 null 而不是省略字段：字段在不在由 schema 定，时间值坏掉只该让**值**缺，形状不许漂。
+   */
+  const safeTimestamp = (): string | null => {
+    try {
+      const date = new Date(now());
+      const iso = date.toISOString();
+      return Number.isNaN(date.getTime()) ? null : iso;
+    } catch {
+      return null;
+    }
+  };
+
   /** 写出一拍（按采样自带的级别分流）。 */
   const emit = (snapshot: MemoryTelemetrySample): void => {
     const line = JSON.stringify(snapshot);
@@ -180,18 +229,26 @@ export function createMemoryTelemetry(options: MemoryTelemetryOptions = {}): Mem
     else sink.info(line);
   };
 
-  /** 一拍失败 ⇒ 降成一行 warn；输出口自己坏了 ⇒ 没有第二条路可报，吞掉（不许杀进程）。 */
+  /**
+   * 一拍失败 ⇒ 降成一行 warn；输出口自己坏了 ⇒ 没有第二条路可报，吞掉（不许杀进程）。
+   *
+   * why 整段裹在 try 里（而不是只裹 sink.warn）：时间戳也是 `now()` 算出来的 —— 时钟一旦坏了
+   *   （now 抛错 / 返回非法 Date），`new Date(now()).toISOString()` 自己就会抛 RangeError
+   *   「Invalid time value」。旧写法把这一行放在 try 之外 ⇒ 降级路径自己再抛一次
+   *   ⇒ 定时器回调里出现未捕获异常 ⇒ **直接杀死网关进程** —— 那正是本单要观测的事故的翻版。
+   */
   const emitFailure = (error: unknown): void => {
-    const line: MemoryTelemetryFailureLine = {
-      kind: MEMORY_TELEMETRY_LINE_KIND,
-      level: 'warn',
-      at: new Date(now()).toISOString(),
-      error: error instanceof Error ? error.message : String(error),
-    };
     try {
+      const line: MemoryTelemetryFailureLine = {
+        kind: MEMORY_TELEMETRY_LINE_KIND,
+        level: 'warn',
+        at: safeTimestamp(),
+        error: error instanceof Error ? error.message : String(error),
+      };
       sink.warn(JSON.stringify(line));
     } catch {
-      // 日志口自己抛了：无处可报。遥测的职责是观测，不是把网关拖下水。
+      // 降级行自己也造不出来（时钟坏了 / 日志口抛了）：无处可报。
+      // 遥测的职责是观测，不是把网关拖下水。
     }
   };
 
@@ -206,7 +263,13 @@ export function createMemoryTelemetry(options: MemoryTelemetryOptions = {}): Mem
     try {
       sample();
     } catch (error) {
-      emitFailure(error);
+      // 双层保险：emitFailure 内部已自带 try（时钟坏了也不许再抛）—— 这里再兜一层，
+      //   保证「定时器回调里绝不出现未捕获异常」这条硬约束不依赖下游实现细节。
+      try {
+        emitFailure(error);
+      } catch {
+        // 兜底也失败：无处可报，吞掉（绝不许杀掉网关）。
+      }
     }
   };
 

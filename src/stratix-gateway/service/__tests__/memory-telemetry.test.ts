@@ -22,6 +22,7 @@ import {
   createMemoryTelemetry,
   MEMORY_TELEMETRY_INTERVAL_DEFAULT_MS,
   MEMORY_TELEMETRY_LINE_KIND,
+  MEMORY_TELEMETRY_MAX_INTERVAL_MS,
   MEMORY_TELEMETRY_RSS_WARN_DEFAULT_BYTES,
   type MemoryTelemetrySink,
 } from '../memory-telemetry';
@@ -300,6 +301,70 @@ describe('网关周期内存遥测（memory-telemetry）', () => {
       expect(captured.lines.info).toHaveLength(1);
       expect(JSON.parse(captured.lines.info[0])).toMatchObject({ rss: 1_000, counters: { worldTasks: 1 } });
       telemetry.stop();
+    });
+
+    it('坏周期（Infinity / NaN / 超上限）⇒ 不许变成 1ms 日志热循环（Node 对超限延迟回落成 1ms）', () => {
+      // why 这条钉死：setInterval(fn, Infinity) 在 Node 里被回落成 **1ms**（TimeoutOverflowWarning）
+      //   ⇒ 每毫秒一行 JSON ⇒ 日志热循环 + CPU 打满 —— 观测件自己成了噪声源。
+      for (const bad of [Number.POSITIVE_INFINITY, Number.NaN]) {
+        const lines = capturingSink();
+        const telemetry = createMemoryTelemetry({
+          intervalMs: bad,
+          readMemoryUsage: () => usageOf(1),
+          sink: lines.sink,
+        });
+        // 坏周期 ⇒ 回缺省 300_000（与坏阈值回缺省同一口径：坏参数不许静默关掉遥测）。
+        expect(telemetry.intervalMs).toBe(MEMORY_TELEMETRY_INTERVAL_DEFAULT_MS);
+        telemetry.start();
+        expect(lines.lines.info).toHaveLength(1); // 只有开机基线
+        // 走 1ms ⇒ 该拍早该出很多行；走缺省 300s ⇒ 一行都不多。
+        jest.advanceTimersByTime(1_000);
+        expect(lines.lines.info).toHaveLength(1);
+        telemetry.stop();
+      }
+
+      // 有限但超 Node 定时器上限 ⇒ 夹到上限（同样不许回落成 1ms）。
+      const lines = capturingSink();
+      const telemetry = createMemoryTelemetry({
+        intervalMs: MEMORY_TELEMETRY_MAX_INTERVAL_MS + 1_000,
+        readMemoryUsage: () => usageOf(1),
+        sink: lines.sink,
+      });
+      expect(telemetry.intervalMs).toBe(MEMORY_TELEMETRY_MAX_INTERVAL_MS);
+      telemetry.start();
+      jest.advanceTimersByTime(1_000);
+      expect(lines.lines.info).toHaveLength(1);
+      telemetry.stop();
+    });
+
+    it('坏时钟（now 抛错 / 返回非法日期）⇒ 不抛、不杀进程；时间戳记 null 而非让整拍崩掉', () => {
+      // why 这条钉死：时间戳也是 now() 算的 —— 时钟坏了若让 toISOString 裸奔，
+      //   降级行自己也会抛 ⇒ 定时器回调里出现未捕获异常 ⇒ **直接杀掉网关进程**。
+      const throwingClock = createMemoryTelemetry({
+        intervalMs: 1_000,
+        readMemoryUsage: () => usageOf(1_000),
+        now: () => {
+          throw new Error('钟坏了');
+        },
+        sink: captured.sink,
+      });
+      expect(() => throwingClock.start()).not.toThrow();
+      expect(captured.lines.info).toHaveLength(1);
+      // 采样照出，只是时间戳缺（形状不漂）。
+      expect(JSON.parse(captured.lines.info[0])).toMatchObject({ rss: 1_000, at: null });
+      expect(() => jest.advanceTimersByTime(1_000)).not.toThrow();
+      throwingClock.stop();
+
+      // 非法日期（NaN）⇒ toISOString 会抛 RangeError（Invalid time value）—— 同样不许外泄。
+      const invalidClock = createMemoryTelemetry({
+        intervalMs: 1_000,
+        readMemoryUsage: () => usageOf(1_000),
+        now: () => Number.NaN,
+        sink: captured.sink,
+      });
+      expect(() => invalidClock.start()).not.toThrow();
+      expect(JSON.parse(captured.lines.info[1])).toMatchObject({ rss: 1_000, at: null });
+      invalidClock.stop();
     });
 
     it('输出口自己抛了 ⇒ 吞掉不抛（无处可报，也不许把网关拖下水）', () => {

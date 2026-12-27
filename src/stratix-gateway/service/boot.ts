@@ -20,7 +20,8 @@
  *   ② 世界态恢复（A4）：角色档案从库里回来 → 写进同一份 store（MCP 立刻见真世界态）；
  *   ③ agent 探测（A4，后台）：detectedAgents 逐条进 store → 执行环的出队守门才认得出
  *      「这个 CLI 装了没」——放最后是因为它最慢（最坏 11×10s），不该挡住 boot；
- *   ④-b 网关周期内存遥测（@since task_1798397072645_9 · SPEC m16）：排在装配末尾 —— 基线行要反映
+ *   ④-b 网关周期内存遥测（@since task_1798397827376_14 · SPEC m16，续跑自 task_1798397072645_9 WIP）：
+ *      排在装配末尾 —— 基线行要反映
  *      **装完之后**的进程；stop 序列里最先停（逆序起停，不留悬垂定时器）。
  *
  * @since v3.43（task_080 / service-split A4）。
@@ -1838,7 +1839,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   //   独立 cgroup，被杀的是网关本体 —— 而服务单元没有任何周期性内存构成遥测，只剩事后一个峰值数。
   // 本面只观测不处置：每周期一行（RSS + heap + 可归因子系统计数），超阈值升格 warn；根治另立单。
   // why 排在装配末尾、stop 序列最前：基线行要反映**装完之后**的进程；逆序起停 ⇒ 最后起的最先停。
-  // 可归因子系统计数（全部是网关内存里**正在维护**的集合，各条落点见 reports/weak-model/task_1798397072645_9.md）：
+  // 可归因子系统计数（全部是网关内存里**正在维护**的集合，各条落点见 reports/weak-model/task_1798397827376_14.md）：
   //   - driverRegistryEntries：驱动者注册表（app/services/task-driver.ts 的 states Map，经 list() 读条数）；
   //   - worldMissions / worldTasks / worldSessions：世界态里随广播全量走的三条集合（core store 快照）；
   //   - missionCheckpoints：编组任务检查点链总长（append-only、按 MAX_MISSION_CHECKPOINTS 截尾）。
