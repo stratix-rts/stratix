@@ -14,14 +14,14 @@
  *   ③ 组合根接线守卫：执行体在场探针必须挂进**两个** MCP 宿主（公共端点 + 副驾端点）——
  *      探针缺席 ⇒ 事实恒「判不了」⇒ ① 整路不生效（这正是上轮的接线缺口）。
  *
- * 判据只有引擎那一份（@stratix/task-engine 的 `classifyExecutionSite` /
+ * 判据只有引擎那一份（@stratix-rts/task-engine 的 `classifyExecutionSite` /
  *   `isOrphanSettlementEligible`）；本文件只喂事实、走真实工具收口（core 任务写面）。
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { ORPHAN_EXECUTION_FAILURE_CODE, ORPHAN_EXECUTION_FAILURE_PREFIX, taskFailureCode } from '@stratix/task-engine';
+import { ORPHAN_EXECUTION_FAILURE_CODE, ORPHAN_EXECUTION_FAILURE_PREFIX, taskFailureCode } from '@stratix-rts/task-engine';
 
 import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';

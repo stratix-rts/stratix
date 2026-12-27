@@ -145,7 +145,7 @@ $ git diff --stat origin/master..HEAD
 3. **`at` 的来源**：`TaskSteerOutcome` 的受理分支**没有**时间戳，故 `at` 取工具回执时刻（`Date.now()`），不是受理那一刻的权威时钟；审计 `steer.jsonl` 里的 `at` 才是受理时刻。
 4. **错误码目录位置**：`task_not_steerable` 放在 `task_not_cancellable` 之后（语义分组），**没有**贴 `internal_error` —— 因为 `pull-result.test.ts` 的段序钉子要求 `fanout_blocked` 紧贴 `internal_error` 之前；两处都排 `internal_error` 之前，满足派单「插在 internal_error 之前」的要求。
 5. **`resume` / `restart` 的通道实测边界**：claude-code 通道流式回报会话 id（可 resume），openclaw 通道运行中只能走 restart；**codex / opencode 的续接未实测**，规范里只写「未实测、不写支持」，没写「支持」。
-6. **环境偏差（不是代码问题）**：本 worktree 的 `node_modules` 是指向主检出 `node_modules` 的软链，其中 `@stratix/task-engine` 指向主检出的**陈旧 dist**（12-07 构建，缺 S1 的 `referenceFiles`）⇒ 开工时 `npm run typecheck` 报两处 `src/core/task/manager.ts` 的 `referenceFiles` 不存在（**与本单无关**，基线即红）。本单**没有动主检出的任何文件**，改为在本 worktree 内把 `node_modules` 换成「顶层条目软链到共享 node_modules + `@stratix/task-engine` 指向本 worktree 的 `packages/task-engine`」的形态（`packages/task-engine/dist` 由 `npm run typecheck` 自带构建刷新）⇒ 三条 typecheck 全绿。原软链备份在 `/tmp/steer-s3_shared_node_modules_link`（未留在仓内，`git status` 干净）。
+6. **环境偏差（不是代码问题）**：本 worktree 的 `node_modules` 是指向主检出 `node_modules` 的软链，其中 `@stratix-rts/task-engine` 指向主检出的**陈旧 dist**（12-07 构建，缺 S1 的 `referenceFiles`）⇒ 开工时 `npm run typecheck` 报两处 `src/core/task/manager.ts` 的 `referenceFiles` 不存在（**与本单无关**，基线即红）。本单**没有动主检出的任何文件**，改为在本 worktree 内把 `node_modules` 换成「顶层条目软链到共享 node_modules + `@stratix-rts/task-engine` 指向本 worktree 的 `packages/task-engine`」的形态（`packages/task-engine/dist` 由 `npm run typecheck` 自带构建刷新）⇒ 三条 typecheck 全绿。原软链备份在 `/tmp/steer-s3_shared_node_modules_link`（未留在仓内，`git status` 干净）。
 
 ---
 
@@ -198,10 +198,10 @@ SPEC 白名单漏了 **5 个必要同步点**。R1 报告 §3 第 3/4/5 条已�
 
 ### R2.5 环境偏差（与 R1 同款，本 worktree 复现；**非代码问题**）
 
-本 worktree 的 `node_modules` 同样是「指向共享 node_modules 的软链」，其 `@stratix/task-engine` 指向**共享检出的陈旧 dist**（构建于 12-11 23:41，缺 S1 的 `referenceFiles`）⇒ 开工首跑 `npm run typecheck` 报两处 `src/core/task/manager.ts` 的 `'referenceFiles' does not exist`（**与本单无关**，`git show faf0cf12 --stat` 可见 manager.ts 未被 R1 碰过）。
+本 worktree 的 `node_modules` 同样是「指向共享 node_modules 的软链」，其 `@stratix-rts/task-engine` 指向**共享检出的陈旧 dist**（构建于 12-11 23:41，缺 S1 的 `referenceFiles`）⇒ 开工首跑 `npm run typecheck` 报两处 `src/core/task/manager.ts` 的 `'referenceFiles' does not exist`（**与本单无关**，`git show faf0cf12 --stat` 可见 manager.ts 未被 R1 碰过）。
 
 - 共享检出（`/home/hotjp/Work/stratix-autopilot`）当前在 `52e920ff`，其 `packages/task-engine/src` **也没有** `referenceFiles` ⇒ **不能**用重建共享 dist 的方式绕过（会写出更旧的引擎）。
-- 处置（与 R1 同一手法）：在本 worktree 内把 `node_modules` 换成「顶层 721 条目软链到共享 node_modules + `@stratix/task-engine` 指向**本 worktree 的** `packages/task-engine`」的形态；`packages/task-engine/dist` 由 `npm run typecheck` 自带的 `build:task-engine` 刷新（本 worktree 源码含 `referenceFiles`）⇒ 三条 typecheck 全绿。
+- 处置（与 R1 同一手法）：在本 worktree 内把 `node_modules` 换成「顶层 721 条目软链到共享 node_modules + `@stratix-rts/task-engine` 指向**本 worktree 的** `packages/task-engine`」的形态；`packages/task-engine/dist` 由 `npm run typecheck` 自带的 `build:task-engine` 刷新（本 worktree 源码含 `referenceFiles`）⇒ 三条 typecheck 全绿。
 - **未改任何源码、未碰共享检出的文件**；`node_modules` 是仓外产物，`git status --short` 干净。
 
 ### R2.6 运行时与写范围

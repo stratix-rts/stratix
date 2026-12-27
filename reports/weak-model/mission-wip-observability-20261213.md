@@ -155,7 +155,7 @@ Tests: 4 failed, 5 passed, 9 total
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "..." && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 .../packages/task-engine/dist/build-manifest.json fingerprint=3850c0c0016c21c638f86a95d9764240cfb96a6357ef371b1fcafcf5ad494d5b files=9
@@ -213,7 +213,7 @@ $ git status --porcelain
 ```
 
 （`packages/task-engine/dist/` 是 `npm run typecheck` 生成的**烘焙产物**，`dist/` 已被 `.gitignore` 忽略，
-不入库、不构成对 `packages/**` 的改动。另外把 `node_modules/@stratix/task-engine` 的软链**指回本 worktree 的
+不入库、不构成对 `packages/**` 的改动。另外把 `node_modules/@stratix-rts/task-engine` 的软链**指回本 worktree 的
 `packages/task-engine`** 并就地重建了 dist —— 原软链指向别的 worktree（task_1797096446632_29）的旧 dist，
 typecheck 会读到别家的陈旧产物；这一改动只落在本 worktree 的 `node_modules` 里，不影响其它检出。）
 

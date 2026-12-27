@@ -85,9 +85,11 @@ function makeFixture(mutate: (manifest: RootManifest) => void, opts: { withBacke
     const source = path.join(root, 'packages', name, 'package.json');
     const content = fs.readFileSync(source, 'utf8');
     write(`packages/${name}/package.json`, content);
-    // 已安装形态：bundleDependencies 从 node_modules 取内容打包
-    write(`node_modules/@stratix/${name}/package.json`, content);
-    write(`node_modules/@stratix/${name}/dist/cjs/index.js`, '// 夹具：内嵌的仓内包产物\n');
+    // 已安装形态：bundleDependencies 从 node_modules 取内容打包。
+    // scope 按各包真名摆（12-27 改名后 contracts=@stratix、task-engine=@stratix-rts，不再同 scope）。
+    const installedName = (JSON.parse(content) as { name: string }).name;
+    write(`node_modules/${installedName}/package.json`, content);
+    write(`node_modules/${installedName}/dist/cjs/index.js`, '// 夹具：内嵌的仓内包产物\n');
   }
   // 门面文件（根 files 白名单点名要带的）
   write('bin/stratix.js', '#!/usr/bin/env node\n// 夹具：CLI 薄壳\n');

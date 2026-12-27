@@ -15,7 +15,7 @@
  *   ④ 读回（parseTeamGuardrailBlock —— 从世界态里的 brief 读回同一份合同）。
  *
  * ============ 默认值从哪来（不虚构）============
- *   · **在制品上限**：`DEFAULT_MISSION_WIP_LIMIT`（@stratix/task-engine）——
+ *   · **在制品上限**：`DEFAULT_MISSION_WIP_LIMIT`（@stratix-rts/task-engine）——
  *     全仓在制品口径的唯一出处。
  *   · **验收命令**：core 的**本部署缺省门禁表**（`CODE_LIGHT_GATES`，SAC C07）——
  *     门禁表是仓里既有的、部署级的验收命令清单，不是本模块编的。
@@ -43,7 +43,7 @@
  *      拿默认值冒充读回结果就是编造。
  */
 
-import { DEFAULT_MISSION_WIP_LIMIT } from '@stratix/task-engine';
+import { DEFAULT_MISSION_WIP_LIMIT } from '@stratix-rts/task-engine';
 
 import { CODE_LIGHT_GATES, DEFAULT_PROTECTED_PATHS } from '../../core/pipeline/gate-table';
 

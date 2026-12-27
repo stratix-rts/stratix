@@ -55,7 +55,7 @@ stratix/task_1796622231360_6
 > npm --prefix packages/task-engine run build
 
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797117297542_86/worktree/packages/task-engine/dist/build-manifest.json fingerprint=3850c0c0016c21c638f86a95d9764240cfb96a6357ef371b1fcafcf5ad494d5b files=9
@@ -69,7 +69,7 @@ stratix/task_1796622231360_6
 PASS src/app/__tests__/task-delivery-coupling.test.ts
   resolveImportSpecifierToRepoPath（说明符 → 仓内路径映射，依据 tsconfig paths + jest moduleNameMapper）
     ✓ 展开 `@/*` → `src/*`（tsconfig.json paths 与 jest moduleNameMapper 同口径） (2 ms)
-    ✓ 展开 `@stratix-core/*` → `src/stratix-core/*`；`@stratix/task-engine` → packages/task-engine/src/index.ts（tsconfig.test.json paths） (1 ms)
+    ✓ 展开 `@stratix-core/*` → `src/stratix-core/*`；`@stratix-rts/task-engine` → packages/task-engine/src/index.ts（tsconfig.test.json paths） (1 ms)
     ✓ 相对说明符原样返回（由调用点拼上套件所在目录再归一化）；裸包名返回 null
   extractImportSpecifiers（静态/动态 import、require、export-from）
     ✓ 抽出五种式样的说明符 (1 ms)

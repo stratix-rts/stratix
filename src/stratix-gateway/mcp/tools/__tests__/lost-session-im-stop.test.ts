@@ -17,7 +17,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os';
 import path from 'path';
 
-import { taskFailureCode } from '@stratix/task-engine';
+import { taskFailureCode } from '@stratix-rts/task-engine';
 
 import { readProcResidueFacts } from '../../../../app/services/cli-transport/proc-residue-facts';
 import { createSessionManager } from '../../../../core/session';

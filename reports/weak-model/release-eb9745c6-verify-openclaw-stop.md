@@ -45,7 +45,7 @@ $ git -C /home/hotjp/Work/stratix worktree list | grep autopilot/release-eb9745c
 
 ```
 $ curl -s -m 10 http://127.0.0.1:7724/health      # curl 退出码 0
-{"status":"ok","timestamp":1796767792042,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"eb9745c65a8342a842fee2491887fd0e5793ecd6","startedAt":1796767137089,"build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","distFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966"}}}
+{"status":"ok","timestamp":1796767792042,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"eb9745c65a8342a842fee2491887fd0e5793ecd6","startedAt":1796767137089,"build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","distFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966"}}}
 ```
 
 `health.commit` = `eb9745c65a8342a842fee2491887fd0e5793ecd6`，以 `eb9745c6` 开头；`build.taskEngine.fresh` = `true`。两次读数一致。

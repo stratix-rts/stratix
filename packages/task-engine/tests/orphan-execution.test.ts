@@ -6,7 +6,7 @@
  *   ② 无现场 cancel ⇒ 收尾口径成立（幂等、落既有 failed、不新增相位）；
  *   ③ mission_cancel 级联 ⇒ 名下挂载任务逐条判孤儿，活的 / 判不了的照样挡着。
  *
- * 判据本体在 `@stratix/task-engine` 的 `orphan-execution.ts`；本文件只测判据本身。
+ * 判据本体在 `@stratix-rts/task-engine` 的 `orphan-execution.ts`；本文件只测判据本身。
  */
 import {
   ORPHAN_EXECUTION_FAILURE_CODE,
@@ -19,7 +19,7 @@ import {
   taskFailureCode,
   type ExecutionSiteFacts,
   type TaskStatus,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 function facts(patch: Partial<ExecutionSiteFacts> = {}): ExecutionSiteFacts {
   return {

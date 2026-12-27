@@ -2478,9 +2478,9 @@ PASS src/app/__tests__/cli-transport-openclaw-stop.test.ts (11.66 s)
     ✓ ③ 真进程：中止命令一直不退（还忽略 TERM）⇒ 有界收尾、按未确认标注，没有残留进程 (10364 ms)
 
 PASS src/app/__tests__/task-engine-source-resolution.test.ts (8.302 s)
-  根 tsconfig paths 钉死 @stratix/task-engine 到本工区源码（修法 B）
+  根 tsconfig paths 钉死 @stratix-rts/task-engine 到本工区源码（修法 B）
     ✓ tsconfig.json 仍是纯 JSON（production-build-sourcemap-guard 用严格 JSON.parse 读它） (1 ms)
-    ✓ paths[@stratix/task-engine] 精确指向 packages/task-engine/src/index.ts (1 ms)
+    ✓ paths[@stratix-rts/task-engine] 精确指向 packages/task-engine/src/index.ts (1 ms)
     ✓ 映射目标真实存在（防 paths 写错路径导致解析兜回 node_modules 旧 dist）
   compareTaskEngineDistStaleness（A 腿指纹对比）
     ✓ fresh：dist 清单指纹 == 实算源码指纹（清单由真实构建期写入器生成） (47 ms)
@@ -10242,7 +10242,7 @@ PASS src/app/__tests__/task-workspace-engine-link.test.ts
     ✓ 创建相对软链，realpath 指向本 worktree 的引擎且保留根级依赖整链 (5 ms)
     ✓ worktree 无 packages/task-engine 时不建链、不报错 (2 ms)
     ✓ 链已指向别处（主检出）⇒ 纠正回本 worktree 自己的引擎，别家包不受影响 (1 ms)
-    ✓ 新工作区的 @stratix/task-engine 解析落在本 worktree 包内（tsc/node 同口径） (2 ms)
+    ✓ 新工作区的 @stratix-rts/task-engine 解析落在本 worktree 包内（tsc/node 同口径） (2 ms)
     ✓ 连跑两次保留同一条软链并重复复制 .worktreeinclude，结果一致 (5 ms)
     ✓ sourceRoot 无 node_modules 时仍不建根级整链，.worktreeinclude 复制不变 (20 ms)
   prepareWorktreeIgnoredFiles 的 package-lock 软链闸
@@ -13365,7 +13365,7 @@ PASS tests/stratix-core/executor/ExecutorFactory.test.ts
 PASS src/app/__tests__/task-delivery-coupling.test.ts
   resolveImportSpecifierToRepoPath（说明符 → 仓内路径映射，依据 tsconfig paths + jest moduleNameMapper）
     ✓ 展开 `@/*` → `src/*`（tsconfig.json paths 与 jest.config.js moduleNameMapper 同口径）
-    ✓ 展开 `@stratix-core/*` → `src/stratix-core/*`；`@stratix/task-engine` → packages/task-engine/src/index.ts（tsconfig.test.json paths）
+    ✓ 展开 `@stratix-core/*` → `src/stratix-core/*`；`@stratix-rts/task-engine` → packages/task-engine/src/index.ts（tsconfig.test.json paths）
     ✓ 相对说明符原样返回（由调用点拼上套件所在目录再归一化）；裸包名返回 null
   extractImportSpecifiers（静态/动态 import、require、export-from）
     ✓ 抽出五种式样的说明符 (1 ms)
@@ -15749,7 +15749,7 @@ PASS tests/agent-platform/providers/LLMAdapter.test.ts
 PASS packages/task-engine/tests/gate-consolidation.test.ts
   门禁收编：引擎用例已进常规验收门禁
     ✓ 根 jest 的 roots 收编了引擎用例目录（全量 npx jest 会跑到引擎用例） (262 ms)
-    ✓ 根 jest 把 @stratix/task-engine 映射到源码位（根配置下引擎用例编真源码，不是 dist） (1 ms)
+    ✓ 根 jest 把 @stratix-rts/task-engine 映射到源码位（根配置下引擎用例编真源码，不是 dist） (1 ms)
     ✓ CI 真跑引擎用例：根配置一条 + 引擎自带 runner 一条（后者即派单合同追加的验收命令）
     ✓ 引擎包自带 test 脚本（派单合同追加的验收命令有落点） (5 ms)
 
@@ -16004,7 +16004,7 @@ PASS src/app/__tests__/main-layout.test.ts
     ✓ Phaser 以 Scale.RESIZE 跟随容器（全屏容器变尺寸时场景跟着 resize） (1 ms)
 
 PASS src/architecture/__tests__/task-engine-boundary.test.ts
-  @stratix/task-engine architecture boundary
+  @stratix-rts/task-engine architecture boundary
     ✓ contains no platform, DOM, IO or other Stratix layer dependency (407 ms)
     ✓ re-exports the same task and mission machine implementations
     ✓ reuses package delivery gates and result parsing in app compatibility exports (4 ms)

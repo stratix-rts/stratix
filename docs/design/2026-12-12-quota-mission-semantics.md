@@ -245,12 +245,12 @@ draft → pending → confirmed → running → awaiting_review → done
 
 | 层 | 职责 | 不许做 |
 |---|---|---|
-| `@stratix/task-engine` | 相位词表 + `suspend`/`resume` 动作 + 纯机判定；零 IO、零时钟（同 rate-limit-breaker.ts:10 的纯函数纪律） | 不 import 宿主/熔断器 |
+| `@stratix-rts/task-engine` | 相位词表 + `suspend`/`resume` 动作 + 纯机判定；零 IO、零时钟（同 rate-limit-breaker.ts:10 的纯函数纪律） | 不 import 宿主/熔断器 |
 | `src/core/mission` | `suspendMission` / `resumeMission` / 超时对账入口；resume 前置问闸经注入端口 | 不自建第二份判定 |
 | `src/app/services/task-service.ts` | 收尾分流（§1.2 判定器）+ transient 证据传递 | 不改任务六态 |
 | `src/stratix-gateway` | 远程模式同一接线的第二落点（stratix-service.ts:615-621 / mission-report.ts:190-196） | 不另写一套判定（「权威实现只有一份」口径，task-service.ts:129） |
 
-### 3.2 `@stratix/task-engine`
+### 3.2 `@stratix-rts/task-engine`
 
 | 落点 | 改动 |
 |---|---|

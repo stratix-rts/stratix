@@ -9,7 +9,7 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 
-import type { CharacterTask, TaskWorkspaceSpec } from '@stratix/task-engine';
+import type { CharacterTask, TaskWorkspaceSpec } from '@stratix-rts/task-engine';
 
 import { buildNeedsYouSummary } from '../../core/needs-you/needs-you-summary';
 import type { GateCommandResult, GateCommandRunner } from '../../core/pipeline/gate-executor';

@@ -80,7 +80,7 @@
 
 | # | 门禁 | 结果 | 证据 |
 |---|---|---|---|
-| 1 | `npm run typecheck` | ✅ exit=0 | task-engine dist fingerprint=3ac02fdb… files=9；tsc --noEmit 无输出。首跑红：`cp -al` 带来的 workspace 软链 `node_modules/@stratix/task-engine` 指向 fix5 检出的陈旧 dist（缺 goal 导出）—— 重指本检出 + 重建 dist 后绿（非代码问题） |
+| 1 | `npm run typecheck` | ✅ exit=0 | task-engine dist fingerprint=3ac02fdb… files=9；tsc --noEmit 无输出。首跑红：`cp -al` 带来的 workspace 软链 `node_modules/@stratix-rts/task-engine` 指向 fix5 检出的陈旧 dist（缺 goal 导出）—— 重指本检出 + 重建 dist 后绿（非代码问题） |
 | 2 | `npx eslint --cache`（本单 7 个改动源文件） | ✅ 0 error / 0 warning | pump / ledger-projection(core) / ledger-projection-service / sqlite-adapter / instance-loader-node / storage / boot；JSON 留档 `/tmp/sac-fix6/eslint.json`（测试路径不列 —— 仓内 ignorePatterns 覆盖 tests/ 与 `__tests__/`，列了判死） |
 | 3 | 定向 jest（10 套） | ✅ 130 passed / 0 failed | pump + core ledger-projection + projection-service + CLI + adapter + 两份对账 + boot-requeue + storage + instance-loader，`--maxWorkers=1` |
 | 4 | 全量 jest `--maxWorkers=4` | ✅ 604 suites passed / 1 skipped；**10342 passed / 19 skipped / 0 failed**；76.4s | 含本单全部新用例；含 test:arch（src/architecture） |

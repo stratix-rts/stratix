@@ -24,7 +24,7 @@ owner 2026-12-22 11:12 定调：**npm 只发服务，Electron/视图层归 strat
 | 2 | Electron 壳与 World 面的**源码**已物理在 stratix-world 仓 | `stratix-world/src/{electron,hud,world}/**` |
 | 3 | stratix-world 仓**已持有** Electron 构建配置（`appId=com.stratix.app`） | `stratix-world/electron.config.json` |
 | 4 | stratix-world 仓的 `package.json` **无 `main`、无 electron 构建脚本**（`build` 仍只是 `vite build`） | `stratix-world/package.json` |
-| 5 | stratix-world 仓已声明消费 `@stratix/contracts` / `@stratix/task-engine`（两个仓内包） | `stratix-world/package.json` 的 `dependencies` |
+| 5 | stratix-world 仓已声明消费 `@stratix/contracts` / `@stratix-rts/task-engine`（两个仓内包） | `stratix-world/package.json` 的 `dependencies` |
 | 6 | 服务端仓与 World 仓共用同一套 `electron.config.json`（内容逐字相同） | 两仓 `electron.config.json` 对照 |
 | 7 | 拆仓口径：生产 World 只依赖 contracts + WS/REST，**CI 禁止把 service/core runtime 打进 Electron 生产包** | `reports/design/repo-split/PLAN.md` §包的边界第 3 条（:322） |
 

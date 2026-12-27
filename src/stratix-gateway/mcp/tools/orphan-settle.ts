@@ -9,7 +9,7 @@
  *
  * 本模块是这两个入口**共用**的一条接线（一份事实收集 + 一次收尾动作）：
  *   ① `collectExecutionSiteFacts` —— 把「执行体在不在」的事实收齐（判据在
- *      `@stratix/task-engine` 的 `orphan-execution.ts`，本模块只喂事实）；
+ *      `@stratix-rts/task-engine` 的 `orphan-execution.ts`，本模块只喂事实）；
  *   ② `settleOrphanTaskIfEligible` —— 判「可不可以按孤儿收尾」，可收就收（幂等）。
  *
  * 禁止事项：
@@ -29,7 +29,7 @@ import {
   taskFailureCode,
   type ExecutionSiteFacts,
   type ExecutionSiteState,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { CharacterTask, TaskStatus } from '../../../core/types';
 import type { McpHost } from '../types';

@@ -152,7 +152,7 @@ stratix_mission_ready items -> []
 5. **环境事实（复核的人一定会踩）**：worktree 的 `node_modules` 是指向 `/home/hotjp/Work/stratix-autopilot/node_modules` 的软链，
    `tsc -p tsconfig.json` 跟着真实路径读到的是**自动驾驶检出**里旧构建的 `packages/task-engine/dist/cjs/*.d.ts`（本单把 `unitIds` 改成了可选，
    旧声明里它是必填）。沿用 task_267_01 的做法，在本 worktree 建了
-   `src/node_modules/@stratix/task-engine -> ../../../packages/task-engine`（gitignore 已覆盖，`git status --short` 不出现），
+   `src/node_modules/@stratix-rts/task-engine -> ../../../packages/task-engine`（gitignore 已覆盖，`git status --short` 不出现），
    建后 `--listFiles` 确认 tsc 读的是本 worktree 的 dist。合并后主检出 / 自动驾驶检出要重建 engine dist，否则运行期仍跑旧包。
 6. **回执字段名是既有的 `unit_ids`**，没有改名成 `units`（合同写的是「`units` 与 `phase` 如实带出」；改名会破既有回执形状）。
 7. **用例是改完实现后补的**，不是先红后绿；红绿证据来自 §5 的变异抽检。

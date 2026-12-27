@@ -43,7 +43,7 @@
 
 ### ② 风险分级规则表
 
-- **规则表与分类函数放 `packages/task-engine/src/`**，与 `delivery-gates.ts` 同层：`classifyReviewRisk(changes)` 返回 `{ tier, reasons: [{ path, rule }] }`，与 `auditTaskWriteScope`（`delivery-gates.ts:91-109`）同形，可复用它的路径前缀匹配（`:87-89`，目前未导出）。边界测试要求 task-engine 无 IO / DOM（`src/architecture/__tests__/task-engine-boundary.test.ts:37-48`），纯函数正好；app 层经 `@stratix/task-engine` 使用，若加进兼容导出，要在同文件 `:60-64` 补一条「同一实现」断言。
+- **规则表与分类函数放 `packages/task-engine/src/`**，与 `delivery-gates.ts` 同层：`classifyReviewRisk(changes)` 返回 `{ tier, reasons: [{ path, rule }] }`，与 `auditTaskWriteScope`（`delivery-gates.ts:91-109`）同形，可复用它的路径前缀匹配（`:87-89`，目前未导出）。边界测试要求 task-engine 无 IO / DOM（`src/architecture/__tests__/task-engine-boundary.test.ts:37-48`），纯函数正好；app 层经 `@stratix-rts/task-engine` 使用，若加进兼容导出，要在同文件 `:60-64` 补一条「同一实现」断言。
 - 输入只能用平台自己算出的 `changes`：G2 的 `git diff` + untracked（`task-delivery-node.ts:158-167`），或自循环的 `EvalOptimizeDiff.changes`（`eval-optimize-loop.ts:106`）。**不接受** worker / driver 请求体里的任何档位字段 —— 这就是「不由作者决定」的机制化。
 - 谁能读：一处落、多处读。落在结果信封（`g2` 旁，`packages/task-engine/src/result.ts:50-58` 同级）；`stratix_task_result`、看板卡片、副驾确认证据（`eval-optimize-agent.ts:117-140`）都从这一份读。
 - 规则表草案（敏感区清单要 owner 拍板，见 §5）：Deep = `.github/workflows/**`、`packages/task-engine/src/**`（状态机与门禁本体）、`package.json` / `package-lock.json` / `scripts/**`；Quick = 只动 `docs/**`、`reports/**`、`**/*.md`；Standard = 其余。取最高档；未命中任何规则的路径按 Standard（先从严）。「计费类」在本仓找不到对应模块，见 §5。

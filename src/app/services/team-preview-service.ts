@@ -38,7 +38,7 @@ import {
   DEFAULT_MISSION_WIP_LIMIT,
   type MissionBrief,
   type MissionPriority,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import { MAX_CHARACTERS_PER_INSTANCE } from '../../core/capacity';
 import { validateCharacterName } from '../../core/character/name';

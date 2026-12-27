@@ -14,7 +14,7 @@
  *   - 本模块：进程**没换代**、但 worker 那一头已经没了（租约到期 ⇒ 外部 worker 失联）；
  *   - MCP 显式 cancel / 编组级联：有人**明确要求**收尾（不等宽限期）。
  *
- * 判据只有引擎那一份（@stratix/task-engine 的 `classifyExecutionSite` /
+ * 判据只有引擎那一份（@stratix-rts/task-engine 的 `classifyExecutionSite` /
  *   `isOrphanSettlementEligible` / `isOrphanSettlementDue`）；本模块只喂事实、执行动作。
  *
  * 性能（PERFORMANCE_GUIDELINES）：一次巡检 = 一遍在办任务（≤ MAX_TASKS）⇒ O(任务数)；
@@ -31,7 +31,7 @@ import {
   ORPHAN_SETTLE_GRACE_MS,
   type ExecutionSiteFacts,
   type ExecutionSiteState,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { CharacterTask, WorldState } from '../../core/types';
 

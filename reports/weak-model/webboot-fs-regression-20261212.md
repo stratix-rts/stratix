@@ -154,7 +154,7 @@ runtimeBuiltinImports=0
 
 新增 `src/app/main/__tests__/client-import-graph.test.ts`（Jest node 环境）：
 
-- 从正式客户端入口遍历本地静态 import / re-export 图；支持相对路径、`@/`、`@stratix-core/` 与 `@stratix/task-engine`。
+- 从正式客户端入口遍历本地静态 import / re-export 图；支持相对路径、`@/`、`@stratix-core/` 与 `@stratix-rts/task-engine`。
 - 使用 Node 自带 `builtinModules` 同时覆盖裸名与 `node:*`，因此包括 `fs`、`fs/promises`、`crypto`、`child_process`、`path`、`os` 等全部内建模块。
 - 只禁止运行时导入；`import type` 与动态 `import()` 不进入运行时静态图。
 - 先断言确实到达 `task-service.ts`，避免入口/解析失效造成“空图假绿”。

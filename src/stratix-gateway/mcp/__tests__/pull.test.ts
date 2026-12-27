@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { GOAL_TITLE_MAX } from '@stratix/task-engine';
+import { GOAL_TITLE_MAX } from '@stratix-rts/task-engine';
 
 import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import { toCharacterTask } from '../../../app/services/persistence/instance-loader-node';

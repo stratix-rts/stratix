@@ -17,7 +17,7 @@ ROOT="${ROOT:-/tmp/m2}"
 mkdir -p "$ROOT"
 
 # ---------- 公共：node_modules 软链农场 ----------
-# 逐条目软链主检出的包（只读、零拷贝），其中 @stratix/task-engine 改指**本工作区**自建产物
+# 逐条目软链主检出的包（只读、零拷贝），其中 @stratix-rts/task-engine 改指**本工作区**自建产物
 # —— 主检出那份是 G2 体积守卫合并之前的旧包，会让被测 gateway 编译期缺
 # TaskDeliverySizeAudit / TaskDeliverySizeGuardAudit / TaskDeliverySizeViolation 导出。
 link_node_modules() {
@@ -28,7 +28,7 @@ link_node_modules() {
     ln -sfn "$entry" "$dir/node_modules/$(basename "$entry")"
   done
   ln -sfn "$W/node_modules/.bin" "$dir/node_modules/.bin"
-  ln -sfn "$W/packages/task-engine" "$dir/node_modules/@stratix/task-engine"
+  ln -sfn "$W/packages/task-engine" "$dir/node_modules/@stratix-rts/task-engine"
 }
 
 # ---------- 变体一：基线（内联 sourcemap 开着）----------

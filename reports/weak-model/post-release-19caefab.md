@@ -27,7 +27,7 @@ autopilot/post-release-19caefab-cc
 真实输出原文：
 
 ```json
-{"status":"ok","timestamp":1796580990023,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"19caefab91225d309be649c33ffe2d3a437fedc0","startedAt":1796580894168,"build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16","distFingerprint":"968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16"}}}
+{"status":"ok","timestamp":1796580990023,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"19caefab91225d309be649c33ffe2d3a437fedc0","startedAt":1796580894168,"build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16","distFingerprint":"968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16"}}}
 ```
 
 核对：`commit` 为 `19caefab91225d309be649c33ffe2d3a437fedc0`（前缀 `19caefab`），`build.taskEngine.status` 为 `fresh`。

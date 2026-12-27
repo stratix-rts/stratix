@@ -95,9 +95,9 @@ typecheck EXIT=0 (期望 0)  ✓（日志 /tmp/qwen4_t4_typecheck.log 为 0 行�
 ## 四、偏差（合同没覆盖、我自裁的地方）
 
 1. **基线漂移**：开工时 `git rev-parse --short origin/master` = `7174b163`，比派单基线 `0325b4d2` 多 3 个提交（`73460e3c` 审查发现治理模块、`8517b990` 其报告、`7174b163` 合并）。`git log --oneline 0325b4d2..origin/master -- docs/rubric/agent_task_115_skin_system.md src/core/types.ts` 零命中，`git diff --name-only 0325b4d2..origin/master` 的 13 个文件均不在写范围 → 无合并冲突风险，未做合并树试跑、未 rebase、未改基线。
-2. **环境修复（typecheck 前置）**：worktree 的 `node_modules` 是指向主检出 `/home/hotjp/Work/stratix/node_modules` 的符号链接（19:02 由上游建好），其中缺 `@stratix/task-engine`（`package.json:100` 的 `file:packages/task-engine` 工作区依赖，package-lock.json:3397 本应有该条目），且 `packages/task-engine/dist` 未构建 → `npx tsc --noEmit` 红 76 行（TS2307 找不到模块 + 级联的 TS7006/TS2366）。修复动作（均落在 gitignore 区域，`git status` 全程干净，未碰任何被跟踪文件）：
+2. **环境修复（typecheck 前置）**：worktree 的 `node_modules` 是指向主检出 `/home/hotjp/Work/stratix/node_modules` 的符号链接（19:02 由上游建好），其中缺 `@stratix-rts/task-engine`（`package.json:100` 的 `file:packages/task-engine` 工作区依赖，package-lock.json:3397 本应有该条目），且 `packages/task-engine/dist` 未构建 → `npx tsc --noEmit` 红 76 行（TS2307 找不到模块 + 级联的 TS7006/TS2366）。修复动作（均落在 gitignore 区域，`git status` 全程干净，未碰任何被跟踪文件）：
    - `npx tsc -p packages/task-engine/tsconfig.json` 构建出 `packages/task-engine/dist/cjs/index.d.ts`（`dist/` 在 .gitignore:8）；
-   - 把 `node_modules/@stratix/task-engine` 符号链接改指向本 worktree 的 `packages/task-engine` 绝对路径（先建的相对链接 `../../packages/task-engine` 因 node_modules 共享而悬空——主检出没有 `packages/` 目录）。
+   - 把 `node_modules/@stratix-rts/task-engine` 符号链接改指向本 worktree 的 `packages/task-engine` 绝对路径（先建的相对链接 `../../packages/task-engine` 因 node_modules 共享而悬空——主检出没有 `packages/` 目录）。
    - 修复后 typecheck EXIT=0，证明那 76 行错误（含 4 处 TS2366）全是级联，master 代码本身类型干净。该链接在主检出侧是惰性的（主检出 HEAD `5466e828` 的 src 不 import 该包）；worktree 退役时若嫌其悬空可删。
 3. **git diff 命令形式**：合同验收用 `0325b4d2..HEAD`，但报告必须进同一个提交，存在先有报告还是先有 HEAD 的鸡生蛋问题。提交前用工作区差分 `git diff 0325b4d2`（内容等价）跑并如实抄录；提交后按合同原文形式复核，输出一致。
 4. **行数**：纪律段由 2 行（66-67）变 3 行（66-68），`+3/-2`，属「小改」；未动其它章节、表格、代码块、章节编号。

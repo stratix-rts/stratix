@@ -8,7 +8,7 @@
 
 ## 背景：为什么有 R2
 
-R1 的代码与测试本身是对的（父会话已独立复核全部通过），但 R1 卡在最后一步 `git commit` 之前被 90 分钟 run timeout 判死，改动一直停留在工作区未落盘。另外 R1 报告里有一处错账：它把 `typecheck` / `typecheck:app` 的 EXIT=2 归因为「基线即红（@stratix/task-engine 未构建）」，父会话实测推翻——干净基线 worktree（`/home/hotjp/Work/stratix-qwen4-base`，0325b4d2，零改动）`npx tsc --noEmit` → EXIT=0、error 数 0；本单 worktree 同条件也 EXIT=0、0 error。R1 那次 EXIT=2 是瞬时环境态（当时三个 worker 同时跑 tsc/jest，`@stratix/task-engine` 解析一度失败），不是基线既存红。
+R1 的代码与测试本身是对的（父会话已独立复核全部通过），但 R1 卡在最后一步 `git commit` 之前被 90 分钟 run timeout 判死，改动一直停留在工作区未落盘。另外 R1 报告里有一处错账：它把 `typecheck` / `typecheck:app` 的 EXIT=2 归因为「基线即红（@stratix-rts/task-engine 未构建）」，父会话实测推翻——干净基线 worktree（`/home/hotjp/Work/stratix-qwen4-base`，0325b4d2，零改动）`npx tsc --noEmit` → EXIT=0、error 数 0；本单 worktree 同条件也 EXIT=0、0 error。R1 那次 EXIT=2 是瞬时环境态（当时三个 worker 同时跑 tsc/jest，`@stratix-rts/task-engine` 解析一度失败），不是基线既存红。
 
 ## 本轮只做两件事
 

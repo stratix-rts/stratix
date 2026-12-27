@@ -133,7 +133,7 @@ SPEC 的原假设是「后台轻量调用被映射到 minimax 池的模型名 �
 门禁（实测）：
 
 - `npm run typecheck` → **0 错**（详见 §7 的环境缺陷记录：本工作区原共享主检出的 node_modules，
-  `tsc` 读到主检出**旧版** `@stratix/task-engine`，报 `supplementTaskAllowedPaths` 不存在 —— **该错与本单无关**，
+  `tsc` 读到主检出**旧版** `@stratix-rts/task-engine`，报 `supplementTaskAllowedPaths` 不存在 —— **该错与本单无关**，
   已在本工作区把 `node_modules` 改成「指向主检出各项 + 本工作区 task-engine」的本地镜像，未碰主检出）。
 - `npx jest --silent --maxWorkers=4`（全量）→ **660 套通过 / 1 套跳过 / 0 失败**，11071 条通过、19 条跳过，用时 81s。
 - `npx jest src/stratix-gateway --silent` → 87 套 1261 条全过。
@@ -163,11 +163,11 @@ SPEC 的原假设是「后台轻量调用被映射到 minimax 池的模型名 �
 ## 7. 环境缺陷记录（非本单引入）
 
 - 现象：`npm run typecheck` 报 `src/stratix-gateway/service/task-path-authorization.ts(5,3): TS2305:
-  Module '"@stratix/task-engine"' has no exported member 'supplementTaskAllowedPaths'`。
+  Module '"@stratix-rts/task-engine"' has no exported member 'supplementTaskAllowedPaths'`。
 - 根因：本工作区的 `node_modules` 是指向**主检出**的软链，而主检出停在**更早**的提交，
-  其 `@stratix/task-engine` 没有这个导出 ⇒ `tsc` 读到陈旧 dist（jest 不受影响：`jest.config.js` 的
-  `moduleNameMapper` 把 `@stratix/task-engine` 映射到本仓 `packages/task-engine/src/index.ts`）。
-- 处理：**不碰主检出**（合同 forbidden）—— 把本工作区的 `node_modules` 换成「各项指向主检出 + `@stratix/task-engine`
+  其 `@stratix-rts/task-engine` 没有这个导出 ⇒ `tsc` 读到陈旧 dist（jest 不受影响：`jest.config.js` 的
+  `moduleNameMapper` 把 `@stratix-rts/task-engine` 映射到本仓 `packages/task-engine/src/index.ts`）。
+- 处理：**不碰主检出**（合同 forbidden）—— 把本工作区的 `node_modules` 换成「各项指向主检出 + `@stratix-rts/task-engine`
   指向本工作区 `packages/task-engine`」的本地镜像（720 个软链，秒级），typecheck 随即 0 错。
 - 该错**与本单改动无关**（出错的文件本单没碰），如实登记。
 

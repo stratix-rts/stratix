@@ -75,7 +75,7 @@ ply2d-0.1.1.tgz
 $ tar -xzf ply2d-0.1.1.tgz -C <worktree>/spike/vendor/ply2d/ --strip-components=1
 ```
 
-- **全程未执行 `npm install` / `npm ci` / 任何写 `node_modules` 的操作**。`node_modules` 保持为派单预置的软链（`node_modules/@stratix/task-engine -> /home/hotjp/Work/stratix-autopilot/packages/task-engine`），本次未触碰。
+- **全程未执行 `npm install` / `npm ci` / 任何写 `node_modules` 的操作**。`node_modules` 保持为派单预置的软链（`node_modules/@stratix-rts/task-engine -> /home/hotjp/Work/stratix-autopilot/packages/task-engine`），本次未触碰。
 - 落地路径：`spike/vendor/ply2d/package/`（61 个文件，516K），即上游 tarball 解包后的原样内容：
   - `package/dist/**`（核心渲染器 `createSpriteStack` / `createStage` / `createVolume` / `importers/png.js`）
   - `package/adapters/phaser/SpriteStack.js`（官方 Phaser 适配器，上游原文）

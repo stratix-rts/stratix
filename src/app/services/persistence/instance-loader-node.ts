@@ -44,7 +44,7 @@ import { execFile } from 'child_process';
 import { existsSync } from 'fs';
 import path from 'path';
 
-import { RESTART_RECONCILED_FAILURE_PREFIX } from '@stratix/task-engine';
+import { RESTART_RECONCILED_FAILURE_PREFIX } from '@stratix-rts/task-engine';
 
 import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
 import { toCharacterUnit } from '../../../core/character';

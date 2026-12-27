@@ -144,7 +144,7 @@ WebSocket status sync running on port 7725
 
 ### 2.4 板斧4：静态 import 图权重（完整交付，脚本 `scripts/perf/import-graph.mjs`）
 
-从 `src/stratix-gateway/index.ts` 出发的可传递静态 import 图（值导入口径；`import type`/`export type` 单列，tsx/esbuild 转译后剥除；别名 `@/*`→src、`@stratix-core/*`→src/stratix-core、`@stratix/task-engine`→packages/task-engine/src 按源码展开）：
+从 `src/stratix-gateway/index.ts` 出发的可传递静态 import 图（值导入口径；`import type`/`export type` 单列，tsx/esbuild 转译后剥除；别名 `@/*`→src、`@stratix-core/*`→src/stratix-core、`@stratix-rts/task-engine`→packages/task-engine/src 按源码展开）：
 
 ```
 entry: src/stratix-gateway/index.ts

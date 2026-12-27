@@ -50,15 +50,15 @@
  *   renewTaskLease / expireTaskLease = 租约续租与过期（app 层 task-service 的心跳与巡检调）。
  * @since task-engine-extract-s2：本模块是任务域的**写入面 / 组合根**（绑 core/store、
  *   core/bus、Notice 投影与 id 生成）⇒ 整体**留在主仓**；其中不碰 store / 总线的**纯判定件**
- *   （码点长度口径、幂等命中查找）已下沉到 @stratix/task-engine（task-guard.ts）。
+ *   （码点长度口径、幂等命中查找）已下沉到 @stratix-rts/task-engine（task-guard.ts）。
  *   未迁项与原因见 reports/ops/task-engine-extract-s2.md（syncUnitWorkingStatus 的目标类型
  *   UnitView 声明在上层契约包 @stratix/contracts ⇒ 反向依赖即环，故留在本层）。
  */
 
 // @since task-engine-extract-s2：码点长度口径与幂等命中查找是**不碰 store / 总线**的纯判定件，
-//   已随任务域纯逻辑下沉到 @stratix/task-engine（packages/task-engine/src/task-guard.ts）；
+//   已随任务域纯逻辑下沉到 @stratix-rts/task-engine（packages/task-engine/src/task-guard.ts）；
 //   本模块只留装配面（写 store、发事件、上报 Notice）。
-import { codePointLength, findTaskByIdempotencyKey } from '@stratix/task-engine';
+import { codePointLength, findTaskByIdempotencyKey } from '@stratix-rts/task-engine';
 
 import { emitWorldEvent } from '../bus';
 import type { CommandRejectionPort } from '../command-rejection';
@@ -278,7 +278,7 @@ export interface TaskManager {
   /**
    * 在办撤单（@since task_1798237110467_6 · mission_1798089710171_23）：running / awaiting_approval
    * → **cancelled**（既有终态，不新增第七态），撤单原因进任务 output（审计可见）⇒
-   * **编组不连坐**（判据：@stratix/task-engine 的 missionDispositionForTaskFailure 的
+   * **编组不连坐**（判据：@stratix-rts/task-engine 的 missionDispositionForTaskFailure 的
    * cancelled ⇒ hold 档 —— 编组保持原相位，可原地重派）。
    *
    * why 单开一条口而不是复用 {@link cancelTask}：排队取消的既有口径（只认 queued、output 恒为
@@ -310,7 +310,7 @@ export interface TaskManager {
    * 计划驳回（task-214 契约增补⑦）—— @since task_1797772843838_10 拒收路径落地：
    *   可选 `options.by` = 拒收方标识（代位拒收必带，落任务契约 `rejectedBy`；
    *   活跃 driver 的普通计划驳回缺省不带，老口径逐字不变）。
-   *   语义判定（completed 可代拒、waiting 不可代拒）在 @stratix/task-engine 的
+   *   语义判定（completed 可代拒、waiting 不可代拒）在 @stratix-rts/task-engine 的
    *   {@link isProxyRejectionExempted}（调用方在网关工具层）—— manager 只落契约字段。
    */
   rejectTask(taskId: string, options?: { readonly by?: string }): CharacterTask | null;
@@ -746,7 +746,7 @@ class Manager implements TaskManager {
   /**
    * 在办撤单（@since task_1798237110467_6 · mission_1798089710171_23）：父会话经
    * `stratix_task_cancel` 显式撤掉**在办**任务 ⇒ 落 cancelled（既有终态，不新增第七态），
-   * 撤单原因进 output（审计可见）⇒ 编组**不连坐**（判据在 @stratix/task-engine 的
+   * 撤单原因进 output（审计可见）⇒ 编组**不连坐**（判据在 @stratix-rts/task-engine 的
    * `missionDispositionForTaskFailure`：cancelled ⇒ hold 档，编组保持原相位、可原地重派）。
    *
    * why 不复用 {@link cancelTask}：排队取消是「还没开工，撤掉」，在办撤单是「已经开工，
@@ -1061,7 +1061,7 @@ class Manager implements TaskManager {
 
 /**
  * 码点长度（不是 UTF-16 code unit）—— 与 MCP 侧 args.ts 的 countCodePoints 同一把尺子。
- * @since task-engine-extract-s2：实现已下沉到 @stratix/task-engine
+ * @since task-engine-extract-s2：实现已下沉到 @stratix-rts/task-engine
  *   （packages/task-engine/src/task-guard.ts）—— 本文件只 import，不再私留一份。
  */
 

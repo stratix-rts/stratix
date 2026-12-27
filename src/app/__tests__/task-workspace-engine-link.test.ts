@@ -31,7 +31,7 @@ async function makeTrees(options: {
     await fs.mkdir(enginePackage, { recursive: true });
     // name 带 @stratix/ 前缀：必需集合按 packages/*/package.json 的 name 字段动态推导
     // （同 scripts/start-gateway-verified.mjs 门⑤口径，@since task_1797579133238_3）。
-    await fs.writeFile(path.join(enginePackage, 'package.json'), '{"name":"@stratix/task-engine"}\n', 'utf8');
+    await fs.writeFile(path.join(enginePackage, 'package.json'), '{"name":"@stratix-rts/task-engine"}\n', 'utf8');
   }
   return { sourceRoot, directory };
 }
@@ -59,7 +59,7 @@ describe('prepareWorktreeIgnoredFiles 的 task-engine 解析软链', () => {
       await fs.realpath(path.join(directory, 'packages', 'task-engine')),
     );
     await expect(fs.readFile(path.join(link, 'package.json'), 'utf8'))
-      .resolves.toBe('{"name":"@stratix/task-engine"}\n');
+      .resolves.toBe('{"name":"@stratix-rts/task-engine"}\n');
     expect((await fs.lstat(path.join(directory, 'node_modules'))).isSymbolicLink()).toBe(true);
     await expect(fs.readFile(path.join(directory, 'node_modules', 'marker.txt'), 'utf8'))
       .resolves.toBe('shared\n');
@@ -94,13 +94,13 @@ describe('prepareWorktreeIgnoredFiles 的 task-engine 解析软链', () => {
     expect(logs.some((line) => line.includes('已纠正') && line.includes('工作区自有引擎'))).toBe(true);
   });
 
-  it('新工作区的 @stratix/task-engine 解析落在本 worktree 包内（tsc/node 同口径）', async () => {
+  it('新工作区的 @stratix-rts/task-engine 解析落在本 worktree 包内（tsc/node 同口径）', async () => {
     const { sourceRoot, directory } = await makeTrees();
 
     await prepareWorktreeIgnoredFiles(sourceRoot, directory);
 
-    // node/tsc 的 node_modules 解析：从 src/** 下的导入者出发逐级向上找 node_modules/@stratix/task-engine。
-    const resolved = require.resolve('@stratix/task-engine/package.json', {
+    // node/tsc 的 node_modules 解析：从 src/** 下的导入者出发逐级向上找 node_modules/@stratix-rts/task-engine。
+    const resolved = require.resolve('@stratix-rts/task-engine/package.json', {
       paths: [path.join(directory, 'src')],
     });
     expect(resolved).toBe(path.join(directory, 'packages', 'task-engine', 'package.json'));

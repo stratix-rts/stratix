@@ -17,7 +17,7 @@ BRANCH=stratix/task_1797551897906_20
 | `tsconfig.json` / `tsconfig.esm.json` | CJS→`dist/cjs`、ESM→`dist/esm`，rootDir `./src` | 新写 |
 | `tsconfig.test.json` | 测试口径；`lib` 含 `DOM`（与 root tsconfig 同口径——`AbortSignal`/`URL`/`TextDecoder` 需要） | 新写 |
 | `jest.config.cjs` | moduleNameMapper→task-engine 源码；maxWorkers 2 | 新写 |
-| `src/core/types.ts` | 2827 行整体拷贝（import 改 `@stratix/task-engine`） | `src/core/types.ts` |
+| `src/core/types.ts` | 2827 行整体拷贝（import 改 `@stratix-rts/task-engine`） | `src/core/types.ts` |
 | `src/core/bus.ts` | 55 行整体拷贝 | `src/core/bus.ts` |
 | `src/world-sync/protocol.ts` | 967 行整体拷贝（import 改 `'../core/types'`） | gateway world-sync/protocol.ts |
 | `src/rest-dto/task-result.ts` | 类型面 + `evalOptimizeApprovalRejectionOf`（task-engine import 切换） | app/services/task-result.ts |
@@ -33,7 +33,7 @@ BRANCH=stratix/task_1797551897906_20
 
 | 文件 | 改法 |
 |---|---|
-| `src/core/types.ts` | 2827→117 行：头部 + `import type` 块 + 全部 24 条显式 `export … from '@stratix/task-engine'` 逐名保留 + `export * from '@stratix/contracts'`。显式导出优先于 `export *`，导出面与原文件逐名一致（零行为变化） |
+| `src/core/types.ts` | 2827→117 行：头部 + `import type` 块 + 全部 24 条显式 `export … from '@stratix-rts/task-engine'` 逐名保留 + `export * from '@stratix/contracts'`。显式导出优先于 `export *`，导出面与原文件逐名一致（零行为变化） |
 | `src/core/bus.ts` | 整文件 `export * from '@stratix/contracts'`（运行时值 emit*/on* 与 dist 同一单例，node_modules 链接同源） |
 | `src/stratix-gateway/api/websocket/world-sync/protocol.ts` | 整文件 `export * from '@stratix/contracts'`，gateway 消费点零改动 |
 

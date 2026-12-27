@@ -7,7 +7,7 @@
  *   1. 不 mock 状态机 —— 任务相位、失败分类码、编组任务相位都要真过一遍；
  *   2. 不断言「别的口径」—— 本单只钉运营死因这一档（其余失败码走既有路径，见用例三）。
  *
- * 口径（判据在 @stratix/task-engine + core 的交付状态维）：
+ * 口径（判据在 @stratix-rts/task-engine + core 的交付状态维）：
  *   - 运营死因（spawn_failed 车道拉起失败 / output_budget_exceeded 输出预算耗尽 /
  *     timeout 墙钟截断）+ 编组下没有别的在办挂载任务 ⇒ 编组回 `pending`（可再次 confirm 重派）；
  *   - 还有在跑的兄弟任务 ⇒ 相位不动；

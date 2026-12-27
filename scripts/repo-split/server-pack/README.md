@@ -36,7 +36,7 @@
   因为运行时真的 require 它却只被声明成 devDependency，是发布口径的既有隐患（M2 要修）；
 - 根 manifest 里**没有** → 直接报错退出（幽灵依赖不许进包）。
 
-`@stratix/task-engine` / `@stratix/contracts` 两个仓内包**不进 dependencies**：当前构建
+`@stratix-rts/task-engine` / `@stratix/contracts` 两个仓内包**不进 dependencies**：当前构建
 （`tsconfig.build-backend.json`）把仓内包当「已发布包」消费，编译产物里的 import 已被 `tsc-alias`
 改写成**包内相对路径**（`../../packages/contracts/dist/cjs/index.js`）⇒ 包内自带这两个包的产物即可自洽。
 代价（契约副本）与 M2 后续动作见 `reports/design/split-m2/build-face.md`。

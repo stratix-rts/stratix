@@ -23,7 +23,7 @@ autopilot/release-4c1cfae4-verify-unknown-character
 
 ```log
 $ curl -s http://127.0.0.1:7724/health
-{"status":"ok","timestamp":1796765081177,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"4c1cfae4f4784aa20768942c656e049c480e7735","startedAt":1796764432720,"build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","distFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966"}}}
+{"status":"ok","timestamp":1796765081177,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"4c1cfae4f4784aa20768942c656e049c480e7735","startedAt":1796764432720,"build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","distFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966"}}}
 $ git -C /home/hotjp/Work/stratix-autopilot merge-base --is-ancestor 4c1cfae4f4784aa20768942c656e049c480e7735 HEAD && echo contains-fix
 contains-fix
 $ git -C /home/hotjp/Work/stratix-autopilot rev-parse HEAD

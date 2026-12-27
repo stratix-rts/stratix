@@ -1,4 +1,4 @@
-import { createMission } from '@stratix/task-engine';
+import { createMission } from '@stratix-rts/task-engine';
 
 import type { TaskResultEnvelope, TaskResultService } from '../../../../app/services/task-result';
 import { emitCommand } from '../../../../core/bus';

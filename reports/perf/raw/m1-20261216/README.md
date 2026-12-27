@@ -76,7 +76,7 @@ python3 scripts/analyze-modules.py probe/probe-<tag>.<pid>.modules.json [probe/p
 ## 环境与口径提醒
 
 - Node v23.11.1（mise）；端口逐格唯一（7544/7545、7546/7547、7560–7569、7570–7573、7580–7589）；数据目录 `DATA_DIR`/`STRATIX_DATA_DIR`/`STRATIX_LOG_DIR`/`XDG_*` **必须绝对路径**（本单落 `/tmp/m1/run/*`）。
-- **dev 侧工作目录是 `/tmp/m1/dev-src`**：worktree `src/` 的逐字节副本 + `src/node_modules/@stratix/task-engine` 软链改指已构建的同名包（worktree 自带的 `packages/task-engine` 无 `dist/`，且 G1 不允许在仓库内写 `packages/**`）。
+- **dev 侧工作目录是 `/tmp/m1/dev-src`**：worktree `src/` 的逐字节副本 + `src/node_modules/@stratix-rts/task-engine` 软链改指已构建的同名包（worktree 自带的 `packages/task-engine` 无 `dist/`，且 G1 不允许在仓库内写 `packages/**`）。
 - **不要在回收段用 `pkill -f <模式>`**：模式会命中调用脚本的 shell 自身命令行（本单踩过，见报告 §6 事故 2）。只按 PGID 回收。
 - 本单全程**不启动 vite**（不涉及前端），规避 M0 事故 2 的 chokidar ELOOP / 1.83 GB 事故。
 - 归档脚本 `scripts/archive.sh` 会把 `/tmp/m1/**` 的测量产物复制到本目录（只清 `scripts/`、`cells/`、`probe/` 三个子目录，保留本 README）。

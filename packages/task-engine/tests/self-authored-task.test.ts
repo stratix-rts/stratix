@@ -12,7 +12,7 @@ import {
   SELF_AUTHORED_TASK_CONFIRMED_STATUS,
   SELF_AUTHORED_TASK_PENDING_STATUS,
   type SelfAuthoredTaskRecord,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 function record(patch: Partial<SelfAuthoredTaskRecord> = {}): SelfAuthoredTaskRecord {
   return {

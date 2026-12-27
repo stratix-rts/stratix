@@ -1,5 +1,5 @@
 {
-  "packageName": "@stratix/task-engine",
+  "packageName": "@stratix-rts/task-engine",
   "algorithm": "task-engine-src-sha256-v1",
   "fingerprint": "aec64f6301626c5c9ee90c3ef1438ad3e96628c56373ff25e1d026dc7173d523",
   "fileCount": 21,

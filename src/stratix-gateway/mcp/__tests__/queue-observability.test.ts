@@ -22,7 +22,7 @@ import type { PoolPhase, PoolView } from '../../../core/dispatch/pump';
 import { createStore, type CoreStore } from '../../../core/store';
 import type { DispatchPumpSnapshot } from '../../../app/services/dispatch-pump-service';
 import type { TaskResultService, TaskResultEnvelope } from '@stratix/contracts';
-import type { TaskQueueReason } from '@stratix/task-engine';
+import type { TaskQueueReason } from '@stratix-rts/task-engine';
 import { createCoreMcpHost } from '../context';
 import { McpToolError, type McpSuccessEnvelope } from '../envelope';
 import { queueStatusTool } from '../tools/queue';

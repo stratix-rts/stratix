@@ -3,7 +3,7 @@
  *
  * 背景：事故单 task_1797766150949_56 的 TS2322/TS2305 假红，根因是部署检出发版滞后 ——
  * 工作区 node_modules 软链穿透到共享/部署检出的**旧 dist**，类型门禁吃到了旧类型面。
- * 根治（修法 B）：根 tsconfig.json paths 把 `@stratix/task-engine` 钉死到本工区
+ * 根治（修法 B）：根 tsconfig.json paths 把 `@stratix-rts/task-engine` 钉死到本工区
  * packages/task-engine/src/index.ts —— 类型面永远吃本工区源码。
  * 只读告警（A 腿）：prepare 时对比工区 src 实算指纹与 dist/build-manifest.json 指纹，
  * 滞后/无法核实 ⇒ 登记处/租约带告知；不改链、不阻断 prepare。
@@ -85,16 +85,16 @@ afterAll(async () => {
 // ① 修法 B 回归：根 tsconfig.json（严格 JSON，禁注释）把引擎钉死到本工区源码
 // ---------------------------------------------------------------------------
 
-describe('根 tsconfig paths 钉死 @stratix/task-engine 到本工区源码（修法 B）', () => {
+describe('根 tsconfig paths 钉死 @stratix-rts/task-engine 到本工区源码（修法 B）', () => {
   it('tsconfig.json 仍是纯 JSON（production-build-sourcemap-guard 用严格 JSON.parse 读它）', () => {
     expect(() => JSON.parse(readFileSync(path.join(REPO_ROOT, 'tsconfig.json'), 'utf8'))).not.toThrow();
   });
 
-  it('paths[@stratix/task-engine] 精确指向 packages/task-engine/src/index.ts', () => {
+  it('paths[@stratix-rts/task-engine] 精确指向 packages/task-engine/src/index.ts', () => {
     const tsconfig = JSON.parse(readFileSync(path.join(REPO_ROOT, 'tsconfig.json'), 'utf8')) as {
       compilerOptions?: { paths?: Record<string, readonly string[]> };
     };
-    expect(tsconfig.compilerOptions?.paths?.['@stratix/task-engine']).toEqual([
+    expect(tsconfig.compilerOptions?.paths?.['@stratix-rts/task-engine']).toEqual([
       'packages/task-engine/src/index.ts',
     ]);
   });
@@ -279,7 +279,7 @@ describe('并发重建窗口内的指纹判定（不假红）', () => {
     await writeFile(
       path.join(fixture, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
       `${JSON.stringify({
-        packageName: '@stratix/task-engine',
+        packageName: '@stratix-rts/task-engine',
         algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
         fingerprint: '0'.repeat(64),
         fileCount: 1,
@@ -379,7 +379,7 @@ describe('清单稳定损坏（不可读 ≠ 滞后，确定性落定）', () =>
     await writeFile(
       path.join(fixture, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
       JSON.stringify({
-        packageName: '@stratix/task-engine',
+        packageName: '@stratix-rts/task-engine',
         algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
         fingerprint: '4'.repeat(64),
         fileCount: 0,
@@ -448,7 +448,7 @@ async function makeRepo(): Promise<string> {
   await mkdir(path.join(repo, 'packages', 'task-engine'), { recursive: true });
   await writeFile(
     path.join(repo, 'packages', 'task-engine', 'package.json'),
-    '{"name":"@stratix/task-engine"}\n',
+    '{"name":"@stratix-rts/task-engine"}\n',
     'utf8',
   );
   git(repo, 'add', '.gitignore', 'tracked.txt', 'packages/task-engine/package.json');
@@ -489,7 +489,7 @@ describe('prepare 的引擎 dist 滞后核对（只读告警腿）', () => {
     await writeFile(
       path.join(repo, 'packages', 'task-engine', 'dist', TASK_ENGINE_MANIFEST_FILENAME),
       `${JSON.stringify({
-        packageName: '@stratix/task-engine',
+        packageName: '@stratix-rts/task-engine',
         algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
         fingerprint: '0'.repeat(64),
         fileCount: 0,
@@ -544,7 +544,7 @@ describe('prepare 的引擎 dist 滞后核对（只读告警腿）', () => {
     await writeFile(
       path.join(engineDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
       `${JSON.stringify({
-        packageName: '@stratix/task-engine',
+        packageName: '@stratix-rts/task-engine',
         algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
         fingerprint: '1'.repeat(64),
         fileCount: 0,
@@ -598,7 +598,7 @@ describe('prepare 的引擎 dist 滞后核对（只读告警腿）', () => {
     await writeFile(
       path.join(engineDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
       `${JSON.stringify({
-        packageName: '@stratix/task-engine',
+        packageName: '@stratix-rts/task-engine',
         algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
         fingerprint: '2'.repeat(64),
         fileCount: 0,
@@ -623,7 +623,7 @@ describe('prepare 的引擎 dist 滞后核对（只读告警腿）', () => {
       process.execPath,
       [
         '-e',
-        'const fs=require("fs");setTimeout(()=>{fs.writeFileSync(process.argv[1],JSON.stringify({packageName:"@stratix/task-engine",algorithm:process.argv[2],fingerprint:process.argv[3],fileCount:0})+"\\n");},1500);',
+        'const fs=require("fs");setTimeout(()=>{fs.writeFileSync(process.argv[1],JSON.stringify({packageName:"@stratix-rts/task-engine",algorithm:process.argv[2],fingerprint:process.argv[3],fileCount:0})+"\\n");},1500);',
         path.join(engineDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
         TASK_ENGINE_MANIFEST_ALGORITHM,
         '2'.repeat(64),
@@ -650,7 +650,7 @@ describe('prepare 的引擎 dist 滞后核对（只读告警腿）', () => {
     await writeFile(
       path.join(engineDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
       `${JSON.stringify({
-        packageName: '@stratix/task-engine',
+        packageName: '@stratix-rts/task-engine',
         algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
         fingerprint: '3'.repeat(64),
         fileCount: 0,

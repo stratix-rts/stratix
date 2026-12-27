@@ -35,7 +35,7 @@
  *   v3.47（task_104 / v3.2b-B5）追加**自动起名接线**：建会话后异步起名（旁路，不阻塞任务开工）。
  */
 
-import { deriveGoalTitle } from '@stratix/task-engine';
+import { deriveGoalTitle } from '@stratix-rts/task-engine';
 
 import type {
   SessionEvent,
@@ -252,7 +252,7 @@ export function createTaskSessionRecorder(
   const createSession = (input: TaskSessionBeginInput): string | null => {
     if (!sessions) return null;
     try {
-      // 起名素材 = **目标标题**（@since task_271）：需求全文按 @stratix/task-engine 的
+      // 起名素材 = **目标标题**（@since task_271）：需求全文按 @stratix-rts/task-engine 的
       //   deriveGoalTitle 折成短标题 —— 带 title 的任务首行是「# <标题>」，取原值会把
       //   「# 」记号带进面板上的会话标题（「任务执行：# 熔断可观测口 你是 St…」）。
       //   规则只有一份（包里那份），这里不另写一遍剥记号的正则。

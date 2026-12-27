@@ -1,4 +1,4 @@
-# task_192 — @stratix/task-engine 抽离验收记录
+# task_192 — @stratix-rts/task-engine 抽离验收记录
 
 - 分支：`autopilot/task-192-task-engine`
 - Model：`glm-5.3-flash`（按派单标识记录）
@@ -122,7 +122,7 @@ Ran all test suites matching /src\/architecture/i.
 
 ```text
 package-lock.json contains private or non-public package URLs:
-- node_modules/@stratix/task-engine: packages/task-engine
+- node_modules/@stratix-rts/task-engine: packages/task-engine
 Regenerate the entry with the public https://registry.npmjs.org/ registry.
 ```
 
@@ -145,7 +145,7 @@ R2 保留首轮提交 `cefb7dca43039ee67d292db8c844cb9a84ee2f71`，只修复锁�
 - `npm run check:lockfile`：exit 0。
 - `npm run build:task-engine`：exit 0。
 - `npm --prefix packages/task-engine test`：exit 0；`5 passed` suites，`44 passed` tests。
-- `npm run typecheck`：首次 exit 2，原因是当前环境没有 `node_modules/@stratix/task-engine` 本地链接，并非源码类型错误；执行 `npm install --ignore-scripts` 补齐依赖后重跑 exit 0。安装未改动 tracked 锁文件。
+- `npm run typecheck`：首次 exit 2，原因是当前环境没有 `node_modules/@stratix-rts/task-engine` 本地链接，并非源码类型错误；执行 `npm install --ignore-scripts` 补齐依赖后重跑 exit 0。安装未改动 tracked 锁文件。
 - `npm run typecheck:app`：exit 0。
 - `npm run typecheck:tests`：exit 0。
 - 派单指定的 `npx jest src/core/__tests__/task.test.ts src/core/__tests__/mission.test.ts src/core/__tests__/mission-model.test.ts src/core/__tests__/mission-unlock.test.ts src/app/__tests__/task-delivery.test.ts src/app/__tests__/task-result-envelope.test.ts --runInBand`：exit 0；`6 passed` suites，`183 passed` tests。

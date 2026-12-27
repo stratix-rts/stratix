@@ -53,7 +53,7 @@
 
 过程记录（真实失败与修复，非一次跑绿）：
 
-- 门禁 1 首跑 **exit 2、100+ 错**：全部 `Cannot find module '@stratix/task-engine'` 及其类型级联（TS2307 → TS7006/TS7053/TS2322）。根因是 worktree 硬链 node_modules 的老坑：软链已重指本检出，但 `packages/task-engine` 没 dist（`types: dist/cjs/index.d.ts` 不存在）。`npm run build --prefix packages/task-engine` 重建 dist（fingerprint=b801d49e…，9 文件）后复跑 exit 0——「重指 + 重建」两步缺一不可。
+- 门禁 1 首跑 **exit 2、100+ 错**：全部 `Cannot find module '@stratix-rts/task-engine'` 及其类型级联（TS2307 → TS7006/TS7053/TS2322）。根因是 worktree 硬链 node_modules 的老坑：软链已重指本检出，但 `packages/task-engine` 没 dist（`types: dist/cjs/index.d.ts` 不存在）。`npm run build --prefix packages/task-engine` 重建 dist（fingerprint=b801d49e…，9 文件）后复跑 exit 0——「重指 + 重建」两步缺一不可。
 - jest 首跑两失败（开发期）：① doctor 子进程透传 `--mcp-url` 打到 mock，三调用钉死用例录到第 4 个请求 → 改为不透传（偏差 1）；② `--json` 用例断言平铺字段而 doc.usage 是原始 summary 形状 → doc.usage 平铺 summary 字段。
 
 ## 已知尾巴

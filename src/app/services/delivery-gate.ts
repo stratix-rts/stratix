@@ -3,7 +3,7 @@
  * delivery-gate-service.ts，由 Node 侧按需装载，浏览器模块图不包含它。
  */
 
-import type { CharacterTask } from '@stratix/task-engine';
+import type { CharacterTask } from '@stratix-rts/task-engine';
 
 import type { TaskManager } from '../../core/task';
 

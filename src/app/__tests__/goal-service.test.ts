@@ -19,7 +19,7 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 
-import type { CharacterTask, TaskGoal } from '@stratix/task-engine';
+import type { CharacterTask, TaskGoal } from '@stratix-rts/task-engine';
 
 import { emitWorldEvent } from '../../core/bus';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';

@@ -5,7 +5,7 @@ $ git rev-parse --abbrev-ref HEAD
 stratix/task_1797132328587_1
 ```
 
-# 引擎软链自愈：prepare 纠正共享 @stratix/task-engine 链
+# 引擎软链自愈：prepare 纠正共享 @stratix-rts/task-engine 链
 
 - 任务：task_1797132328587_1 / mission_1797132275851_1
 - 执行角色：衡镜（kimi-code / k3.1-pro）
@@ -17,15 +17,15 @@ stratix/task_1797132328587_1
 以下事故时间与运行表现来自任务给定的事故记录；源码路径为本任务检出中的对应链路，未把事故记录冒充为本轮重新制造的线上事故。
 
 1. 事故时 `prepareWorktreeIgnoredFiles` 将 `worktree/node_modules` 整链到 `sourceRoot/node_modules`（事故时 `src/app/services/task-workspace-lifecycle-node.ts:161-166`），因此 worktree 内 npm 操作面对的是共享依赖目录。
-2. 根包以本地文件依赖声明引擎：`package.json:100` 为 `"@stratix/task-engine": "file:packages/task-engine"`；`package-lock.json:3397-3399` 将 `node_modules/@stratix/task-engine` 记为指向 `packages/task-engine` 的 link。事故记录中的 worker npm 操作把这条共享链重写到了 `task_1797121255183_7` 的 worktree 引擎副本。
-3. 服务运行时继续经共享 `sourceRoot/node_modules/@stratix/task-engine` 解析，因而读到旧副本，出现 `(0, import_task_engine.taskResultTiming) is not a function`；只重建当前检出 dist 或换版重启无法纠正这条链。
-4. worktree 内引擎分支语义来自另一条相对链，不经过共享链：`src/app/services/task-workspace-lifecycle-node.ts:206-210` 保持 `worktree/src/node_modules/@stratix/task-engine -> ../../../packages/task-engine`。
+2. 根包以本地文件依赖声明引擎：`package.json:100` 为 `"@stratix-rts/task-engine": "file:packages/task-engine"`；`package-lock.json:3397-3399` 将 `node_modules/@stratix-rts/task-engine` 记为指向 `packages/task-engine` 的 link。事故记录中的 worker npm 操作把这条共享链重写到了 `task_1797121255183_7` 的 worktree 引擎副本。
+3. 服务运行时继续经共享 `sourceRoot/node_modules/@stratix-rts/task-engine` 解析，因而读到旧副本，出现 `(0, import_task_engine.taskResultTiming) is not a function`；只重建当前检出 dist 或换版重启无法纠正这条链。
+4. worktree 内引擎分支语义来自另一条相对链，不经过共享链：`src/app/services/task-workspace-lifecycle-node.ts:206-210` 保持 `worktree/src/node_modules/@stratix-rts/task-engine -> ../../../packages/task-engine`。
 5. 配置核对：`packages/task-engine/package.json` 实际没有 `workspaces` 字段；本轮依据真实根包 `file:` 依赖与 lockfile 的 link 记录理解重写链路，没有虚构 workspaces 配置。
 
 ## 实现映射
 
 - `src/app/services/task-workspace-lifecycle-node.ts:159-188`：新增 `ensureSharedTaskEngineLink`。
-  - 每次 prepare 检查 `sourceRoot/node_modules/@stratix/task-engine` 的 `realpath` 与目标类型。
+  - 每次 prepare 检查 `sourceRoot/node_modules/@stratix-rts/task-engine` 的 `realpath` 与目标类型。
   - 解析目标的路径段包含 `task-workspaces`，或目标不是目录时，判定需要纠正。
   - `ENOENT`（缺失/ dangling link）、`ENOTDIR`、`ELOOP` 等缺失或损坏形态进入纠正；其他 I/O 错误如实抛出。
   - 纠正为 `realpath(sourceRoot/packages/task-engine)` 的目录软链，并在替换后通过现有 logger 写入旧目标与新目标。
@@ -92,7 +92,7 @@ Time:        9.232 s
 > npm --prefix packages/task-engine run build
 
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797132328587_1/worktree/packages/task-engine/dist/build-manifest.json fingerprint=02cd8cf05d775171bc3adb27f194b60cf055ff92dfa247c84a5758a47b92ded5 files=9

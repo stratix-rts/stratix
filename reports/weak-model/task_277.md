@@ -79,14 +79,14 @@ if (keptTasks.length >= MAX_TASKS) {
 #### A-2 import 处（`src/stratix-gateway/mcp/tools/task.ts:56-64`）
 
 ```ts
-import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
+import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix-rts/task-engine';
 ...
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 ```
 
-- `dropSettledTasks` 来自 **`@stratix/task-engine`**（gateway → 包，方向合法）。**没有**在工具里另写一遍「什么算终态」的规则 —— 终态口径只有包里那一份定义。
+- `dropSettledTasks` 来自 **`@stratix-rts/task-engine`**（gateway → 包，方向合法）。**没有**在工具里另写一遍「什么算终态」的规则 —— 终态口径只有包里那一份定义。
 - `filterInstanceScope` / `scopeOf` 来自 **`../../../core/project/entity-scope`**（gateway → core，方向合法）。`scopeOf` 本文件原本就已 import（用于 `tools/task.ts:921-922` 的跨副本判定），本次只是**补上 `filterInstanceScope`**，没有新增一条到 core 的依赖边。
-- **同一函数实例已实测核对**：写了一条临时 jest 用例断言 `core/task/machine.ts`（core 的再导出）与 `@stratix/task-engine` 的 `dropSettledTasks` 是**同一个函数对象**（`expect(...).toBe(...)` 通过）⇒ 工具与 core 走的是**同一份**腾位子实现，不会漂移。
+- **同一函数实例已实测核对**：写了一条临时 jest 用例断言 `core/task/machine.ts`（core 的再导出）与 `@stratix-rts/task-engine` 的 `dropSettledTasks` 是**同一个函数对象**（`expect(...).toBe(...)` 通过）⇒ 工具与 core 走的是**同一份**腾位子实现，不会漂移。
 
 #### A-3 注释（why，`@since task_277`）
 
@@ -175,7 +175,7 @@ EXIT=0
 
 ### 5. 附加核对（非合同要求，为把「同一把尺子」钉死）
 
-`node -e "require('@stratix/task-engine')"` 实测 `dropSettledTasks` 在**运行期**（CJS dist）可解析、`typeof === 'function'`；另加一条临时 jest 用例断言 core 再导出的 `dropSettledTasks` 与包里的**是同一个函数对象**（`toBe` 通过），临时文件已删除。
+`node -e "require('@stratix-rts/task-engine')"` 实测 `dropSettledTasks` 在**运行期**（CJS dist）可解析、`typeof === 'function'`；另加一条临时 jest 用例断言 core 再导出的 `dropSettledTasks` 与包里的**是同一个函数对象**（`toBe` 通过），临时文件已删除。
 
 ---
 
@@ -185,7 +185,7 @@ EXIT=0
 2. **未做真机端到端** —— **重启后的专用实例上经真源派一单再读回**这一步**由父会话做**（本 worker 无权重启专用实例 / 不写主检出）。本单验证在「进程内夹具 + 真 core 总线（`emitCommand` → runtime → `assignTask` 同步，故回读立刻可见）」层面完成。
 3. **一次通过率未判定** —— 待父会话复核后确定，本报告不预写。
 4. **模型身份来自 harness 自报** —— 无法从上游响应体回读模型字段；若父会话要求以响应体为准，此处应记为 `unknown`。
-5. **`packages/task-engine/**` 未改** —— 按合同本单不碰该包（且 worktree 的 `@stratix/task-engine` 解析到自动驾驶检出的 dist，改了自带验证看不到）。三条 typecheck 脚本会重建其 `dist/`（已 gitignore，`git status` 干净）。运行期解析到的是 `.../stratix-autopilot/packages/task-engine/dist/cjs/index.js`，其中**本就有** `dropSettledTasks`（实测确认），故本单不需要动那个包。
+5. **`packages/task-engine/**` 未改** —— 按合同本单不碰该包（且 worktree 的 `@stratix-rts/task-engine` 解析到自动驾驶检出的 dist，改了自带验证看不到）。三条 typecheck 脚本会重建其 `dist/`（已 gitignore，`git status` 干净）。运行期解析到的是 `.../stratix-autopilot/packages/task-engine/dist/cjs/index.js`，其中**本就有** `dropSettledTasks`（实测确认），故本单不需要动那个包。
 6. **`MAX_TASKS` / core / 开机恢复均未改** —— 按合同只动工具那一处。开机恢复仍会把世界态装满到上限（那是**有界广播**的正当约束，不是不变量）；本单修的是「派单入口按在办任务数判容量」这一处 —— 恢复装满历史不再堵住派单。
 
 ---
@@ -207,6 +207,6 @@ A、B 两项合同全部落地；越界改动 **0** 个文件；四条强制验�
 - Stratix 门禁实测（G2，专用实例）：受影响三套 + 架构铁律全绿；三段 typecheck 退出码 0；eslint 0 problems；`git diff --check` rc=0。
 - 父会话实跑（集成分支 `autopilot/task-277-task-capacity-guard-final` = `origin/master b1d73bf7` + 单提交 `3d1832e4`）：三段 typecheck 0；eslint 0 problems；受影响 + 架构铁律 6 套 **153/153**；**全量 jest：488 套通过（1 套既有 skip）、7660 条通过、0 失败**（`full-jest-277-3d1832e4.log`）。
 - 合同核对：
-  - **A 同一把尺子** ✓：前置守门改为 `scopeOf(state.activeInstanceId)` → `filterInstanceScope` → `dropSettledTasks(scoped, MAX_TASKS - 1)` → `kept.length >= MAX_TASKS` 才拒；`dropSettledTasks` 取自 `@stratix/task-engine`，`filterInstanceScope` / `scopeOf` 取自 core —— 没有第二份「什么算终态」。错误码、文案、hint 未变。
+  - **A 同一把尺子** ✓：前置守门改为 `scopeOf(state.activeInstanceId)` → `filterInstanceScope` → `dropSettledTasks(scoped, MAX_TASKS - 1)` → `kept.length >= MAX_TASKS` 才拒；`dropSettledTasks` 取自 `@stratix-rts/task-engine`，`filterInstanceScope` / `scopeOf` 取自 core —— 没有第二份「什么算终态」。错误码、文案、hint 未变。
   - **B 测试** ✓：事故复现（99 终态 + 1 在办 ⇒ 成功）、真的满了仍拒（100 在办 ⇒ 拒且零派单命令）、副本口径两组（别的副本的在办 / 终态都不占位）、边界（99 在办成功 / 100 在办拒）；既有断言 0 改动（测试文件只动了一行 import）。
 - **未验证项（如实）**：重启后的专用实例上经真源派一单读回 —— 要等没有在途任务时把服务重启到含本提交的 master 后做，届时回填 PR 评论。

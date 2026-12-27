@@ -5,7 +5,7 @@
 > npm --prefix packages/task-engine run build
 
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/packages/task-engine/dist/build-manifest.json fingerprint=02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c files=28
@@ -39,7 +39,7 @@
 [start:verified] ④ 网关 dist 新鲜度：src/stratix-gateway ↔ dist/stratix-gateway（mtime 对账，排除 *.test.ts 与 *.spec.ts）
 [start:verified] ④ 网关 dist 新鲜度 通过：dist 新鲜（src 最新 @2026-12-20T00:31:16.220Z ≤ dist 最新 @2026-12-20T00:39:18.928Z，src 137 文件 / dist 270 文件）
 [start:verified] ⑤ @stratix 软链族：node_modules/@stratix/<短名>（必需集合从 packages 下各包 package.json 的 name 推导）
-[start:verified] ⑤ @stratix 软链族 通过：2 个 @stratix 软链在位：@stratix/contracts、@stratix/task-engine
+[start:verified] ⑤ @stratix 软链族 通过：2 个 @stratix 软链在位：@stratix/contracts、@stratix-rts/task-engine
 [start:verified] ⑥ src 树产物守卫：node scripts/check-no-src-artifacts.mjs（扫 packages/*/src 与 src 下的 *.js / *.d.ts）
 [start:verified] ⑥ src 树产物守卫 通过：[check-no-src-artifacts] 扫描 3 个 src 树（packages/contracts/src、packages/task-engine/src、src），共 1988 个文件：无 *.js / *.d.ts 构建产物混入
 [start:verified] node 版本对账 + 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族 + src 树产物守卫通过，启动 gateway…

@@ -3,7 +3,7 @@
 // why 不用仓库根的 vite.config.ts：
 //   ① 根配置带 Phaser / world-sync / 代理到默认实例（7523/7524）—— 取证页只需要两个 HUD 组件，
 //      不需要战场画布与真服务（数据是脚本生成的夹具，UI-AB-REVIEW §2.2 允许）；
-//   ② 根配置把 @stratix/task-engine 解析到 node_modules 里那条指向**另一份检出**的软链，
+//   ② 根配置把 @stratix-rts/task-engine 解析到 node_modules 里那条指向**另一份检出**的软链，
 //      仓外路径会被 vite 的 fs.allow 拒掉 ⇒ 这里显式指回仓内源。
 //
 // 同数据保证：A / B 两页 import **同一个** fixture-envelopes.ts 的同一个数组对象。
@@ -30,7 +30,7 @@ export default defineConfig({
       '@stratix-data-store': resolve(ROOT, 'src/stratix-data-store'),
       '@stratix/openclaw-adapter': resolve(ROOT, 'src/stratix-openclaw-adapter'),
       // 仓内 task-engine 源（不走 node_modules 那条指向别家检出的软链）。
-      '@stratix/task-engine': resolve(ROOT, 'packages/task-engine/src/index.ts'),
+      '@stratix-rts/task-engine': resolve(ROOT, 'packages/task-engine/src/index.ts'),
     },
   },
   server: {

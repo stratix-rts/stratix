@@ -102,7 +102,7 @@ module.exports = {
   testTimeout: 15000,
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
-    '^@stratix/task-engine$': '<rootDir>/packages/task-engine/src/index.ts',
+    '^@stratix-rts/task-engine$': '<rootDir>/packages/task-engine/src/index.ts',
     // why M1-a：contracts 走源码口径（同 task-engine 先例），jest 不依赖 dist 构建产物。
     '^@stratix/contracts$': '<rootDir>/packages/contracts/src/index.ts',
     '^@stratix-core/(.*)$': '<rootDir>/src/stratix-core/$1',

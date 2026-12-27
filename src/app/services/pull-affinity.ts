@@ -1,11 +1,11 @@
 /**
- * 文件职责：**人设倾向排序**（app 层接线）—— 把 @stratix/task-engine 的倾向判据接到认领候选上：
+ * 文件职责：**人设倾向排序**（app 层接线）—— 把 @stratix-rts/task-engine 的倾向判据接到认领候选上：
  *   角色人设 / 标签 → 任务类型标签（开发 / 测试 / 创意 / 设计 / 音视频 / 调研）的**倾向排序**。
  * 输入：认领者的 worker id + 当前世界态（角色名册）、候选任务列表。
  * 输出：重排后的候选列表（**只改次序，不删任何一条**）。
  * 禁止事项：
  *   1. 把倾向当硬门槛 —— 倾向只改次序；工程型照样能领创意单（排在后面）；
- *   2. 自己造判据 —— 判据只有一份，在 @stratix/task-engine 的 persona-affinity.ts；
+ *   2. 自己造判据 —— 判据只有一份，在 @stratix-rts/task-engine 的 persona-affinity.ts；
  *   3. 猜人设 —— 拿不到角色人设就零倾向（候选次序不变），不替角色编人设；
  *   4. 改优先级语义 —— 优先级仍是第一排序键，倾向只在**同优先级内**改次序。
  *
@@ -20,7 +20,7 @@ import {
   rankByPersonaAffinity,
   type AffinityProfile,
   type PersonaAffinable,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /** 优先级的排序位（小的在前）：P0 > P1 > P2 > P3。 */
 export const MISSION_PRIORITY_RANK: Readonly<Record<string, number>> = {

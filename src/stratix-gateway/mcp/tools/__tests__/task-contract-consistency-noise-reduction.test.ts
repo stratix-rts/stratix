@@ -117,7 +117,7 @@ describe('① 2026-12-20 两单 SPEC 重放 = 零误报告警', () => {
       "import { TERMS } from '../../docs/UBIQUITOUS-LANGUAGE';",
     'docs/UBIQUITOUS-LANGUAGE.md': '# 通用语言术语表',
     'reports/design/whitebox-readiness-20261220.md': '# 白盒就绪度',
-    'packages/task-engine/package.json': '{"name":"@stratix/task-engine"}',
+    'packages/task-engine/package.json': '{"name":"@stratix-rts/task-engine"}',
     'tsconfig.build-backend.json': '{"compilerOptions":{}}',
   });
 

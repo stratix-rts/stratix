@@ -30,7 +30,7 @@ $ npm -v
 
 ```
 $ curl -s http://127.0.0.1:7724/health
-{"status":"ok","timestamp":1796774034816,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"083683b68df5ba742c377bf147f634f76f3a7f09","startedAt":1796773887396,"build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044","distFingerprint":"ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044"}}}
+{"status":"ok","timestamp":1796774034816,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"083683b68df5ba742c377bf147f634f76f3a7f09","startedAt":1796773887396,"build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044","distFingerprint":"ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044"}}}
 $ git -C /home/hotjp/Work/stratix-autopilot merge-base --is-ancestor 083683b68df5 HEAD && echo contains-fix
 contains-fix
 ```
@@ -97,7 +97,7 @@ items 71 条，id 无重复
 # 父会话真机取证 · 拆解子任务继承父任务 units（mission_1796651361123_12）· 专用实例 master 083683b6（2026-12-09 07:51 发版）
 
 - 取证人：父会话（寻迹，cron 4dd8cc5b）；时间一律 UTC。取证脚本：`workspace/tmp/m12-live.py`（第一轮：建父任务 → 拆解 → ready → confirm → 清理）与 `workspace/tmp/m12-live-2.out` 里的内联脚本（第二轮：读回执里的 unit_ids 与 ready 队列，wip_limit 放宽到 10 以便队列非空）。
-- 发版：`stratix-autopilot-restart.sh 083683b6` 07:51:23 CST 起；发版前备份 `backups/stratix-pre-m12-*.sqlite` 与对应 world-snapshot。本轮改了 `@stratix/task-engine` 的类型，`start:verified` 启动前重建了引擎：health 的 taskEngine fingerprint 从 `96c09f5c…` 变为 `ae8a857d…`、fresh=true。
+- 发版：`stratix-autopilot-restart.sh 083683b6` 07:51:23 CST 起；发版前备份 `backups/stratix-pre-m12-*.sqlite` 与对应 world-snapshot。本轮改了 `@stratix-rts/task-engine` 的类型，`start:verified` 启动前重建了引擎：health 的 taskEngine fingerprint 从 `96c09f5c…` 变为 `ae8a857d…`、fresh=true。
 
 ## ① 服务版本
 ```
@@ -147,7 +147,7 @@ contains-merge-083683b6
 - 第二轮：拆解回执里子任务的 `unit_ids` = `["unit_character_1796484736671_1"]`（= 父任务的单位，子任务没传 units）；`stratix_mission_ready {wip_limit:10}`：父任务不在队列里、A 在、依赖 A 的 B 不在。
 - 清理：A（running）用 `stratix_mission_complete` 关成 done；两个父任务与 B 用 `stratix_mission_cancel` 移除（`removed:true`、`units_released:1`）。板上留下 1 条 done 的探针子任务（mission_1796773905246_4）。
 
-## ⑤ 父会话复核数字（集成分支 = 任务提交 dee57fad + origin/master cc7e1a44，无冲突；worktree 内建 src/node_modules/@stratix/task-engine 软链，tsc / jest 读本分支的引擎）
+## ⑤ 父会话复核数字（集成分支 = 任务提交 dee57fad + origin/master cc7e1a44，无冲突；worktree 内建 src/node_modules/@stratix-rts/task-engine 软链，tsc / jest 读本分支的引擎）
 - typecheck ×3 = 0；定向 23 套 / 451 条；引擎包自己的用例 `npm --prefix packages/task-engine run test` 7 套 / 89 条；architecture 5 套 / 31 条；全量 jest 539 passed / 1 skipped 套、8768 passed / 19 skipped / 0 failed 条；`git diff --check origin/master HEAD` 干净。
 
 ## ⑥ 没做的（如实）
@@ -188,7 +188,7 @@ Time:        1.505 s
 ```
 
 - 完整输出在 `/tmp/reldi_6.log`、`/tmp/reldi_7.log`。取用例名用的 verbose 复跑在 `/tmp/reldi_8.log`，同样 3 套 / 151 条，✕ 0 个。
-- 引擎解析说明：本 worktree 的 `node_modules` 是指向自动驾驶检出 `node_modules` 的软链，根 jest 里 `@stratix/task-engine` 解析到该检出的 `packages/task-engine` dist（本 worktree 没有 dist）。那份 dist 正是 health 报 fresh 的那一份（指纹 `ae8a857d…`），它的源码树与本 worktree 逐文件一致，所以读到的是同一份 `083683b6`。引擎包自己的用例经 `jest.config.cjs` 的 `moduleNameMapper` 直接读本 worktree 的 `packages/task-engine/src/index.ts`。就绪队列里已有同主题待办 `mission_1796773682729_5`（任务 worktree 里 @stratix/task-engine 解析到自动驾驶检出的旧 dist），本单不另立单。
+- 引擎解析说明：本 worktree 的 `node_modules` 是指向自动驾驶检出 `node_modules` 的软链，根 jest 里 `@stratix-rts/task-engine` 解析到该检出的 `packages/task-engine` dist（本 worktree 没有 dist）。那份 dist 正是 health 报 fresh 的那一份（指纹 `ae8a857d…`），它的源码树与本 worktree 逐文件一致，所以读到的是同一份 `083683b6`。引擎包自己的用例经 `jest.config.cjs` 的 `moduleNameMapper` 直接读本 worktree 的 `packages/task-engine/src/index.ts`。就绪队列里已有同主题待办 `mission_1796773682729_5`（任务 worktree 里 @stratix-rts/task-engine 解析到自动驾驶检出的旧 dist），本单不另立单。
 
 ## 6. 偏差
 

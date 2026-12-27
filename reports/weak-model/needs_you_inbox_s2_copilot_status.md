@@ -24,7 +24,7 @@ autopilot/needs-you-inbox-s2-copilot-status
 
 | 文件 | 位置 | 改了什么 |
 |------|------|----------|
-| `src/stratix-gateway/mcp/tools/governance.ts` | `:1`、`:3`、`:21`、`:22` | 新 import：`deriveGoalTitle`（`@stratix/task-engine`）、`EvalOptimizeLoopState`、`core/needs-you` 的 `buildNeedsYouSummary`、`inInstanceScope` |
+| `src/stratix-gateway/mcp/tools/governance.ts` | `:1`、`:3`、`:21`、`:22` | 新 import：`deriveGoalTitle`（`@stratix-rts/task-engine`）、`EvalOptimizeLoopState`、`core/needs-you` 的 `buildNeedsYouSummary`、`inInstanceScope` |
 | 同上 | `:207` | 共用的原因句常量 `REQUIREMENT_GATES_NOT_AVAILABLE_REASON`（需求门段与 needs_you 同一句） |
 | 同上 | `:210`–`:237` | `ScopedRequirementGate` / `ScopedRequirementGates` + **共用过滤函数** `filterRequirementGates`（归属：门记的副本 → 任务的副本 → 默认沙盒；先副本后终态） |
 | 同上 | `:261`、`:274`、`:282` | `scopedRequirementGates`（没账本 ⇒ null）；`requirementGatesSection` 改吃过滤结果，available 时多出 `omitted_other_instance` |
@@ -89,7 +89,7 @@ autopilot/needs-you-inbox-s2-copilot-status
 
 提交之后的带范围空白检查 `git diff --check origin/master..HEAD` 在提交链里跑；本报告先于提交落盘，结果以父会话复核为准。
 
-施工中红过的（都已修）：eslint `import/order` 两次（`@stratix/task-engine` 后缺分组空行；`core/mission` 应排在 `core/needs-you` 之前）；我自己夹具的两处错（`gatesOf` 传了数组而不是展开；老账本那条用例多放了一条 pending 编组）。
+施工中红过的（都已修）：eslint `import/order` 两次（`@stratix-rts/task-engine` 后缺分组空行；`core/mission` 应排在 `core/needs-you` 之前）；我自己夹具的两处错（`gatesOf` 传了数组而不是展开；老账本那条用例多放了一条 pending 编组）。
 
 ## 6. 真实输出（governance 第 3 条用例、`instance_id: 'project-a'` 的 `needs_you`）
 

@@ -309,7 +309,7 @@ for m in store bus runtime; do
 done
 ```
 
-**三选一决策：npm 包。** 由 server 仓发布私有或公共 npm 包 `@stratix/contracts`，World 在 lockfile 中精确钉版；同时发布既有 `@stratix/task-engine`，contracts 对它声明精确依赖。理由：
+**三选一决策：npm 包。** 由 server 仓发布私有或公共 npm 包 `@stratix/contracts`，World 在 lockfile 中精确钉版；同时发布既有 `@stratix-rts/task-engine`，contracts 对它声明精确依赖。理由：
 
 - 单一源码、SemVer、CI 可缓存、可回溯，最适合 129 个符号和 world-sync 双消费者。
 - 打包副本会在每次修复后产生第二个事实源，正是本次要消除的漂移。
@@ -318,7 +318,7 @@ done
 包的边界：
 
 1. `@stratix/contracts`：`core/types.ts`、world-sync 纯协议、wire DTO、共享冻结常量、`CoreStore`/`StateListener` 等接口、无 IO 的初始状态与本地 bus 小运行件；不得 import Electron、DOM、Phaser、Express、SQLite 或 Node IO。
-2. `@stratix/task-engine`：任务/编组任务类型和状态机，继续由 server 持有。
+2. `@stratix-rts/task-engine`：任务/编组任务类型和状态机，继续由 server 持有。
 3. `@stratix/service`（内部 dev 包）：server 构建产物，仅供 World 的 `STRATIX_REMOTE!=1` 本地回退模式使用，作为 devDependency；生产 World 只依赖 contracts + WS/REST，CI 禁止把 service/core runtime 打进 Electron 生产包。
 4. REST 共享 DTO：`app/services/task-result.ts` 的返回信封、`team-plan*.ts` 的请求/响应类型和 `session-history` 常量拆到 contracts；`team-plan` 的 core 执行逻辑和 `team-plan-execution.ts` 留 server。其它 `core/**` 不整树发包，按 import closure 逐项判为纯契约或 server 端口。
 

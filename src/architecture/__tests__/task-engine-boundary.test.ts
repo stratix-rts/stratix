@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as ts from 'typescript';
 
-import * as engine from '@stratix/task-engine';
+import * as engine from '@stratix-rts/task-engine';
 import * as taskDelivery from '../../app/services/task-delivery';
 import * as taskResult from '../../app/services/task-result';
 import * as missionMachine from '../../core/mission/machine';
@@ -33,7 +33,7 @@ function moduleSpecifiers(file: string): string[] {
   return specs;
 }
 
-describe('@stratix/task-engine architecture boundary', () => {
+describe('@stratix-rts/task-engine architecture boundary', () => {
   it('contains no platform, DOM, IO or other Stratix layer dependency', () => {
     const bannedModules = /^(?:electron|phaser|fs|node:fs|path|node:path|http|node:http|https|node:https)(?:\/|$)/;
     for (const file of sourceFiles(PACKAGE_SRC)) {

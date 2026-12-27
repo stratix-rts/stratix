@@ -16,7 +16,7 @@
 
 ## ④ task_1797688368822_36（task-engine 抽离 S2 R2，衡宇，mission_1797688310955_62）——已合并
 - R2 交付：cherry-pick 8fa50561（patch-id 与 R1 逐字相同）+ 返修补记；返修 0 轮、越界 0、既有断言改动 0、新增依赖 0；worker 自报模型 MiniMax-M3.1-Flash（上游响应体不可回读）。
-- 父验：合并树 4773b12c 双面 typecheck 0 错（exit 0 / 0）；`@stratix/task-engine` 26 套件 443 例全绿；对外导出符号集 9 文件（claim / run-policy / wake-ticket / pipeline / manager / entity-scope / delivery-contract / gate-table / contracts types）前后逐名一致；禁改面 0 命中、LRA 依赖 0 命中；全量 jest：分支 14789 过 / 2 红，合并树 **14793 过 / 2 红 / 20 skip（与 master 基线逐项一致）**。
+- 父验：合并树 4773b12c 双面 typecheck 0 错（exit 0 / 0）；`@stratix-rts/task-engine` 26 套件 443 例全绿；对外导出符号集 9 文件（claim / run-policy / wake-ticket / pipeline / manager / entity-scope / delivery-contract / gate-table / contracts types）前后逐名一致；禁改面 0 命中、LRA 依赖 0 命中；全量 jest：分支 14789 过 / 2 红，合并树 **14793 过 / 2 红 / 20 skip（与 master 基线逐项一致）**。
 - 合并 4773b12c 已推 origin；mission_62 显式关单（awaiting_review → done）。
 
 ## ⑤ task_1797686723330_32（探针 R2，试锋，mission_1797686679182_55）——已知红线误杀→父验收割

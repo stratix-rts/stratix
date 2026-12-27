@@ -22,7 +22,7 @@ autopilot/steer-smoke-677532d7
 `curl -s http://127.0.0.1:7724/health`，exit=0，原文：
 
 ```json
-{"status":"ok","timestamp":1797020069468,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"677532d7f87ea9a63488f611c26394b7aa6ab69b","startedAt":1797019824529,"build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"3eddc56b558ce37ca5208745f06b7845c0e57b0a97ce899c151db84c6bc3c1ff","distFingerprint":"3eddc56b558ce37ca5208745f06b7845c0e57b0a97ce899c151db84c6bc3c1ff","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：3eddc56b558ce37ca5208745f06b7845c0e57b0a97ce899c151db84c6bc3c1ff"}}}
+{"status":"ok","timestamp":1797020069468,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"677532d7f87ea9a63488f611c26394b7aa6ab69b","startedAt":1797019824529,"build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"3eddc56b558ce37ca5208745f06b7845c0e57b0a97ce899c151db84c6bc3c1ff","distFingerprint":"3eddc56b558ce37ca5208745f06b7845c0e57b0a97ce899c151db84c6bc3c1ff","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：3eddc56b558ce37ca5208745f06b7845c0e57b0a97ce899c151db84c6bc3c1ff"}}}
 ```
 
 判读：

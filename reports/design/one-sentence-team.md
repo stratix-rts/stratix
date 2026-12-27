@@ -76,7 +76,7 @@ M2 的**后端最小闭环**（mission_1797440650507_23）与**向导 UI**（mis
 
 | 合同字段 | 事实源 | 文件 |
 |---|---|---|
-| 在制品上限 | `DEFAULT_MISSION_WIP_LIMIT` | `@stratix/task-engine` |
+| 在制品上限 | `DEFAULT_MISSION_WIP_LIMIT` | `@stratix-rts/task-engine` |
 | 验收命令 | `CODE_LIGHT_GATES`（本部署缺省门禁表） | `src/core/pipeline/gate-table.ts`（只读引用） |
 | 禁改红线 | `DEFAULT_PROTECTED_PATHS` | `src/core/pipeline/gate-table.ts`（只读引用） |
 | 允许白名单 | —— | **刻意为空**（不虚构） |

@@ -13,7 +13,7 @@ import { defaultPolicy, type DispatchPolicy } from '../../core/dispatch-policy';
 import { matchTaskWorker, prepareTaskPools, type DispatchPoolState, type DispatchWorker, type MatchContext } from '../../core/dispatch/match';
 import { createTaskManager, type TaskManager } from '../../core/task';
 import { createStore } from '../../core/store';
-import { type CharacterTask } from '@stratix/task-engine';
+import { type CharacterTask } from '@stratix-rts/task-engine';
 import { enqueueReviewTask } from '../services/review-service';
 
 const NOW = 5_000_000;

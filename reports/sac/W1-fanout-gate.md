@@ -110,7 +110,7 @@ fanoutLimitsFor: (poolHint) => resolveFanoutLimits(dispatchPolicy.get().policy, 
 - **不改既有 MCP 工具参数语义**：`stratix_task_enqueue` inputSchema 零改动（逐字核对 diff：只有 description 与错误行）；新增错误码是合同明文允许的变更。
 - **不碰 goal / link / usage / ledger / workspace-lifecycle 域**：25 个改动文件的清单里没有这些域的文件（改动集中在 dispatch / dispatch-policy / task / needs-you / stratix-gateway/mcp / service / docs/MCP-SPEC / reports）。
 - **测试不删不 skip**：唯一测试改动见 §5.2；全量跑 19 条 skipped 与基线相同。
-- 环境准备（非仓库改动）：worktree `node_modules` 经 `cp -al` 主检出硬链接复制，`@stratix/task-engine` 软链重指本 worktree 后 `npm run build:task-engine` 重建 dist——只为门禁可跑，不进提交。
+- 环境准备（非仓库改动）：worktree `node_modules` 经 `cp -al` 主检出硬链接复制，`@stratix-rts/task-engine` 软链重指本 worktree 后 `npm run build:task-engine` 重建 dist——只为门禁可跑，不进提交。
 
 ## 8. 已知尾巴（留给评审 / W2）
 

@@ -79,7 +79,7 @@ export const ORPHAN_TASK_INTERRUPT_REASON = '重启中断：服务重启导致�
 
 JSDoc 写在 `src/app/services/persistence/instance-loader-node.ts:86-99`，逐条写明「前缀即判据」的对账口径与 why：
 
-- 失败分类码由 `@stratix/task-engine` 的 `taskFailureCode` 从 **output 开头的前缀** 映射 ⇒
+- 失败分类码由 `@stratix-rts/task-engine` 的 `taskFailureCode` 从 **output 开头的前缀** 映射 ⇒
   「重启中断：」就是「本次失败是网关重启打断、不是任务本身出错」的唯一判据，供 S2 对账分流。
 - 前缀唯一且不与既有前缀表冲突（逐条比对见 §2.3）。
 - 不新增相位词：`restart_interrupted` 是**失败分类码**，任务相位仍是既有 `failed`。
@@ -226,15 +226,15 @@ M3 额外证明：人工停止的 `aborted` 口径既有前缀真的被本单新
 
 1. **运行时**：本单第一轮验收跑在默认 node v24.22.1 上，**不符合**仓库钉住的 `>=23.11.0 <24` ⇒ 已按
    `.mise.toml`（node 23.11.1）**全部重跑**，本报告 §4 只抄重跑那一轮的输出。
-2. **@stratix/task-engine 软链外指（环境错，非代码错）**：
+2. **@stratix-rts/task-engine 软链外指（环境错，非代码错）**：
    - 本 worktree 的 `node_modules` 是指向共享目录 `/home/hotjp/Work/stratix-autopilot/node_modules` 的软链；
-     共享目录里的 `node_modules/@stratix/task-engine` **当前指向另一个任务的工作区**
-     （观测期间先后指向 `task_1797091796106_3`、后指向 `task_1797091811197_5`）⇒ 宿主 `import '@stratix/task-engine'`
+     共享目录里的 `node_modules/@stratix-rts/task-engine` **当前指向另一个任务的工作区**
+     （观测期间先后指向 `task_1797091796106_3`、后指向 `task_1797091811197_5`）⇒ 宿主 `import '@stratix-rts/task-engine'`
      与 `tsc --noEmit` 的 `.d.ts` 解析会读到**别人的 dist**。
    - 修法（worktree 局部、gitignore 已覆盖、不影响并行任务）：
-     `mkdir -p src/node_modules/@stratix && ln -sfn ../../../packages/task-engine src/node_modules/@stratix/task-engine`
+     `mkdir -p src/node_modules/@stratix && ln -sfn ../../../packages/task-engine src/node_modules/@stratix-rts/task-engine`
      ⇒ `--listFiles` 已确认 typecheck 解析到本 worktree 的 dist（§4）。
-   - **测试本来就不受影响**：根 `jest.config.js` 的 `moduleNameMapper` 把 `^@stratix/task-engine$` 映射到
+   - **测试本来就不受影响**：根 `jest.config.js` 的 `moduleNameMapper` 把 `^@stratix-rts/task-engine$` 映射到
      `<rootDir>/packages/task-engine/src/index.ts`（本 worktree **源码**），task-engine 自己的 `jest.config.cjs`
      同样映射到 `<rootDir>/src/index.ts`。
    - 类型面未变（只是在既有 `readonly [string, string][]` 里加了一条字面量）⇒ 软链指错也不会产生「typecheck 报符号缺失」。
@@ -246,7 +246,7 @@ M3 额外证明：人工停止的 `aborted` 口径既有前缀真的被本单新
 | # | 事项 | 说明 |
 | --- | --- | --- |
 | 1 | 首次验收跑在错误 node 版本 | 默认 node v24.22.1 不满足 `engines`；已在 node 23.11.1 下全部重跑，报告只抄重跑结果（§6.1） |
-| 2 | 建了 `src/node_modules/@stratix/task-engine` 软链 | 修环境错（软链外指），文件在 gitignore 内、不进提交；合并后主检出需重建 dist（§6.2） |
+| 2 | 建了 `src/node_modules/@stratix-rts/task-engine` 软链 | 修环境错（软链外指），文件在 gitignore 内、不进提交；合并后主检出需重建 dist（§6.2） |
 | 3 | **`src/stratix-gateway/service/boot.ts:965` 注释文案已过时** | 该注释仍写「output = 服务重启导致执行中断」，与新前缀文案不一致。boot.ts 在本单 forbidden 内 ⇒ **未改**，建议另开一单同步注释 |
 | 4 | `src/core/runtime.ts:504` | 注释里出现同一串旧文案，但讲的是演示快照复用，与本单语义无关 ⇒ 未动 |
 | 5 | 既有报告 `reports/weak-model/release-6fe06ba3-verify-queued-requeue.md:157,329` 记录的是旧 output 文本 | 历史记录，不回改 |

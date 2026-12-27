@@ -2,7 +2,7 @@
  * 文件职责：**门禁收编钉子用例**（task_1797095573995_23）—— 钉住「引擎用例已进常规验收门禁」
  * 这三件事实，任何一件被改回去（引擎用例静默退出常规门禁）本用例即红：
  *   1. 根 jest 的 roots 收编了 `packages/task-engine/tests`（全量 `npx jest` 会跑到引擎用例）；
- *   2. 根 jest 把 `@stratix/task-engine` 映射到**源码位**（根配置下引擎用例编的是真源码，不是 dist）；
+ *   2. 根 jest 把 `@stratix-rts/task-engine` 映射到**源码位**（根配置下引擎用例编的是真源码，不是 dist）；
  *   3. CI 真跑引擎用例（根配置一条 + 引擎自带 runner 一条 —— 后者正是派单合同要追加的验收命令）。
  * 输入：仓根 jest.config.js、仓根 .github/workflows/ci.yml、仓根 packages/task-engine/package.json。
  * 输出：三条断言的通过/失败（失败即门禁收编被回退）。
@@ -40,9 +40,9 @@ describe('门禁收编：引擎用例已进常规验收门禁', () => {
     expect(rootConfig.testMatch).toContain('**/*.test.ts');
   });
 
-  it('根 jest 把 @stratix/task-engine 映射到源码位（根配置下引擎用例编真源码，不是 dist）', () => {
+  it('根 jest 把 @stratix-rts/task-engine 映射到源码位（根配置下引擎用例编真源码，不是 dist）', () => {
     const rootConfig = jest.requireActual<any>(path.join(repoRoot(), 'jest.config.js'));
-    expect(rootConfig.moduleNameMapper['^@stratix/task-engine$']).toBe(
+    expect(rootConfig.moduleNameMapper['^@stratix-rts/task-engine$']).toBe(
       '<rootDir>/packages/task-engine/src/index.ts',
     );
   });

@@ -25,7 +25,7 @@ SPEC：mission_1796618059911_138
 - `src/app/services/task-service.ts:486-495`：`ERROR_LABELS` 已定义 `rate_limited: 'CLI 触发上游限流'`，实际前缀行是 `:494`。展示层中文标签不缺，无需父会话补集成。
 - `src/app/services/task-service.ts:1554-1556`：`taskErrorText` 以 `${ERROR_LABELS[code]}：${message}` 生成失败文案，全角冒号与 `taskFailureCode` 在 `packages/task-engine/src/result.ts:170-172` 的 `startsWith(`${label}：`)` 判据一致。
 - `src/app/services/task-service.ts:5286-5300`：`transportFailureText` 对限流事件复用 `taskErrorText`；追加上游原文时只在首句后增加 `上游原文` 行，不改变句首前缀。
-- `src/app/services/task-result.ts:9-13`：failureCode 转发层只重导出 `@stratix/task-engine` 的 `taskFailureCode`，无需修改。
+- `src/app/services/task-result.ts:9-13`：failureCode 转发层只重导出 `@stratix-rts/task-engine` 的 `taskFailureCode`，无需修改。
 - `src/app/services/task-result-node.ts:356-363`：结果信封统一以 `failureCode: taskFailureCode(task)` 投影。
 - `src/app/services/task-result-node.ts:411-415` 与 `:430-448`：单条 `get` 和批量 `list` 都调用同一个 `project`，唯一投影差别是 `includeGoalPrompt`，所以单条与批量视图的 `failureCode` 天然一致。
 - `src/stratix-gateway/mcp/tools/task.ts:804-815`：`stratix_task_result` 直接返回 `taskResults(host).get(taskId)` 的结果信封。
@@ -204,7 +204,7 @@ PASS packages/task-engine/tests/delivery-gates.test.ts
 PASS packages/task-engine/tests/gate-consolidation.test.ts
   门禁收编：引擎用例已进常规验收门禁
     ✓ 根 jest 的 roots 收编了引擎用例目录（全量 npx jest 会跑到引擎用例） (118 ms)
-    ✓ 根 jest 把 @stratix/task-engine 映射到源码位（根配置下引擎用例编真源码，不是 dist） (1 ms)
+    ✓ 根 jest 把 @stratix-rts/task-engine 映射到源码位（根配置下引擎用例编真源码，不是 dist） (1 ms)
     ✓ CI 真跑引擎用例：根配置一条 + 引擎自带 runner 一条（后者即派单合同追加的验收命令）
     ✓ 引擎包自带 test 脚本（派单合同追加的验收命令有落点）
 
@@ -260,7 +260,7 @@ Time:        3.665 s
 
 ```text
 PASS src/architecture/__tests__/task-engine-boundary.test.ts
-  @stratix/task-engine architecture boundary
+  @stratix-rts/task-engine architecture boundary
     ✓ contains no platform, DOM, IO or other Stratix layer dependency (38 ms)
     ✓ re-exports the same task and mission machine implementations (1 ms)
     ✓ reuses package delivery gates and result parsing in app compatibility exports
@@ -284,7 +284,7 @@ Time:        2.703 s
 > npm --prefix packages/task-engine run build
 
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797116771243_80/worktree/packages/task-engine/dist/build-manifest.json fingerprint=3850c0c0016c21c638f86a95d9764240cfb96a6357ef371b1fcafcf5ad494d5b files=9

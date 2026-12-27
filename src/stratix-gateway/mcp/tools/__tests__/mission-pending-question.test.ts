@@ -41,7 +41,7 @@ import {
   DEFAULT_CLAIM_LEASE_MS,
   PULL_TASK_UNASSIGNED_CHARACTER_ID,
   pipelineAfterSteerAnswer,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 import {
   createTaskService,
   type TaskPersistRecord,

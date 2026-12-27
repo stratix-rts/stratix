@@ -6,7 +6,7 @@
  * 禁止事项：
  *   1. 写状态 / 发事件 —— 读-判-写的「写」只有 manager.claimTask 一处，本模块不碰 store；
  *   2. IO、时钟 —— `now` 由调用方传入（core 零 IO；同一份输入永远同一份输出）；
- *   3. 另写一份路径归一规则 —— 前缀重叠的归一与判定复用 @stratix/task-engine 的
+ *   3. 另写一份路径归一规则 —— 前缀重叠的归一与判定复用 @stratix-rts/task-engine 的
  *      `normalizeRepoRelativePath` / `auditTaskWriteScope`（DESIGN §9.1：与交付门禁同一把尺子）；
  *   4. 改依赖语义 —— 「依赖未满足」原样调 `isMissionUnlocked`，本切片不碰它的判据。
  *

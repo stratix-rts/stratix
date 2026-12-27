@@ -13,7 +13,7 @@
 
 ## 27 号收尾转返修 + 两张新单（全部 kimi 池，三车道并行）
 
-- task_1797170167159_22（衡镜，mission 27）**failed（verification_failed）**：`npx eslint src` 在**该任务未触碰的文件**上报 8 error+1 warning；父会话在 master bf9e6650 复跑得同样 9 问题 ⇒ 纯仓库 eslint 基线债，非交付质量。worker 真实交付良好：boot.ts 待分配不再注入宿主项目契约块 + 守卫测试（裁决=产品缺陷，证据链 file:line 齐），worktree 内 typecheck+jest 全绿。附带发现：WIP 收尾提交 b6a4351a 裹挟未跟踪符号链接 `src/node_modules/@stratix/task-engine` 入库（master 未跟踪该路径；R4 的 WIP 提交同样中招）——根因是 .gitignore 不覆盖 src/node_modules，修在基线单。
+- task_1797170167159_22（衡镜，mission 27）**failed（verification_failed）**：`npx eslint src` 在**该任务未触碰的文件**上报 8 error+1 warning；父会话在 master bf9e6650 复跑得同样 9 问题 ⇒ 纯仓库 eslint 基线债，非交付质量。worker 真实交付良好：boot.ts 待分配不再注入宿主项目契约块 + 守卫测试（裁决=产品缺陷，证据链 file:line 齐），worktree 内 typecheck+jest 全绿。附带发现：WIP 收尾提交 b6a4351a 裹挟未跟踪符号链接 `src/node_modules/@stratix-rts/task-engine` 入库（master 未跟踪该路径；R4 的 WIP 提交同样中招）——根因是 .gitignore 不覆盖 src/node_modules，修在基线单。
 - 新开三单（mission_create 均 ~7.8s，units 参数注意用 `unit_character_*`，本轮第一次误传 character id 被静默剔除后撤销重建）：
   1. **R2 返修** mission_1797172306592_5 / task_1797172335292_1（衡镜）：基于原分支剔 WIP 裹挟提交、复核 95e30410 修复与守卫测试；验收命令含改动文件 eslint（派单前预检守卫拦下一次必红命令：`__tests__/**` 在 eslint ignorePatterns 里——守卫工作正常，好评）。
   2. **eslint 基线修复** mission_1797172321799_10 / task_1797172338641_3（绘岚）：master 8 error+1 warning 清零 + .gitignore 覆盖 src/node_modules；验收=全仓 eslint exit 0。

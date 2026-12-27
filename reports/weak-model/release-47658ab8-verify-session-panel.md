@@ -30,7 +30,7 @@
 
 ```
 $ curl -s http://127.0.0.1:7724/health
-{"status":"ok","timestamp":1796734118715,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"47658ab899d81957db9227c7ca6333fef8c011d1","startedAt":1796734061338,"build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,...}}}
+{"status":"ok","timestamp":1796734118715,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"47658ab899d81957db9227c7ca6333fef8c011d1","startedAt":1796734061338,"build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,...}}}
 ```
 
 `commit` 与 master 逐字一致，判 PASS。

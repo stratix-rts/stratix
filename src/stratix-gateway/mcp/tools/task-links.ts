@@ -6,7 +6,7 @@
  * why 单独成文件而不是塞进 tools/task.ts：账本有自己的口径（原子写、条数上限、按 updatedAt
  *   淘汰最旧、同 URL 幂等），读面（信封投影）与写面（回填工具）都要用它 —— 口径要有**一处**实现。
  *
- * why 落盘在 MCP 层：信封的真相（TaskResultEnvelope.links）定义在 @stratix/task-engine，
+ * why 落盘在 MCP 层：信封的真相（TaskResultEnvelope.links）定义在 @stratix-rts/task-engine，
  *   而把 links 折进**已交付**信封的改写面（task-artifacts / delivery-audit）不在本单写范围内
  *   （R1 情报：交付后任务常已回收工作区）。引擎零 IO（core 铁律）⇒ 与编组任务元数据、
  *   标签词表、双轨合成记录同一类**文件面**：core/引擎不认识文件，gateway 进程的地盘归 dataDir。
@@ -22,7 +22,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { normalizeTaskLinkUrl } from '@stratix/task-engine';
+import { normalizeTaskLinkUrl } from '@stratix-rts/task-engine';
 
 import { McpToolError } from '../envelope';
 import { requireDataDir } from './mission-metadata-store';

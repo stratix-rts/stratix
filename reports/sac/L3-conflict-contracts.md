@@ -47,7 +47,7 @@
 
 ## 3. 门禁真实输出（cpu-lock 串行；每条前 `export PATH="$(mise where node@23.11.1)/bin:$PATH"`）
 
-> 环境备注：本检出（worktree）此前没有 node_modules，按既往做法 `cp -al` 主检出硬链接克隆（秒级，零下载），`node_modules/@stratix/task-engine` 软链重指本检出 `packages/task-engine` 后重建 dist（fingerprint=57a5f036…，files=9）。非代码问题，不计门禁结果。
+> 环境备注：本检出（worktree）此前没有 node_modules，按既往做法 `cp -al` 主检出硬链接克隆（秒级，零下载），`node_modules/@stratix-rts/task-engine` 软链重指本检出 `packages/task-engine` 后重建 dist（fingerprint=57a5f036…，files=9）。非代码问题，不计门禁结果。
 
 | # | 命令 | 结果 |
 |---|---|---|

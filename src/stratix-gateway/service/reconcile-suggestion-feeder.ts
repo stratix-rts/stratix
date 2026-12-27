@@ -24,7 +24,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 
-import type { TaskStatus } from '@stratix/task-engine';
+import type { TaskStatus } from '@stratix-rts/task-engine';
 
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
 import { CHARACTER_TASKS_TABLE } from '../../app/services/persistence/task-record-dao';

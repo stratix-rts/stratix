@@ -2,7 +2,7 @@ import type {
   TaskResultEnvelope as EngineTaskResultEnvelope,
   TaskResultG2 as EngineTaskResultG2,
   TaskResultSegment,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { TaskQueueReason } from '../../core/task';
 
@@ -16,7 +16,7 @@ export {
   taskResultTiming,
   taskVerificationCounts,
   WALL_CLOCK_TIMEOUT_FAILURE_CODE,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 export type {
   TaskBlockedBy,
   TaskResultArtifacts,
@@ -27,7 +27,7 @@ export type {
   TaskResultVerification,
   TaskResultWorkspace,
   TaskResultWriteScope,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 export type TaskResultG2 = EngineTaskResultG2 & {
   /** 本次任务实际传给 CLI 的参考图；老审计缺省 = 字段落地前记录。 */

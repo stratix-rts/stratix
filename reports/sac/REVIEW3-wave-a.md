@@ -250,7 +250,7 @@ C07 的 `95f8da10` 触及了 `src/app/services/pipeline-service.ts` 与 `src/app
 - E4-C 里 `stratix_dispatch_policy_get` 不带令牌回 `internal_error`，那是我的夹具没接 `dispatchPolicy` 端口，不是产品问题，本报告没有引用。
 - **复跑的测试**：`npx --no-install jest --runInBand --silent`，定向 16 个套件（wake-adapter / wake-e2e / delivery-gate-service / dispatch-pump-service / `src/core/dispatch` / `src/core/pipeline` / scope-guard / pull / pull-result / dispatch-policy / dispatch-pump-wiring），371 个用例全过，10.5 秒，经 cpu-lock。**没有跑**全量 jest、全量 typecheck、eslint——四个交付报告自述的五条门禁我只有这一份旁证。
 - **对本报告自己跑的两条 docs-only 检查**（经 cpu-lock）：`git diff --check 1d88380f..HEAD` 退出码 0；缺省 `md-links` 命令（源码常量原样）对本报告退出码 0——报告里没有任何 Markdown 链接，无可检项。
-- `@stratix/task-engine` 走的是 dist，dist 构建于 13:18、晚于 HEAD 的提交时间，是新鲜的。
+- `@stratix-rts/task-engine` 走的是 dist，dist 构建于 13:18、晚于 HEAD 的提交时间，是新鲜的。
 
 **没验的**：
 

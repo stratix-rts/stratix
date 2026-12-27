@@ -38,11 +38,11 @@ export default defineConfig(async () => {
         ...(base.resolve?.alias ?? {}),
         /**
          * why 指到**仓内源码**而不是 node_modules 里的软链包：
-         *   node_modules/@stratix/task-engine 软链到主检出的 packages/task-engine，
+         *   node_modules/@stratix-rts/task-engine 软链到主检出的 packages/task-engine，
          *   它的 dist/esm 是 tsc 产物（内部 import 不带扩展名）⇒ vite 解析包入口失败
-         *   （Failed to resolve entry for package "@stratix/task-engine"）⇒ 整页 500。
+         *   （Failed to resolve entry for package "@stratix-rts/task-engine"）⇒ 整页 500。
          */
-        '@stratix/task-engine': resolve(REPO_ROOT, 'packages/task-engine/src/index.ts'),
+        '@stratix-rts/task-engine': resolve(REPO_ROOT, 'packages/task-engine/src/index.ts'),
       },
     },
     server: {

@@ -22,7 +22,7 @@ import {
   evaluateMissionExtraRepoLineage,
   extraRepoDeliveryOf,
   type ExtraRepoLineageProbeResult,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 import type { TaskDeliveryExtraRwChange } from '../services/task-delivery';
 import {
   createGitExtraRepoDeliveryLineageProbe,

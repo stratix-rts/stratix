@@ -51,7 +51,7 @@ $ git diff --stat
 ### 2.1 判据落在哪里（为什么在工具层）
 
 core 的相位机只认 mission 自己的相位，**不认识「挂载任务」**这件事 —— 挂载关系是角色任务的
-`missionId` 字段（core/types.ts:2004），任务终态口径只有 `@stratix/task-engine` 那一份
+`missionId` 字段（core/types.ts:2004），任务终态口径只有 `@stratix-rts/task-engine` 那一份
 （`packages/task-engine/src/task-machine.ts:56-59`）。所以「这条单还有没有活儿在跑」只能在 MCP 工具层
 用 `host.getWorldState()` 自查 —— 这也正是 SPEC 的裁决（`getWorldState()` 自查结清条件）。
 

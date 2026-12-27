@@ -345,6 +345,6 @@ git diff --check                      → 无输出，exit 0
   - `NODE_OPTIONS='--max-old-space-size=4096' npx eslint --max-warnings 0 src`：**rc=0、0 problems**（基线 `98636d88` 实测 1 error + 17 warnings，不是单子上写的 13 / 21）；
   - `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`：三条 rc=0、0 条 TS 报错；
   - `git diff --check` rc=0；全量 Jest（并行）：**484 suites passed / 1 skipped（485），7513 tests passed / 19 skipped / 0 failed**，102.4s。
-- **环境坑（本轮新踩）**：在 worktree 里挂 `src/node_modules/@stratix/task-engine` 兼容符号链接时，`tsc` 正常，但 eslint 的 import 解析器会报 **16 条 `import/no-unresolved`（`@stratix/task-engine`）假红**。自动驾驶检出的共享 `node_modules` 已跟着 master 重建包产物（`58a00815` 起），之后**不要再挂这个链接**，除非某分支又改了包的公共 API。
+- **环境坑（本轮新踩）**：在 worktree 里挂 `src/node_modules/@stratix-rts/task-engine` 兼容符号链接时，`tsc` 正常，但 eslint 的 import 解析器会报 **16 条 `import/no-unresolved`（`@stratix-rts/task-engine`）假红**。自动驾驶检出的共享 `node_modules` 已跟着 master 重建包产物（`58a00815` 起），之后**不要再挂这个链接**，除非某分支又改了包的公共 API。
 - worker 的补充证据（父会话抽查结论）：对没有测试的 5 个文件做了改前 / 改后差分冒烟 —— 两遍观测 JSON 逐字节一致（16251 字节，同一 sha256）；`WebSocketOpenClawAdapter` 起真实 `ws` 服务器连通并发帧。冒烟脚本是一次性文件（`/tmp`），不入库。
 - 未验证项与兜底：`import { WebSocket } from 'ws'` 在 Electron / vite 打包产物里的运行时没在本机跑 —— 由 PR 的 CI（`npm run build` + `npm run build:electron`）与专用实例重启（tsx 运行时加载该适配器）兜底，结果回填在 PR。

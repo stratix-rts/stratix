@@ -7,7 +7,7 @@ export {
   normalizeRepoRelativePath,
   normalizeTaskDeliveryContract,
   taskDeliveryFailureText,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 export type {
   TaskDeliveryAudit,
   TaskDeliveryAuditWithSizeGuard,
@@ -21,4 +21,4 @@ export type {
   TaskDeliverySizeViolation,
   TaskDeliveryVerificationRecord,
   TaskDeliveryWriteScopeAudit,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';

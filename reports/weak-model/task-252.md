@@ -99,7 +99,7 @@
 - `awaiting_approval` ⇒ 没有 CLI 在跑 ⇒ **既有**失败收尾（释放审批占位、消费续段记录、
   worktree 现场保存**只一次**）。
 - **不新增第七态**：终态仍是既有六态里的 `failed`。
-- **失败原因沿用既有形状**：以「已中断：」开头 ⇒ `@stratix/task-engine` 的 `taskFailureCode`
+- **失败原因沿用既有形状**：以「已中断：」开头 ⇒ `@stratix-rts/task-engine` 的 `taskFailureCode`
   仍判成既有的 `aborted`（**不新增错误码、不改结果信封形状**）；原因里补上「谁叫停的」
   （停止受理记录里取）⇒ 审计可见。
 - **幂等**：停止受理记录（`stopRequests`，**有界 200 条 / FIFO 淘汰**）⇒ 第二次停止直接回

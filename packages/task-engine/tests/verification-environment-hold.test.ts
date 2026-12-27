@@ -31,7 +31,7 @@ import {
   taskDeliveryFailureText,
   taskFailureCode,
   type TaskDeliveryReview,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 const ENV_REVIEW: TaskDeliveryReview = {
   status: 'failed',

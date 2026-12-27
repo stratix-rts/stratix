@@ -47,14 +47,14 @@
 // ============================================================================
 
 /**
- * 成果物的**形状** —— 契约面在 @stratix/task-engine（task-214 契约增补⑤：成果物升为
+ * 成果物的**形状** —— 契约面在 @stratix-rts/task-engine（task-214 契约增补⑤：成果物升为
  * 正式契约字段，不再只是 DB 列）。此处只**类型别名**地再导出，不另立一份 ——
  * 两份形状各改各的正是「契约漂移」的成因。
  *
  * why 只是类型别名、不把常量也搬过来：本模块是**纯正则**模块（文件头的「不引入新依赖」
  *   纪律）—— 类型导入不产生运行时代码，常量留在本地（空成果物是两个字面量，搬不搬无风险）。
  */
-import type { TaskArtifactFile, TaskArtifacts } from '@stratix/task-engine';
+import type { TaskArtifactFile, TaskArtifacts } from '@stratix-rts/task-engine';
 
 export type { TaskArtifactFile, TaskArtifacts };
 

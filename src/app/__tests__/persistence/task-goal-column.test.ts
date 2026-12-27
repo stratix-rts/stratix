@@ -15,7 +15,7 @@ import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import type { TaskGoal } from '@stratix/task-engine';
+import type { TaskGoal } from '@stratix-rts/task-engine';
 
 import type { SqliteDatabaseLike } from '../../services/persistence/game-save-dao';
 import type { PersistedTaskRecord } from '../../services/persistence/task-record-dao';

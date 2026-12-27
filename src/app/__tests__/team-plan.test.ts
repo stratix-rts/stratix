@@ -2,7 +2,7 @@
 
 import * as coreBus from '../../core/bus';
 import { DEFAULT_TASK_MAX_OUTPUT_EVENTS, type CharacterView, type UnitView } from '../../core/types';
-import { DEFAULT_MISSION_WIP_LIMIT, validateMissionDecomposition, type MissionDecompositionSpec } from '@stratix/task-engine';
+import { DEFAULT_MISSION_WIP_LIMIT, validateMissionDecomposition, type MissionDecompositionSpec } from '@stratix-rts/task-engine';
 import { DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS, DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS } from '../services/eval-optimize-loop';
 import {
   MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS,

@@ -34,7 +34,7 @@
  * @since task_1797096446632_29：failed 回报再多一条**基础设施相位**的例外 —— 失败分类码
  *   `workspace_unavailable`（工作区创建失败：分支被占用 / 基点不可达 / 目录不可写）⇒
  *   **不把编组任务打成 cancelled**（留在原相位，可重派），写**检查点** + Notice 后返回
- *   `infrastructure_failure`。判据只有一份（@stratix/task-engine 的
+ *   `infrastructure_failure`。判据只有一份（@stratix-rts/task-engine 的
  *   `missionDispositionForTaskFailure`），有别的分类码的失败仍照旧中止。
  *   零改动交付复用同一 hold 返回形状：任务落 `failed/zero_change`，编组保持原相位，检查点写明补救。
  *
@@ -54,7 +54,7 @@
  * @since task_1797691693486_44：hold 档多一档 **spawn_failed（车道拉起失败）** ——
  *   CLI 压根没起来 ⇒ worker 一步没跑 ⇒ 编组任务**不连带中止**（留在原相位，
  *   可对同一编组任务重派）；判据仍是唯一那份（missionDispositionForTaskFailure），
- *   留痕文案共用 @stratix/task-engine 的 missionHoldNote。
+ *   留痕文案共用 @stratix-rts/task-engine 的 missionHoldNote。
  *
  * @since v3.8（task_143）。
  */
@@ -68,7 +68,7 @@ import {
   type CliCrashButGatesGreen,
   type MissionTaskFailureDisposition,
   type MissionView,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import {
   decideRequirementGate,
@@ -275,14 +275,14 @@ function reportUnknownMission(
  *   连带 cancel 的代价是实打实的（真机事故 2026-12-12 22:5x）：同一编组下**已完成待复核**的
  *   任务被一并打死，父会话的复核面凭空塌一块。
  *
- * why 分类码由外面给：判据只有一份（@stratix/task-engine 的 `taskFailureCode` 认失败输出的人话
+ * why 分类码由外面给：判据只有一份（@stratix-rts/task-engine 的 `taskFailureCode` 认失败输出的人话
  *   前缀 ⇒ `workspace_unavailable` / `spawn_failed`；`missionDispositionForTaskFailure` 认它 ⇒ hold）。
  *   本函数只负责**留痕**（检查点 + Notice + 日志）与「不动相位」。
  *
  * @since task_1797691693486_44：hold 档多一档 **spawn_failed（车道拉起失败）** ——
  *   CLI 压根没起来（binary 缺失 / 车道环境起不来 / native-preflight 拉起前拦下）⇒ worker 一步没跑
  *   ⇒ 归因是车道不是这单做砸了 ⇒ 编组任务留在原相位，**可对同一编组任务重派**。
- *   留痕文案也共用一份（@stratix/task-engine 的 `missionHoldNote`）。
+ *   留痕文案也共用一份（@stratix-rts/task-engine 的 `missionHoldNote`）。
  *
  * why 写检查点：编组任务停在原相位不动 ⇒ 板上看不出「这里本该派活却没派成」。
  *   一条检查点把「基础设施相位失败，不连带 cancel」写进编组任务的履历（MCP 可查）。
@@ -304,7 +304,7 @@ export function holdMissionForInfrastructureFailure(
     report.status === 'failed'
       ? taskFailureCode({ status: 'failed', output: report.output ?? '' }) ?? 'unknown'
       : 'unknown';
-  // 留痕文案只有一份（@stratix/task-engine 的 missionHoldNote）：三处消费面共用，
+  // 留痕文案只有一份（@stratix-rts/task-engine 的 missionHoldNote）：三处消费面共用，
   //   免得同一个码三种说法。判据（哪些码算 hold）仍只有 missionDispositionForTaskFailure。
   const note = missionHoldNote({ code, taskId: report.taskId, missionId });
   // 检查点：编组任务的履历里留下这一行（写不写得上去由 core 的写入面裁决 —— 终态任务静默拒）。

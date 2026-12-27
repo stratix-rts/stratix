@@ -70,7 +70,7 @@
 
 **LAW-5 预检**：21 个新导出名全仓 `grep -w` 扫描，3 个外部命中（`UsageEvent` / `UsageSummary` / `UsageSummaryOptions`）均为 import 引用（`wake-adapter.ts:52`、`usage-ledger-node.ts:28-30`），无第二处独立定义（转发不算漂移，与 L1 报告同口径）。
 
-**worktree 依赖基建**（非本切片内容，报告注明）：worktree 无 node_modules，按既有惯例 `cp -al` 主检出硬链接复制 + `@stratix/task-engine` 软链重指本检出 + `npm run build:task-engine` 重建（dist 指纹 `57a5f036…`）。
+**worktree 依赖基建**（非本切片内容，报告注明）：worktree 无 node_modules，按既有惯例 `cp -al` 主检出硬链接复制 + `@stratix-rts/task-engine` 软链重指本检出 + `npm run build:task-engine` 重建（dist 指纹 `57a5f036…`）。
 
 ## 5. 偏差与取舍（对照 SPEC 逐条）
 

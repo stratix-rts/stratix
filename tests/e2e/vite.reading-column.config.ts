@@ -12,7 +12,7 @@ export default defineConfig(async (env) => {
     cacheDir: path.join(os.tmpdir(), 'reading-column-vite-cache'),
     resolve: mergeConfig(base.resolve ?? {}, {
       alias: {
-        '@stratix/task-engine': path.resolve(ROOT, 'packages/task-engine/src/index.ts'),
+        '@stratix-rts/task-engine': path.resolve(ROOT, 'packages/task-engine/src/index.ts'),
       },
     }),
     server: {

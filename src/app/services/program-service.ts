@@ -30,7 +30,7 @@
 import { readFileSync, promises as fs } from 'fs';
 import { dirname, join } from 'path';
 
-import type { CharacterTask } from '@stratix/task-engine';
+import type { CharacterTask } from '@stratix-rts/task-engine';
 
 import { onWorldEvent } from '../../core/bus';
 import {

@@ -16,7 +16,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { pendingBlockingQuestionOfTask } from '@stratix/task-engine';
+import { pendingBlockingQuestionOfTask } from '@stratix-rts/task-engine';
 
 /** 仓库根（__dirname = src/app/services/__tests__）。 */
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
@@ -49,7 +49,7 @@ describe('合同提问可见性 · 读面针（task_1798143989943_23）', () => 
 
   it('读面接线：stratix_task_status 只 import 引擎判据，且信封带 blocked + pending_question 两个键', () => {
     const tool = fs.readFileSync(TOOL_FILE, 'utf8');
-    // 判据只有一份：@stratix/task-engine 的 pendingBlockingQuestionOfTask，读口不另写口径。
+    // 判据只有一份：@stratix-rts/task-engine 的 pendingBlockingQuestionOfTask，读口不另写口径。
     expect(tool).toContain('pendingBlockingQuestionOfTask,');
     // 信封恒有键：位挂起看 true/false + 提问段；位没挂看 null（不用判 undefined）。
     expect(tool).toContain('blocked: blockingQuestion !== null');

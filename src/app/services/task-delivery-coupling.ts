@@ -20,7 +20,7 @@ import {
  *   且模板字符串、正则字面量里的假阳性极少见；漏选（假阴性）才是本单要消灭的故障模式。
  * - 说明符规范化只覆盖仓库 `tsconfig.json#paths` 的两式样别名 + 相对路径 + 裸裸包名跳过：
  *   `@/*` → `src/*`（tsconfig paths + jest moduleNameMapper `^@/(.*)$` 同口径）、
- *   `@stratix-core/*` → `src/stratix-core/*`、`@stratix/task-engine` →
+ *   `@stratix-core/*` → `src/stratix-core/*`、`@stratix-rts/task-engine` →
  *   `packages/task-engine/src/index.ts`（tsconfig.test.json paths + jest moduleNameMapper 同口径）。
  *   其余裸包名（`jest` / `node:*` / npm 包）不可能指向仓内 diff 文件，直接跳过。
  * - 同名冲突：仓库别名叫 `@/...` 而 npm 上也存在 `@/...` 包 —— jest moduleNameMapper

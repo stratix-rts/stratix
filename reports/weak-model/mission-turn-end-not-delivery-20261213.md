@@ -114,7 +114,7 @@ Ran all test suites matching /packages\/task-engine\/tests\/result.test.ts|src\/
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797142763029_8/worktree/packages/task-engine/dist/build-manifest.json fingerprint=eb8318c394543c063924627e068bd89d5baeae71ded03739668988b03d33fcb2 files=9
@@ -170,7 +170,7 @@ R1 两次失败均源于派单合同把 `**` 通配符交给纯前缀匹配器�
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797144792873_24/worktree/packages/task-engine/dist/build-manifest.json fingerprint=eb8318c394543c063924627e068bd89d5baeae71ded03739668988b03d33fcb2 files=9

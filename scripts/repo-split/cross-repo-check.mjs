@@ -499,7 +499,7 @@ function simulatedJestConfig(repoOwnership) {
       '^@/(.*)$': '<rootDir>/src/$1',
       '^@fallback/(.*)$': '<rootDir>/__dev_fallback__/src/$1',
       '^@stratix-core/(.*)$': '<rootDir>/src/stratix-core/$1',
-      '^@stratix/task-engine$': '<rootDir>/packages/task-engine/src/index.ts',
+      '^@stratix-rts/task-engine$': '<rootDir>/packages/task-engine/src/index.ts',
       '^pixelfx$': join(REPO_ROOT, 'vendor', 'pixelfx', 'src', 'core', 'index.js'),
       '^pixelfx/fx/(.*)$': join(REPO_ROOT, 'vendor', 'pixelfx', 'src', 'fx', '$1'),
     },
@@ -674,7 +674,7 @@ async function main() {
       'node_modules/jest/bin/jest.js',
       'node_modules/ts-jest/package.json',
       // 2026-12-24 更新：撒下 phaser 探针——段三后 phaser 已随 world 迁出主仓依赖面（world 仓 package.json 接手），模拟仓不再装它，探针恒假阳。
-      'node_modules/@stratix/task-engine/dist/cjs/index.d.ts',
+      'node_modules/@stratix-rts/task-engine/dist/cjs/index.d.ts',
     ];
     let lastProblem = '';
     // 第一次走 --offline（纯离线，命中本机 npm 缓存，最快也最可控）；

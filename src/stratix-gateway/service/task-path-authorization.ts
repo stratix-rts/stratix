@@ -5,7 +5,7 @@ import {
   supplementTaskAllowedPaths,
   type TaskDeliveryFailureCode,
   type TaskDeliveryReview,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import { createNodeTaskDeliveryReviewer } from '../../app/services/task-delivery-node';
 import {

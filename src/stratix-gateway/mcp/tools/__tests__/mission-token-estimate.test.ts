@@ -1,4 +1,4 @@
-import type { MissionTokenBudget, MissionTokenEstimate } from '@stratix/task-engine';
+import type { MissionTokenBudget, MissionTokenEstimate } from '@stratix-rts/task-engine';
 
 import { emitCommand } from '../../../../core/bus';
 import { createMissionManager } from '../../../../core/mission';

@@ -51,7 +51,7 @@
 
 ### `src/hud/__tests__/task-board.test.ts`（+456 / −0；649 → 1105 行）
 
-- 第 26 行：追加一条 `import { applyMissionAction, createMission, shortMissionId, type MissionAction, type MissionView } from '@stratix/task-engine';`
+- 第 26 行：追加一条 `import { applyMissionAction, createMission, shortMissionId, type MissionAction, type MissionView } from '@stratix-rts/task-engine';`
 - 第 652–1105 行：追加 `describe('待办（编组任务）区（mission_1796649463041_3 K2）')`，自带夹具（`createMission` ⇒ pending / draft，`applyMissionAction` 走状态机推到 running / done / cancelled；`push()` 给 `harness.subscribers` 的每个 handler 推一份 `WorldState`）。
 
 ---

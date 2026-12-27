@@ -2,7 +2,7 @@ import {
   isMissionUnlocked,
   normalizeTaskDeliveryContract,
   type MissionPriority,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { MissionManager } from '../../core/mission';
 import { scopeOf } from '../../core/project/entity-scope';

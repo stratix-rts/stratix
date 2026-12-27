@@ -43,7 +43,7 @@ import {
   DEFAULT_GOAL_MAX_ROUNDS,
   MAX_GOAL_ROUNDS,
   type GoalPhase,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /** 人审节点（SAC W4）：converged 前必须过 —— owner 的「合并 master 前人审」中台化。 */
 export interface ProgramHumanReview {

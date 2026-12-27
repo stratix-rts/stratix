@@ -194,11 +194,11 @@ $ npm run -s typecheck:tests  # exit=0
 ```
 
 > **环境注记（worktree 陷阱，非本单改动）**：本工作区 `node_modules` 是指向主检出的**软链**
-> ⇒ `node_modules/@stratix/task-engine` 原本指向**主检出的旧包**（其 `src/` 里没有 `wake-ticket.ts` / `run-policy.ts`）
+> ⇒ `node_modules/@stratix-rts/task-engine` 原本指向**主检出的旧包**（其 `src/` 里没有 `wake-ticket.ts` / `run-policy.ts`）
 > ⇒ 首跑 `npm run -s typecheck` 报 `src/core/task/wake-ticket.ts` 等 **18 处**
-> `TS2305: Module '"@stratix/task-engine"' has no exported member …`（与本单改动无关：本单只碰测试文件）。
+> `TS2305: Module '"@stratix-rts/task-engine"' has no exported member …`（与本单改动无关：本单只碰测试文件）。
 > 按既有解法把该软链**重指**到本工作区的 `packages/task-engine` 并重建后 ⇒ 双面 **0 错**。
-> （`jest` 不受影响：`jest.config.js:64` 把 `@stratix/task-engine` 映射到 `<rootDir>/packages/task-engine/src/index.ts` 源码口径。）
+> （`jest` 不受影响：`jest.config.js:64` 把 `@stratix-rts/task-engine` 映射到 `<rootDir>/packages/task-engine/src/index.ts` 源码口径。）
 
 ### ② 两套单测（`npx jest …`）
 

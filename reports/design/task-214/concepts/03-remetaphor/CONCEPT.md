@@ -242,7 +242,7 @@
 | 层 | 做法 | 代价 | 何时可用 |
 |---|---|---|---|
 | **A 层 · 零 core 改动** | 窗的**工种徽记**由**干活的人**决定：`CharacterTask.characterId` → 角色 `agentKind` → 窗框角上的 6×6 工种徽记。**这是真实字段的真实投影。** | 徽记表达的是「谁在干」不是「干什么」，语义偏一格 | **现在就能做** |
-| **B 层 · 契约增补（推荐）** | 给 `CharacterTask` 加**可选** `kind?: 'dev' | 'test' | 'research' | 'design'`（走既有「可选增补」惯例，`src/core/types.ts:274-281` 同一纪律） | 需改 `@stratix/task-engine` + core 校验 + HUD 派单表单 + 迁移（老行 `undefined` = 「未分类」，渲染成第 5 种**中性窗型**） | 需一个任务卡 |
+| **B 层 · 契约增补（推荐）** | 给 `CharacterTask` 加**可选** `kind?: 'dev' | 'test' | 'research' | 'design'`（走既有「可选增补」惯例，`src/core/types.ts:274-281` 同一纪律） | 需改 `@stratix-rts/task-engine` + core 校验 + HUD 派单表单 + 迁移（老行 `undefined` = 「未分类」，渲染成第 5 种**中性窗型**） | 需一个任务卡 |
 
 **A + B 同时存在时的关系**：B 有值 → 用 B（窗型）；B 缺省 → 用 A（徽记）+ 中性窗型。**永不用 `prompt` 文本猜类型**——那是编造。
 

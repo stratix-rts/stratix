@@ -13,7 +13,7 @@
  *      护栏读不读得回、事件序列长什么样）。
  */
 
-import { DEFAULT_MISSION_TOKEN_BUDGET_TOKENS } from '@stratix/task-engine';
+import { DEFAULT_MISSION_TOKEN_BUDGET_TOKENS } from '@stratix-rts/task-engine';
 
 import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';

@@ -34,7 +34,7 @@ import {
   type MissionAction,
   type MissionPhase,
   type MissionView,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 function missionAt(phase: MissionPhase, patch: Partial<MissionView> = {}): MissionView {
   return {
@@ -705,7 +705,7 @@ describe('harvest-complete · 收割收尾（@since task_1797829722931_18）', (
 //   两者都没有（零挂载）时也必须**明写「零挂载」**，不许静默躺在待复核里。
 //   真机双例：mission_1798065268677_3 / mission_1798087854245_4 —— 编组任务躺在待复核，
 //   板上看不出它凭什么在这儿，父会话只能走「外部落账 → 显式关单」的兜底。
-//   判据单源 = missionSettleDecision / missionSettleEvidenceNote（@stratix/task-engine）。
+//   判据单源 = missionSettleDecision / missionSettleEvidenceNote（@stratix-rts/task-engine）。
 describe('进待复核的任务凭据（@since mission_1798134155778_25）', () => {
   it('判据单源 missionSettleDecision：挂载任务记录>0 或聚合证据 ⇒ 有凭据', () => {
     expect(missionSettleDecision({ phase: 'running', mountedTaskCount: 1 })).toBe('yes');

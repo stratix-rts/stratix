@@ -44,7 +44,7 @@ owner 2026-12-13 09:44 探针实测的两个缺口（任务本体没有 label �
 
 - 入参：`mission_ids`（数组，1–64，去重保序）+ `priority`（可选，P0–P3）+ `labels`（可选，替换语义；传空数组 = 清空）。两个字段都不给 ⇒ `invalid_arguments`（没有要改的东西不改）。
 - **整批要么全成要么全不成**：任何一条不在名册（`mission_not_found`）/ 已收尾（`mission_terminal`）/ 标签不合法（`unknown_label`）⇒ 整批拒收，账本一个字都不动。
-- **只碰两个非相位字段**：域规则由 `@stratix/task-engine` 的 `applyMissionMetadata` 裁决（相位一个字都不改；终态不改写 —— 与 `renameMission` 同一纪律）。相位词表（MissionPhase）零改动。
+- **只碰两个非相位字段**：域规则由 `@stratix-rts/task-engine` 的 `applyMissionMetadata` 裁决（相位一个字都不改；终态不改写 —— 与 `renameMission` 同一纪律）。相位词表（MissionPhase）零改动。
 - **落点是文件面账本** `<dataDir>/mission-metadata.json`（原子替换写；条数上限 512、按 `updatedAt` 淘汰最旧的 —— 不会无界增长）。
 
 **理由（为什么落文件面而不是改世界态）**
@@ -83,7 +83,7 @@ owner 2026-12-13 09:44 探针实测的两个缺口（任务本体没有 label �
 
 | 门禁 | 命令 | 结果 |
 |---|---|---|
-| 类型 | `npm run typecheck` | ✅ 全绿（无错误输出；含 `@stratix/task-engine` 构建） |
+| 类型 | `npm run typecheck` | ✅ 全绿（无错误输出；含 `@stratix-rts/task-engine` 构建） |
 | 测试 | `npx jest packages/task-engine src/stratix-gateway/mcp --silent --maxWorkers=2` | ✅ **69 个套件 / 1170 个用例全过**（0 失败 0 跳过） |
 
 改动涉及既有注册面不变式（工具面 61 → 62 件），同步更新了三处既有断言：`__tests__/registry.test.ts`（清单加行 + 件数 + 「新工具插在 mission_status 之后、registry 之前」的不变式改为「update 在 status 之后、checkpoint 在 update 之后」）、`__tests__/transport.test.ts`（tools/list 期望顺序加一行）、`__tests__/character-edit.test.ts`（`registry.size` 61 → 62）、`__tests__/bearer-auth.test.ts`（tools/list 件数 61 → 62）。文档侧 `docs/MCP-SPEC.md` 的「注册工具矩阵」由 `registry.test.ts` 逐行校验，已同步（§2 工具面表第 19 行 + 后续行号顺移至 62）。

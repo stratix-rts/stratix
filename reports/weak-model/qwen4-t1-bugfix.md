@@ -37,7 +37,7 @@
 
 ### R1 原始记录（已推翻）
 
-> **R2 更正（2026-12-08，保留下方 R1 原文作历史）**：下方记录中 `typecheck EXIT=2` / `typecheck:app EXIT=2` 及「基线即红」归因**已被父会话实测推翻**。父会话在干净基线 worktree `/home/hotjp/Work/stratix-qwen4-base`（0325b4d2，零改动）实测 `npx tsc --noEmit` → **EXIT=0、error 数 0**；在本单 worktree（`stratix-qwen4-t1-bugfix`）同条件实测同样 **EXIT=0、error 数 0**。⇒ **基线是绿的，本单代码也是绿的**。R1 当时的 EXIT=2 是**瞬时环境态**（当时三个 worker 同时在跑 tsc/jest，`@stratix/task-engine` 的解析一度失败），不是基线既存红。typecheck 的最终真实结论：**EXIT=0（基线绿、本单绿）**；R2 全量复测证据见 `reports/weak-model/qwen4-t1-bugfix-r2.md`。
+> **R2 更正（2026-12-08，保留下方 R1 原文作历史）**：下方记录中 `typecheck EXIT=2` / `typecheck:app EXIT=2` 及「基线即红」归因**已被父会话实测推翻**。父会话在干净基线 worktree `/home/hotjp/Work/stratix-qwen4-base`（0325b4d2，零改动）实测 `npx tsc --noEmit` → **EXIT=0、error 数 0**；在本单 worktree（`stratix-qwen4-t1-bugfix`）同条件实测同样 **EXIT=0、error 数 0**。⇒ **基线是绿的，本单代码也是绿的**。R1 当时的 EXIT=2 是**瞬时环境态**（当时三个 worker 同时在跑 tsc/jest，`@stratix-rts/task-engine` 的解析一度失败），不是基线既存红。typecheck 的最终真实结论：**EXIT=0（基线绿、本单绿）**；R2 全量复测证据见 `reports/weak-model/qwen4-t1-bugfix-r2.md`。
 
 ```
 node -v → v23.11.1
@@ -49,7 +49,7 @@ jest(new) EXIT=0          Tests: 8 passed, 8 total
 jest(hud) EXIT=0          Tests: 1926 passed, 1926 total（Test Suites: 99 passed, 99 total）
 ```
 
-**typecheck / typecheck:app 红的归因（基线既存，非本单引入）**（R1 原始记录，此归因已被父会话实测推翻，见上方 R2 更正）：开工时先 `git stash -u` 跑基线再 pop 对比，两份日志与改动后**逐字节相同**（`diff` 确认 IDENTICAL）。全部 76 / 98 条错误位于写范围外文件（`src/app/services/*`、`src/core/types.ts`、`src/hud/panels/*`、`src/stratix-gateway/*`），主体是 `Cannot find module '@stratix/task-engine'`（packages/task-engine 未构建 / 未 link）与其连带的 TS7006/TS2366。写范围两文件零命中（`grep -c "character-catalog\|progression"` = 0/0）。`tsconfig.test.json`（jest 实际编译配置）EXIT=0 全绿。基线即红、改动不增一错 —— 如实记录，不越界去修。
+**typecheck / typecheck:app 红的归因（基线既存，非本单引入）**（R1 原始记录，此归因已被父会话实测推翻，见上方 R2 更正）：开工时先 `git stash -u` 跑基线再 pop 对比，两份日志与改动后**逐字节相同**（`diff` 确认 IDENTICAL）。全部 76 / 98 条错误位于写范围外文件（`src/app/services/*`、`src/core/types.ts`、`src/hud/panels/*`、`src/stratix-gateway/*`），主体是 `Cannot find module '@stratix-rts/task-engine'`（packages/task-engine 未构建 / 未 link）与其连带的 TS7006/TS2366。写范围两文件零命中（`grep -c "character-catalog\|progression"` = 0/0）。`tsconfig.test.json`（jest 实际编译配置）EXIT=0 全绿。基线即红、改动不增一错 —— 如实记录，不越界去修。
 
 基线 jest(hud)（改动前）：98 套件 / 1918 用例全绿；改动后 99 / 1926，增量恰为新增 1 套件 / 8 用例。
 
@@ -62,7 +62,7 @@ jest(hud) EXIT=0          Tests: 1926 passed, 1926 total（Test Suites: 99 passe
 
 ## 偏差（合同未覆盖、自裁项）
 
-1. **原条款**：「全部必须绿」。**做法**：typecheck / typecheck:app 如实报 EXIT=2 并证明是基线既存（stash 对照 + 日志逐字节相同 + 错误全在写范围外）。**理由**：合同同时禁止越界修其它文件；红因是 `@stratix/task-engine` 未构建的环境问题，与本单无关。skill 第 7 条要求的「写范围外红」处置（记 hash、最小修法）此处不适用 —— 基线本来就红，不是本单改动触发的红。（**R2 更正**：此偏差判断所依据的「基线即红」已被父会话实测推翻——基线 worktree 0325b4d2 零改动 typecheck EXIT=0 / 0 error；R1 那次 EXIT=2 是瞬时环境态。正确处置本应是稍后重跑即绿。）
+1. **原条款**：「全部必须绿」。**做法**：typecheck / typecheck:app 如实报 EXIT=2 并证明是基线既存（stash 对照 + 日志逐字节相同 + 错误全在写范围外）。**理由**：合同同时禁止越界修其它文件；红因是 `@stratix-rts/task-engine` 未构建的环境问题，与本单无关。skill 第 7 条要求的「写范围外红」处置（记 hash、最小修法）此处不适用 —— 基线本来就红，不是本单改动触发的红。（**R2 更正**：此偏差判断所依据的「基线即红」已被父会话实测推翻——基线 worktree 0325b4d2 零改动 typecheck EXIT=0 / 0 error；R1 那次 EXIT=2 是瞬时环境态。正确处置本应是稍后重跑即绿。）
 2. **原条款**：修后 `{20,90}` 断言 percent/maxed/toNext 三项。**做法**：另加 `growth.level === 1` 断言（经验推导等级）与 `toNext === null ⇔ maxed` 一致性不变量。**理由**：合同要求「等级口径单一」，level 字段本身也是口径的一部分，不钉住的话变异可以把 level 改回陈旧值而 percent 仍对（分母碰巧相同时）；一致性不变量把「同一对象不得自相矛盾」这条缺陷本质直接钉成断言。
 3. **原条款**：正常态「逐字段不变」。**做法**：用 `toEqual`（全 7 字段全等）而非抽样断言钉住 3 组正常态。**理由**：合同原话「逐字段」，toEqual 是最直接的实现。
 4. 中途一次 `set -e` 包住验收链导致基线红处提前退出（EXIT=2 后中断），去掉 set -e 重跑完整链 —— 最终轮报告数值全部取自重跑后的完整链。

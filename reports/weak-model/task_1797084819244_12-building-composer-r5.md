@@ -23,7 +23,7 @@ stratix/task_1797084819244_12
 - `npx jest --silent src/world`：通过，84 suites / 1225 tests passed；1 suite / 6 tests 为既有 skipped。
 - `npx eslint --max-warnings 0 src/world/appearance/building-*.ts src/world/objects/building-layer.ts src/world/objects/task-building.ts`：通过。
 - `git diff --check`：干净。
-- `npm run typecheck`：仍有 1 个范围外基线错误：`src/stratix-gateway/service/task-path-authorization.ts:5` 从 `@stratix/task-engine` 导入不存在的 `supplementTaskAllowedPaths`。`packages/task-engine/src/index.ts:1-8` 无此导出；本分支相对 `3b3da754` 对这两个文件 diff 为空。按写范围未越界修复，world 源码已无 TypeScript 错误。
+- `npm run typecheck`：仍有 1 个范围外基线错误：`src/stratix-gateway/service/task-path-authorization.ts:5` 从 `@stratix-rts/task-engine` 导入不存在的 `supplementTaskAllowedPaths`。`packages/task-engine/src/index.ts:1-8` 无此导出；本分支相对 `3b3da754` 对这两个文件 diff 为空。按写范围未越界修复，world 源码已无 TypeScript 错误。
 
 ## 先读证据
 

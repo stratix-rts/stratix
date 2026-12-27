@@ -83,7 +83,7 @@ describe('task-engine build evidence（构建指纹运行期检测）', () => {
     expect(evidence.fresh).toBe(true);
     const sourceFingerprint = expectHex(evidence.sourceFingerprint);
     expect(evidence.distFingerprint).toBe(sourceFingerprint);
-    expect(evidence.packageName).toBe('@stratix/task-engine');
+    expect(evidence.packageName).toBe('@stratix-rts/task-engine');
     expect(evidence.packageDir).toBe(fixture.directory);
     // 跨实现一致：TS 运行期复算 == 清单里写下的指纹 == 手工重算。
     const manifest = JSON.parse(
@@ -295,7 +295,7 @@ describe('task-engine build evidence（构建指纹运行期检测）', () => {
       mode: 'standalone',
     };
     const evidence: TaskEngineBuildEvidence = {
-      packageName: '@stratix/task-engine',
+      packageName: '@stratix-rts/task-engine',
       status: 'fresh',
       fresh: true,
       sourceFingerprint: 'f'.repeat(64),

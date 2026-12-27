@@ -35,7 +35,7 @@ R3 的全部改动只落在这个 worktree 里（主检出未碰，未 push / �
 ## 1. 做了什么（一句话）
 
 把 `src/core/task/` 里两块**纯决策逻辑**（排队原因判据、拉取式结局裁决）原样搬进
-`@stratix/task-engine`，core 侧留薄适配；消费方 import 路径一行未改，运行时行为逐字不变。
+`@stratix-rts/task-engine`，core 侧留薄适配；消费方 import 路径一行未改，运行时行为逐字不变。
 
 ## 2. 迁移对照表（原导出 → 新位置 → 对应测试例）
 
@@ -103,7 +103,7 @@ queue-reason  旧  6 / 新  6   缺: []   多: []
 - 守卫：`src/app/__tests__/task-queue-reason.test.ts` ⑤「判据只有一处定义（契约单一事实源）」
   —— 扫 `src/` 下所有 `.ts`（排除 `__tests__` / `*.test.ts`），断言含 `export function taskQueueReasonOf`
   的文件**恰好等于** `src/core/task/queue-reason.ts`。
-- 工作区的 `src/node_modules/@stratix/task-engine` 是指向本包的软链（工作区脚手架建的，未进版本库），
+- 工作区的 `src/node_modules/@stratix-rts/task-engine` 是指向本包的软链（工作区脚手架建的，未进版本库），
   守卫用例会连**包内**文件一起扫到 ⇒ 包内若也用函数声明导出同名判据，守卫判「判据有两处定义」。
 - 于是：包内用 `export const taskQueueReasonOf = (input: TaskQueueReasonInput): TaskQueueReasonResult => { … }`
   （函数体逐字），core 侧保留同名**转发函数**（无逻辑）⇒ 守卫的期望数组精确成立。
@@ -160,7 +160,7 @@ $ npm run typecheck
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "…" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797352807368_57/worktree/packages/task-engine/dist/build-manifest.json fingerprint=e5fa10a30bd3151c2ee75ca5318a3e377a85c938436d397702968562b29ea9df files=17
@@ -257,7 +257,7 @@ Tests:       1653 passed, 1653 total
 
 ## 8. 父会话需要注意的两件事
 
-1. **复验环境**：工作区的 `src/node_modules/@stratix/task-engine` 是指向本包的软链（工作区脚手架建的），
+1. **复验环境**：工作区的 `src/node_modules/@stratix-rts/task-engine` 是指向本包的软链（工作区脚手架建的），
    `tsc` 靠它解析包；主检出里没有这个软链（主检出自解析到自己的 `packages/task-engine`）。
    若父会话在**新工作区**复验，请确认该软链指向被验的那份包，否则 `tsc` 会读到别的检出的陈旧 dist。
 2. **§3 的两处写法调整**是仓库既有守卫（`src/app/**` 与 `src/architecture/**` 里的两条文本守卫）逼出来的，
@@ -337,7 +337,7 @@ $ npm run typecheck
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "…" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 …/worktree/packages/task-engine/dist/build-manifest.json fingerprint=e5fa10a30bd3151c2ee75ca5318a3e377a85c938436d397702968562b29ea9df files=17

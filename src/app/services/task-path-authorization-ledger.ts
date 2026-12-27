@@ -28,7 +28,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 
-import { normalizeRepoRelativePath } from '@stratix/task-engine';
+import { normalizeRepoRelativePath } from '@stratix-rts/task-engine';
 
 import type { TaskDeliveryContract } from '../../core/types';
 

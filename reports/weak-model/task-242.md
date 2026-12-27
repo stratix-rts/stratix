@@ -14,7 +14,7 @@ task_238 已合并的运行期构建证据模块 `captureTaskEngineBuildEvidence
 packageDir = options.packageDir ?? options.resolvePackageDir?.() ?? resolveTaskEnginePackageDir(env);
 ```
 
-`??` 只在左侧为 `null`/`undefined` 时右移。注入解析器**显式返回 `null`**（语义：包目录无法定位）时，`null` 触发 `??` 右移 → 回落到默认定位器 `resolveTaskEnginePackageDir(env)` → 在本机 `@stratix/task-engine` 可解析的拓扑下拿到真实包目录 → 若 src 与 dist 清单一致，证据被判为 **`fresh`**。
+`??` 只在左侧为 `null`/`undefined` 时右移。注入解析器**显式返回 `null`**（语义：包目录无法定位）时，`null` 触发 `??` 右移 → 回落到默认定位器 `resolveTaskEnginePackageDir(env)` → 在本机 `@stratix-rts/task-engine` 可解析的拓扑下拿到真实包目录 → 若 src 与 dist 清单一致，证据被判为 **`fresh`**。
 
 这正是 task_238 遗留的复验缺口：**「无法定位」被洗成「已核实一致」**，与模块头注释「不得把『无法检查』冒充 fresh」的自述直接矛盾。
 

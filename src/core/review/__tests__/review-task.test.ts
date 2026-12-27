@@ -8,7 +8,7 @@
 import { parseCapabilityRecord, type CapabilityRecord } from '../../capability';
 import { defaultPolicy, type DispatchPolicy } from '../../dispatch-policy';
 import { createQueuedTask } from '../../task';
-import type { TaskReviewOf } from '@stratix/task-engine';
+import type { TaskReviewOf } from '@stratix-rts/task-engine';
 import type { CharacterTask, TaskClaim } from '../../types';
 import { MAX_TASK_PROMPT_LEN } from '../../types';
 import {

@@ -1,14 +1,14 @@
 /**
  * 文件职责：世界层(world) 与 HUD 层(hud) 之间全部通信类型的兼容契约面。
  *   来源：docs/REFACTOR_PLAN_V3.md §5「总线契约草案」（V3.1 冻结版）。
- *   task / mission 域类型与常量由 @stratix/task-engine 持有，此处原样再导出。
+ *   task / mission 域类型与常量由 @stratix-rts/task-engine 持有，此处原样再导出。
  * 输入：无（纯类型 + 冻结常量）。
  * 输出：WorldState（core → 两层广播）、HudCommand（hud → core）、WorldEvent（world → core）。
  * 禁止事项：
  *   1. 引入 IO 或运行时层依赖 —— 只允许再导出纯任务域包；
  *   2. 出现 any —— 契约类型必须可静态穷尽，any 会让调用方绕过总线铁律（编译期即失效）；
  *   3. 引用 Phaser / DOM / Vue 类型 —— 形状类型（Point/Bounds）在本文件自定义；
- *   4. 写业务逻辑或状态机 —— task/mission 状态机在 @stratix/task-engine，本文件只描述"长什么样"。
+ *   4. 写业务逻辑或状态机 —— task/mission 状态机在 @stratix-rts/task-engine，本文件只描述"长什么样"。
  *
  * 通信铁律（P3）：
  *   hud → core  只允许 HudCommand；world → core 只允许 WorldEvent；core → 两层 只广播 WorldState。
@@ -28,7 +28,7 @@ import type {
   TaskWorkspaceSpec,
   // task-214 契约增补⑤：成果物清单（正式契约字段）。
   TaskArtifacts,
-  // SAC A1：task.assign 的拉取式入队字段（形状与词表由 @stratix/task-engine 持有）。
+  // SAC A1：task.assign 的拉取式入队字段（形状与词表由 @stratix-rts/task-engine 持有）。
   TaskDifficulty,
   TaskFamily,
   TaskLabels,
@@ -38,7 +38,7 @@ import type {
   TaskSpec,
   // 相位词表（站位投影的 phase 字段用它；@since mission_1796651148231_9）。
   TaskStatus,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 // ============================================================================
 // 冻结常量（契约级上限：两层共用同一份数值，避免各自硬编码出不同上限）
@@ -51,7 +51,7 @@ export const NOTICE_TTL_MS = 6000;
 export const MAX_NOTICES = 50;
 
 /** 选择集上限。全选/框选时按数组顺序保留前 N 个，避免超大编组拖垮状态广播与渲染。 */
-export { MAX_SELECTION_SIZE } from '@stratix/task-engine';
+export { MAX_SELECTION_SIZE } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.34（task_058）编组槽位下限（含）。槽位即 Ctrl/⌘+数字 建组、数字键召回的那个 N。
@@ -101,7 +101,7 @@ export const MAX_MISSIONS = 100;
  * 不设上限，一条被反复记账的任务会把广播体积顶起来（perf 硬约束：广播体积必须有界）。
  * 超限时丢**最旧**的：最近发生的事才有排查价值。
  */
-export { MAX_MISSION_CHECKPOINTS } from '@stratix/task-engine';
+export { MAX_MISSION_CHECKPOINTS } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.11（task_155）任务标题的**占位值** —— 任务发起时还没有标题（用户不提供标题了），
@@ -124,8 +124,8 @@ export {
   DEFAULT_MISSION_WIP_LIMIT,
   MAX_MISSION_DEPENDENCIES,
   MISSION_PRIORITIES,
-} from '@stratix/task-engine';
-export type { MissionPriority } from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
+export type { MissionPriority } from '@stratix-rts/task-engine';
 
 /**
  * @since task_1797184030939_47 在制（mission WIP）上限的**取值天花板**。
@@ -155,16 +155,16 @@ export const MAX_TASKS = 100;
  *   按 UTF-16 单元判时，一个星平面字符（emoji 等）占 2 个单元 ⇒ 19999 个 emoji 在工具侧
  *   （按码点）放行、在 core（按单元）拒收，同一批输入两侧结论相反（task_267_02 R2 观察）。
  *
- * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix/task-engine（实现随之迁入包内），
+ * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix-rts/task-engine（实现随之迁入包内），
  *   本文件改为原样再导出 —— 消费方 import 路径与取值逐字不变，单一事实源仍在（只有一处定义）。
  */
-export { MAX_TASK_PROMPT_LEN } from '@stratix/task-engine';
+export { MAX_TASK_PROMPT_LEN } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.16 任务输出**摘要**长度上限。WorldState 里的 task.output 只存摘要
  * （全文落 SQLite 的 tasks 表，见 app/services/task-service）；广播体积必须有界。
  */
-export { MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
+export { MAX_TASK_SUMMARY_LEN } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.50（task-timeout）角色任务单轮执行的缺省超时（10 分钟）。
@@ -379,7 +379,7 @@ export interface UnitView {
  *   **拒绝 = 'cancelled'**：契约里没有 'rejected' —— ConfirmDecision='reject' 落到 cancelled，
  *   "被拒绝作废"与"被叫停"在业务上同源，分成两个相位只会让 HUD 多一套词表。
  */
-export type { MissionPhase } from '@stratix/task-engine';
+export type { MissionPhase } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.38（task_077）任务正文契约（结构化 brief）—— 四段自由文本。
@@ -393,36 +393,36 @@ export type { MissionPhase } from '@stratix/task-engine';
  * 四段都是**可选**的：缺省段 = 该段无内容（不是空串）。全空时 brief 整体不落到状态里
  * （见 core/mission/machine.ts 的 normalizeBrief），免得给裸任务塞一个空壳对象。
  */
-export type { MissionBrief } from '@stratix/task-engine';
+export type { MissionBrief } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.38（task_077）任务检查点（checkpoint）—— 一条 append-only 的记账行。
  * at = 记账时刻（epoch ms，由写入方给，本层不读时钟）；note = 这一刻发生了什么。
  */
-export type { MissionCheckpoint } from '@stratix/task-engine';
+export type { MissionCheckpoint } from '@stratix-rts/task-engine';
 
-export type { ConfirmDecision, MissionView } from '@stratix/task-engine';
+export type { ConfirmDecision, MissionView } from '@stratix-rts/task-engine';
 
 /**
- * @since task_201_02 一次动态拆解的**子任务合同**（specs 元素形状）—— 由 `@stratix/task-engine`
+ * @since task_201_02 一次动态拆解的**子任务合同**（specs 元素形状）—— 由 `@stratix-rts/task-engine`
  *   持有（mission.decompose 命令载荷复用它，不另造一套子任务合同类型）。
  * key / title / brief 四段 / dependsOnKeys（客户端键 DAG）等合法性全部由包里的
  *   validateMissionDecomposition 裁决，本契约面只描述"长什么样"。
  */
-export type { MissionDecompositionSpec } from '@stratix/task-engine';
+export type { MissionDecompositionSpec } from '@stratix-rts/task-engine';
 
 /**
  * @since task_201_02 父任务上的**拆解审计记录**（物化产物：拆解时刻 + key → missionId 映射）。
  * 快照持久化按它恢复父子关系；父任务聚合验收门（evaluateParentMissionCompletion）以它为权威。
  */
-export type { MissionDecompositionRecord } from '@stratix/task-engine';
+export type { MissionDecompositionRecord } from '@stratix-rts/task-engine';
 
 /**
  * @since task_201_02 一次拆解的**子任务数量**上限（含）。同一来源还有下限
  *   MIN_DECOMPOSITION_CHILDREN —— 两者都冻结在包里，core 侧只在容量估算时消费上限
  *   （world-snapshot 解析侧用它拒绝"不可能合法"的超员审计记录，不截断伪造）。
  */
-export { MAX_DECOMPOSITION_CHILDREN } from '@stratix/task-engine';
+export { MAX_DECOMPOSITION_CHILDREN } from '@stratix-rts/task-engine';
 
 // ============================================================================
 // 角色任务（@since v3.16 —— core/task 的状态投影，状态机实现在 core/task/）
@@ -449,7 +449,7 @@ export type { TaskStatus };
  * （审批卡要显示计划全文，不能只存摘要），必须有界；8k 码点对一份执行计划绰绰有余
  * （超限截断存档，全文仍在任务输出流缓冲与 SQLite 的 output 快照里）。
  */
-export { MAX_TASK_PLAN_LEN } from '@stratix/task-engine';
+export { MAX_TASK_PLAN_LEN } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.25（task_049）计划挂起标记。plan-first 人设的任务 prompt 尾部指示 agent
@@ -512,40 +512,40 @@ export interface PipelineSpec {
  *   保留前 PREV_OUTPUT_MAX 码点，尾部替换为一行注明（文本在 pipeline.ts，属实现而非契约）。
  *   why 4000：MAX_TASK_PROMPT_LEN 是 20k，模板 + 议题 + 4k 前序输出后仍有充足裕量。
  *
- * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix/task-engine（实现随之迁入包内），
+ * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix-rts/task-engine（实现随之迁入包内），
  *   本文件改为原样再导出 —— 消费方 import 路径与取值逐字不变，单一事实源仍在（只有一处定义）。
  */
-export { PREV_OUTPUT_MAX } from '@stratix/task-engine';
+export { PREV_OUTPUT_MAX } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.27（task_051）流水线站数上限（广播/落库体积必须有界；预设 2-3 站，自定义两站）。
  *
- * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix/task-engine（本文件改为原样再导出）。
+ * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix-rts/task-engine（本文件改为原样再导出）。
  */
-export { MAX_PIPELINE_STEPS } from '@stratix/task-engine';
+export { MAX_PIPELINE_STEPS } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.27（task_051）流水线名长度上限（码点）。
  *
- * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix/task-engine（本文件改为原样再导出）。
+ * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix-rts/task-engine（本文件改为原样再导出）。
  */
-export { MAX_PIPELINE_NAME_LEN } from '@stratix/task-engine';
+export { MAX_PIPELINE_NAME_LEN } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.27（task_051）单站模板长度上限（码点）。渲染产物 = 模板 + 议题 + 截断后的
  *   前序输出（≤ PREV_OUTPUT_MAX + 注明行），三段和必须稳在 MAX_TASK_PROMPT_LEN 之内 ——
  *   8k 模板是留了双倍裕量的硬闸（超限在 validatePipelineSpec 被拒，不静默截断模板）。
  *
- * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix/task-engine（本文件改为原样再导出）。
+ * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix-rts/task-engine（本文件改为原样再导出）。
  */
-export { MAX_PIPELINE_TEMPLATE_LEN } from '@stratix/task-engine';
+export { MAX_PIPELINE_TEMPLATE_LEN } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.27（task_051）原始议题（{{task}} 的源文本）长度上限（码点）。
  *
- * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix/task-engine（本文件改为原样再导出）。
+ * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix-rts/task-engine（本文件改为原样再导出）。
  */
-export { MAX_PIPELINE_ISSUE_LEN } from '@stratix/task-engine';
+export { MAX_PIPELINE_ISSUE_LEN } from '@stratix-rts/task-engine';
 
 // ============================================================================
 // 流水线段仓归属（@since mission_1798216997307_34，跨仓长链 R1）
@@ -554,20 +554,20 @@ export { MAX_PIPELINE_ISSUE_LEN } from '@stratix/task-engine';
 /**
  * @since mission_1798216997307_34（跨仓长链 R1）流水线段的目标仓词表与缺省值：
  *   `stratix` = 主仓（**未声明 repo 的段按主仓裁决**，既有规格零迁移）；`world` = world 仓。
- *   值由 @stratix/task-engine 持有（校验 / 路由单源在那边的 pipeline.ts），此处原样再导出
+ *   值由 @stratix-rts/task-engine 持有（校验 / 路由单源在那边的 pipeline.ts），此处原样再导出
  *   —— hud / gateway / app 各层只认本契约文件，不跨层直引包（与 PREV_OUTPUT_MAX 同一口径）。
  */
 export {
   DEFAULT_PIPELINE_REPO_ID,
   PIPELINE_REPO_IDS,
   WORLD_PIPELINE_REPO_ID,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /** @since mission_1798216997307_34 流水线段的目标仓标识（词表见 `PIPELINE_REPO_IDS`）。 */
-export type { PipelineRepoId } from '@stratix/task-engine';
+export type { PipelineRepoId } from '@stratix-rts/task-engine';
 
 // 本文件内字段标注要用这个类型名（再导出不引入本文件作用域，与上面 import 块同一口径）。
-import type { PipelineRepoId } from '@stratix/task-engine';
+import type { PipelineRepoId } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.16 一条派发给角色的任务（CharacterTask）。
@@ -587,11 +587,11 @@ export type {
   CharacterTask,
   TaskDeliveryContract,
   TaskWorkspaceSpec,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /**
  * @since task-214 契约增补（mission_1796651148231_8）—— 六条增补的类型与常量，
- * 形状与词表由 @stratix/task-engine 持有，此处原样再导出
+ * 形状与词表由 @stratix-rts/task-engine 持有，此处原样再导出
  * （app / gateway / hud / world 各层只认本契约文件，不跨层直引包）。
  *   ① kind：任务类型（词表由**项目类型包**定义 —— core 不持有那份词表，只带过字符串）；
  *   ② approvedAt / cancelledAt：批准 / 取消时刻（老数据缺省 = null，不炸）；
@@ -605,7 +605,7 @@ export type {
   TaskArtifacts,
   TaskTimelineEntry,
   TaskTimelineEventType,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 export {
   DEFAULT_TASK_KIND,
   EMPTY_TASK_ARTIFACTS,
@@ -613,10 +613,10 @@ export {
   isTaskTimelineEventType,
   resolveTaskKind,
   taskTimelineDay,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /**
- * @since SAC A1 拉取式任务字段 —— 形状与常量由 @stratix/task-engine 持有，此处原样再导出
+ * @since SAC A1 拉取式任务字段 —— 形状与常量由 @stratix-rts/task-engine 持有，此处原样再导出
  * （app / gateway / hud 各层只认本契约文件，不跨层直引包）。
  */
 export {
@@ -625,7 +625,7 @@ export {
   TASK_DIFFICULTIES,
   TASK_FAMILIES,
   TASK_RISKS,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 export type {
   TaskClaim,
   TaskDifficulty,
@@ -635,10 +635,10 @@ export type {
   TaskRisk,
   TaskSource,
   TaskSpec,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /**
- * @since SAC E15 任务目标（goal 爬山循环）—— 形状与常量由 @stratix/task-engine 持有，此处原样
+ * @since SAC E15 任务目标（goal 爬山循环）—— 形状与常量由 @stratix-rts/task-engine 持有，此处原样
  * 再导出（app / gateway 各层只认本契约文件）。goal.phase 是 goal 自己的相位（GOAL_PHASES 四值），
  * **不是**任务相位（TaskStatus 六值）—— 两套词表零交集，取值域测试在 core/goal 钉住。
  */
@@ -649,16 +649,16 @@ export {
   MAX_GOAL_ROUNDS,
   MAX_GOAL_TEXT_LEN,
   isGoalPhase,
-} from '@stratix/task-engine';
-export type { GoalPhase, TaskGoal } from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
+export type { GoalPhase, TaskGoal } from '@stratix-rts/task-engine';
 
 /**
- * @since SAC E16 工作链（会话衔接）—— 形状与常量由 @stratix/task-engine 持有，此处原样再导出
+ * @since SAC E16 工作链（会话衔接）—— 形状与常量由 @stratix-rts/task-engine 持有，此处原样再导出
  * （app / gateway 各层只认本契约文件）。link.state 是链自己的状态词表（LINK_STATES 三值），
  * **不是**任务相位（TaskStatus 六值）—— 两套词表零交集。
  */
-export { LINK_STATES, isLinkState } from '@stratix/task-engine';
-export type { LinkState, TaskLinkRecord } from '@stratix/task-engine';
+export { LINK_STATES, isLinkState } from '@stratix-rts/task-engine';
+export type { LinkState, TaskLinkRecord } from '@stratix-rts/task-engine';
 
 // ============================================================================
 // 选择 / 编组
@@ -1365,7 +1365,7 @@ export type LocaleId = 'zh-CN' | 'en';
  * = 注册表里的稳定 id（DESIGN-workspace.md §2.4 的 `instanceId`），**路径移动后不变** ——
  * 它不是路径派生：路径会变，id 不该变。
  */
-export type { ProjectInstanceId } from '@stratix/task-engine';
+export type { ProjectInstanceId } from '@stratix-rts/task-engine';
 
 /**
  * @since v3.3（task_175 / M1-01）逻辑项目 id（= `.stratix/project.json` 的 id，随 git 传播，同源副本相同）。
@@ -1498,7 +1498,7 @@ export interface ProjectInstanceView {
  * 旧行的 `instance_id IS NULL` 在**查询时**按 `COALESCE(instance_id, 'wsp_sandbox')`
  * 命中默认沙盒（**落库不改写**）。
  */
-export { DEFAULT_INSTANCE_ID } from '@stratix/task-engine';
+export { DEFAULT_INSTANCE_ID } from '@stratix-rts/task-engine';
 
 // ============================================================================
 // ★ core 端口契约（@since v3.3 / task_176 / M1-02 —— 切副本的 IO 接缝）
@@ -1951,7 +1951,7 @@ export type HudCommand =
    *   - mission.withdraw-confirm = **撤回确认**：只认 confirmed，回 'pending' ——
    *     决定收回但任务还在（不消失、不进终态），想开工再确认一次即可。
    *
-   * 两道守门都在 core（工具不另写一套）：相位合法性在 @stratix/task-engine 的相位机
+   * 两道守门都在 core（工具不另写一套）：相位合法性在 @stratix-rts/task-engine 的相位机
    * （只认 confirmed）；「名下有没有未结算的挂载任务」在 core/mission/manager.ts
    * （有 running / queued 等未结算挂载时拒绝 —— 已开工的活儿不跟着回退）。
    */
@@ -1970,7 +1970,7 @@ export type HudCommand =
    * @since task_201_02 **一次原子拆解**：把一条父任务拆成 2..6 个子任务（一次动态拆解）。
    *
    * 语义：
-   *   - specs 复用 `@stratix/task-engine` 的 `MissionDecompositionSpec`（客户端 key +
+   *   - specs 复用 `@stratix-rts/task-engine` 的 `MissionDecompositionSpec`（客户端 key +
    *     完整四段 brief + `dependsOnKeys` 客户端键 DAG），不另造一套子任务合同；
    *   - **原子**：找父 → 校验物化 → 每副本容量 → 写 parent + 全量 children + 单位占用投影
    *     全在 manager 的**同一次 setState** 里；任一失败（父不存在 / 终态 / 重复拆解 /
@@ -2190,7 +2190,7 @@ export type HudCommand =
        *   **现存**图片（绝对路径、扩展名白名单、体积上限都在派单**前**判完 —— 不合法一律
        *   `invalid_arguments` 拒收，不建单、不派活）。
        * 形状与 `workspace` 同型（可选 + 缺省即缺省）：缺省 = 不带参考图（旧调用方逐字不变）。
-       * core 与 @stratix/task-engine 都只**原样带过**（落进任务快照），不解释、不校验 ——
+       * core 与 @stratix-rts/task-engine 都只**原样带过**（落进任务快照），不解释、不校验 ——
        *   校验口径在宿主端口那一侧（src/app/services/task-reference-files-node.ts），
        *   core 不做文件系统 IO（LAW-2）。
        */

@@ -19,7 +19,7 @@ import {
   type MissionDependencyStatus,
   type MissionPriority,
   type MissionView,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { TaskResultEnvelope } from '../../../../src/app/services/task-result';
 import type { CharacterTask, TaskStatus, WorldState } from '../../../../src/core/types';
@@ -30,7 +30,7 @@ export const TASK_BOARD_VIEWS = ['active', 'done', 'failed'] as const;
 /**
  * 「进行中」的相位集合（@since task_236）：任务看板「进行中」列与 RTS 顶栏「当前任务」共用这一份定义。
  *
- * why 不复用 @stratix/task-engine 的 isActiveTaskStatus：它把 queued 也算 active，
+ * why 不复用 @stratix-rts/task-engine 的 isActiveTaskStatus：它把 queued 也算 active，
  *   而 queued 在看板上属于「待完成」列 —— 顶栏不能因此把排队任务说成"正在做"。
  *   终态（completed / failed / cancelled）两处都不显示。
  */
@@ -154,7 +154,7 @@ export const TASK_BOARD_TITLE_MAX = GOAL_TITLE_MAX;
 /**
  * 从需求全文推导卡片正面用的短标题（渐进披露：正面只放标题，全文放详情）。
  *
- * @since task_267：规则收进 @stratix/task-engine 的 deriveGoalTitle —— 这里只留薄包装，
+ * @since task_267：规则收进 @stratix-rts/task-engine 的 deriveGoalTitle —— 这里只留薄包装，
  *   不再有第二份实现（服务端要用同一份规则把库行的需求全文折成信封里的目标标题）。
  */
 export const taskBoardTitle = (goal: string): string => deriveGoalTitle(goal);

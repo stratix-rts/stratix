@@ -68,4 +68,4 @@ python3 scripts/summarize.py
 - Node v23.11.1（mise 钉版）；端口逐格唯一（7544/7545、7546/7547、7554/7555、7564/7565），避开真机常驻实例的 7723/7724/7725。
 - 运行时写入只落 `/tmp/m2/run/*`（`DATA_DIR` / `STRATIX_DATA_DIR` / `STRATIX_LOG_DIR` / `XDG_*` 全为绝对路径）。
 - **不要在回收段用 `pkill -f <模式>`**：模式会命中调用脚本的 shell 自身命令行（M1 踩过）。只按 PGID 回收。
-- `node_modules` 逐条目软链到主检出，`@stratix/task-engine` 改指**本工作区**自建产物 —— 主检出那份是 G2 体积守卫合并前的旧包，会让被测 gateway 编译期缺 `TaskDeliverySizeAudit` 等导出。
+- `node_modules` 逐条目软链到主检出，`@stratix-rts/task-engine` 改指**本工作区**自建产物 —— 主检出那份是 G2 体积守卫合并前的旧包，会让被测 gateway 编译期缺 `TaskDeliverySizeAudit` 等导出。

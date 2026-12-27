@@ -26,7 +26,7 @@
 
 import { promises as fs } from 'fs';
 
-import type { CharacterTask, TaskReviewOf } from '@stratix/task-engine';
+import type { CharacterTask, TaskReviewOf } from '@stratix-rts/task-engine';
 
 import { onWorldEvent } from '../../core/bus';
 import type { CapabilityRecord } from '../../core/capability';

@@ -29,7 +29,7 @@
  *   why 改口径（@since task_1798237110467_6 · mission_1798089710171_23）：撤单与失败是两件事 ——
  *   撤单是「这单不要了」（父会话的判断），失败是「这单做砸了」（worker 的问题）⇒ 前者不该让
  *   编组陪葬（旧口径按失败收尾 ⇒ 编组被连坐成 cancelled 墓碑 ⇒ 父会话带 missionId 重派被
- *   mission_terminal 拒）。撤单判据单源 = @stratix/task-engine 的 task-cancel.ts。
+ *   mission_terminal 拒）。撤单判据单源 = @stratix-rts/task-engine 的 task-cancel.ts。
  *   意图透传面：本工具给停止原因加**判据前缀**（`父会话撤单：`）⇒ app 层据此判「这次收尾
  *   是父会话撤单，不是跑砸了」（端口签名是既有契约，不改签名 ⇒ 前缀即判据）。
  *   停止路径另加三道闸：副本归属（只停当前副本的任务）、driver 归属（该项目的活跃 driver）、
@@ -112,7 +112,7 @@
  *   （pending → confirmed → running），再挂 mission_id 派单。
  */
 
-// 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix/task-engine 的
+// 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix-rts/task-engine 的
 // GOAL_TITLE_MAX（数值 = 80）。
 // why 直接用包里那一份：任务看板正面短标题、结果信封的 goalTitle、这里的派单标题
 //   是**同一个上限**的三处显示 —— 上限散成多份本地常量，改一处另两处就悄悄漂了
@@ -146,7 +146,7 @@ import {
   type TaskAssetLanding,
   type TaskDeliveryWriteScopeAudit,
   type TaskNodeModulesDependency,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import {
   DSH_MODEL_ENDPOINT_ENV_VAR,
@@ -241,7 +241,7 @@ import {
 //   就会出现「status 说改好了、预检还按旧正文拒」的漂移。
 // 孤儿任务（执行体已死、仍写着 running）的受控收尾接线（@since task_1797792082052_2 ·
 //   mission_103 SPEC P1）：`stratix_task_cancel` 与 `stratix_mission_cancel` 共用同一份
-//   事实收集与收尾动作（判据在 @stratix/task-engine 的 orphan-execution.ts，本模块只喂事实）。
+//   事实收集与收尾动作（判据在 @stratix-rts/task-engine 的 orphan-execution.ts，本模块只喂事实）。
 // 按池均衡派单（@since task_1797497594922_5 · mission_1797470205184_134）：点名单位的在办深度
 //   到了上限就挪到别的空闲单位 —— 判据只有一份，在 tools/unit-balance.ts。
 // 验收命令**自身文件副作用**的派单预检（@since task_1797515427097_81 · mission_1797506992990_50）：
@@ -475,7 +475,7 @@ function capacityReached(state: WorldState, scope: ProjectInstanceId): boolean {
  * 点名角色名下的**占用明细**（@since task_1798051473178_18）—— 拒收时点名「谁占着」。
  *
  * 口径 = 该角色名下**未终态**的活（queued / running / awaiting_approval）。
- *   why 用 core 的 isActiveTaskStatus（终态集合只有这一份，在 @stratix/task-engine）：
+ *   why 用 core 的 isActiveTaskStatus（终态集合只有这一份，在 @stratix-rts/task-engine）：
  *   「什么算终态」不在派单面另写一份 —— 抄一份必然漂。
  *   与按池均衡的「在办深度」同一组状态（tools/unit-balance.ts 的在办口径）。
  */
@@ -1090,7 +1090,7 @@ const NODE_MODULES_DEPENDENCY_VALUES = Object.keys(
  *   「战报入主仓 + 素材入登记仓」双落点判定放行。
  *
  * why 只判**形状**（这层是 args 读取器的职责）：锚点齐不齐 / 提交号合不合法由合同归一
- *   （@stratix/task-engine 的 normalizeTaskDeliveryContract）判 —— 判据只有一份，
+ *   （@stratix-rts/task-engine 的 normalizeTaskDeliveryContract）判 —— 判据只有一份，
  *   派单面不另抄一份（抄一份必然漂移）。
  *
  * 口径：缺省不传 = 未登记 = 血统闸逐字不变（纯代码交付一点不放宽）。
@@ -3317,7 +3317,7 @@ const taskAssignToolBase: ToolSpec = {
       //   「这一步本来就不该做」（先 confirm 接单开工，再挂 mission_id 派单）——
       //   与 mission_terminal / illegal_transition 的分档说法同一口径。
       //   why 仍受理不带 mission_id 的普通派发：那是普通任务，与编组回报链路无关（行为逐字不变）。
-      //   判据只有一份：mission-blocks-task-mount（@stratix/task-engine），工具侧不另写相位判定。
+      //   判据只有一份：mission-blocks-task-mount（@stratix-rts/task-engine），工具侧不另写相位判定。
       // ── 终态编组任务的挂载闸（task_1797877176498_81，方案①：拒收）──
       //   事故（task_1797861844521_48，2026-12-21）：phase=cancelled 的**终态**编组任务
       //   （mission_1797861351400_68，22:37 因 t44 aborted 被连坐取消）在 22:45 仍被受理挂载
@@ -3330,7 +3330,7 @@ const taskAssignToolBase: ToolSpec = {
       //   halt / cancel / complete 对终态的既有拒绝码同一口径（终态不改写历史）；
       //   done / cancelled 各给一档细分 reason（details.reason），人话文案带终态相位。
       //   why 仍受理不带 mission_id 的普通派发：那是普通任务，与编组回报链路无关（行为逐字不变）。
-      //   判据只有一份：missionTerminalMountRejection（@stratix/task-engine），工具侧不另写相位判定。
+      //   判据只有一份：missionTerminalMountRejection（@stratix-rts/task-engine），工具侧不另写相位判定。
       const terminalMountRejection = missionTerminalMountRejection(mission.phase);
       if (terminalMountRejection !== null) {
         // 终态时间：MissionView 没有终态时间戳字段（相位机不记终态时间）——
@@ -3905,7 +3905,7 @@ const taskAssignToolBase: ToolSpec = {
     //   MCP 派单入口都是死的，重启也解不开。
     //   判定积木与 core 逐条同源（scopeOf(state.activeInstanceId) → filterInstanceScope →
     //   dropSettledTasks(scoped, MAX_TASKS - 1) → kept.length >= MAX_TASKS 才算真满了），
-    //   「什么算终态」不在这里另写一份（那份定义在 @stratix/task-engine）。
+    //   「什么算终态」不在这里另写一份（那份定义在 @stratix-rts/task-engine）。
     //   副本口径：上限是**每副本**的 —— 别的副本的任务不占本副本的位子（design §1.4 B4a）。
     //   显式 instance 时按那一本副本计（写路径参数化：容量跟「这条单要落在哪本」走）。
     if (capacityReached(state, capacityScope)) {
@@ -3919,7 +3919,7 @@ const taskAssignToolBase: ToolSpec = {
     //   why 在分支前置校验**之前**：分支占用的单子本来就要拒，两个都触发时先报 WIP 越界
     //   （排除 WIP 因素后 branch 误占还可能换分支重派 —— 顺序只影响 message，不影响裁决）。
     //   why 是 here 而不是 app 层：合同（allowedPaths / baseRef / branch）是本工具的入参，
-    //   app 层拿不到；门禁 G2 的事后判定语义**一字不动**（@stratix/task-engine 同一份
+    //   app 层拿不到；门禁 G2 的事后判定语义**一字不动**（@stratix-rts/task-engine 同一份
     //   auditTaskWriteScope，这里只读它的结论来拒单，不改它的裁决）。
     //   why 探针缺席 / 抛错 / 判不了时放行：没有 WIP 真相可问的宿主（stdio 等）照旧受理；
     //   探不出来的**后果**由 G2 兜住（越界照样 failed）—— 与分支探针同一纪律：fail-open，
@@ -3967,7 +3967,7 @@ const taskAssignToolBase: ToolSpec = {
         probe = null;
       }
       if (probe?.available) {
-        // 与 G2 交付审计**同一把尺子**（@stratix/task-engine 的 auditTaskWriteScope）：
+        // 与 G2 交付审计**同一把尺子**（@stratix-rts/task-engine 的 auditTaskWriteScope）：
         //   violations 仍是「touched 落在合同外（forbidden 命中，或没有任何 allowed 前缀
         //   覆盖）」的全量结论；返回值里的 allowedPaths / forbiddenPaths 是归一化后的
         //   合同前缀 —— 交集判定直接用它们，与 G2 完全同尺，不在本地再归一化一遍。
@@ -4906,7 +4906,7 @@ export const taskStatusTool: ToolSpec = {
     //   （pipeline.stage/question）上的「等人回答」读数 —— pending_questions 是**工作区盘面
     //   文件**的实时读数（泵拾取前也看得见），本位是**任务记录**上的派生位，两条读数对账：
     //   文件已答而位仍挂 = 泵还没拍到清位那一拍。判据只有一份：
-    //   @stratix/task-engine 的 pendingBlockingQuestionOfTask（本读口只投影，不另写口径）。
+    //   @stratix-rts/task-engine 的 pendingBlockingQuestionOfTask（本读口只投影，不另写口径）。
     const blockingQuestion = pendingBlockingQuestionOfTask(task);
 
     // 输出活动读数（@since task_1797857393388_25）：「这条任务最近一次被观测到还在产出」的时刻 ——
@@ -5055,7 +5055,7 @@ function stopReasonFor(driver: string, note: string | undefined): string {
  * why 用前缀而不是多传一个参数：停止面（`host.stopTask`）的端口签名是既有契约
  * （`src/stratix-gateway/mcp/types.ts`），改签名会波及每一处注入点（组合根 / 残留收尾 / 单测替身）；
  * 而「前缀即判据」在本仓是**既有**纪律（失败分类码就是这么判的）⇒ 判据仍只有一份
- * （@stratix/task-engine 的 task-cancel.ts）。
+ * （@stratix-rts/task-engine 的 task-cancel.ts）。
  *
  * why 不改既有文案本体：`任务已被 driver「x」请求停止` 这句是既有的停止原因口径
  * （单测与审计都认它）⇒ 这里只**加前缀**，不改一个字。
@@ -5346,7 +5346,7 @@ export const taskCancelTool: ToolSpec = {
       }
       // ⑤b 无现场收尾（@since task_1797792082052_2 · mission_103 SPEC P1）：
       //     「本进程没有执行现场」有两种：执行在别处（活的，别碰）或执行体没了（孤儿）。
-      //     事实判据在 @stratix/task-engine（classifyExecutionSite）；本工具层只喂事实、收一次尾。
+      //     事实判据在 @stratix-rts/task-engine（classifyExecutionSite）；本工具层只喂事实、收一次尾。
       //     判不了的（unknown）⇒ 维持既有拒绝措辞（宁可不收，不可误杀正在跑的活儿）。
       if (outcome.code === 'no-active-run') {
         const settled = await settleOrphanTaskIfEligible(host, before, {
@@ -6107,7 +6107,7 @@ function guardTaskApproval(
   // ②′ 身份豁免的代位拒收（@since task_1797772843838_10 · 拒收路径落地，方案 A）：
   //   调用方**不是**活跃 driver、项目**有**显式接管过的 driver 在册、任务**已 completed**
   //   ⇒ 放行为代位拒收（completed 交付的裁决面开口，计划面一字不松）。
-  //   判据唯一出处 = @stratix/task-engine 的 isProxyRejectionExempted（纯函数）；本处只做
+  //   判据唯一出处 = @stratix-rts/task-engine 的 isProxyRejectionExempted（纯函数）；本处只做
   //   数据转译 —— 「在册」从 driver 名册直读（显式接管过 = updatedAt 非 null，缺省占位不算）。
   //   why 先判豁免再落 driver_not_active：豁免只在「名册之外」成立，名册之内（authorize 放行）
   //   照旧走计划驳回；awaiting_approval 的计划驳回**永远不豁免**（那是给执行者的可修订机会，

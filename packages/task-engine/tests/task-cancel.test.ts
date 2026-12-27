@@ -38,7 +38,7 @@ import {
   type CharacterTask,
   type MissionView,
   type TaskStatus,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 function taskAt(status: TaskStatus, patch: Partial<CharacterTask> = {}): CharacterTask {
   return {

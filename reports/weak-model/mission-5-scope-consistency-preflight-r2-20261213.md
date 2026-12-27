@@ -145,7 +145,7 @@ MCP 层与脚本层各有**一份**判定实现与**一份**文案，**改一处
 
 - 判定式（相等 / 路径段前缀 / 反向不算矛盾）—— `task.ts:288` ↔ `stratix-dispatch.py:273`；
 - 点名文案 —— `task.ts:309` ↔ `stratix-dispatch.py:301`；
-- 路径合法性口径 —— `task.ts` 走 `@stratix/task-engine` 的 `normalizeTaskDeliveryContract`，
+- 路径合法性口径 —— `task.ts` 走 `@stratix-rts/task-engine` 的 `normalizeTaskDeliveryContract`，
   `stratix-dispatch.py:253` 的 `_is_valid_scope_entry` 逐条对齐它。
 
 **同步义务的钉子**：`src/stratix-gateway/mcp/tools/__tests__/task-scope-consistency-preflight.test.ts:335`
@@ -224,7 +224,7 @@ $ npm run typecheck
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797119310370_3/worktree/packages/task-engine/dist/build-manifest.json fingerprint=3850c0c0016c21c638f86a95d9764240cfb96a6357ef371b1fcafcf5ad494d5b files=9

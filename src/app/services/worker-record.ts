@@ -1,4 +1,4 @@
-import type { MissionTokenEstimate, MissionTokenEstimateTier } from '@stratix/task-engine';
+import type { MissionTokenEstimate, MissionTokenEstimateTier } from '@stratix-rts/task-engine';
 
 import type { UsageEvent } from '../../core/usage/usage-extract';
 

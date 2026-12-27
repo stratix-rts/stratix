@@ -67,7 +67,7 @@ function resolveWorldRepoPath() {
   return null;
 }
 
-/** 递归收集 src/ 下全部普通文件；跳过符号链接（src/node_modules/@stratix/task-engine 是构建期软链）。 */
+/** 递归收集 src/ 下全部普通文件；跳过符号链接（src/node_modules/@stratix-rts/task-engine 是构建期软链）。 */
 function collectSrcFiles(dir, acc = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const abs = join(dir, entry.name);
@@ -334,7 +334,7 @@ function parseModuleExports(relFilePath) {
 
 /**
  * 沿 re-export 链解析共享符号的宿主文件（仓内）。
- * 符号若由仓外 npm 包（@stratix/task-engine）定义，宿主仍记为再导出的那个仓内文件。
+ * 符号若由仓外 npm 包（@stratix-rts/task-engine）定义，宿主仍记为再导出的那个仓内文件。
  */
 function resolveSharedSymbolHost(symbol, startFile) {
   const queue = [startFile];
@@ -664,14 +664,14 @@ function renderReport(ctx) {
       return Boolean(spec) && !spec.startsWith('.');
     });
     const source = viaExternal.length > 0
-      ? '仓内再导出面（' + String(viaExternal.length) + ' 个符号的真正定义在仓外 npm 包 `@stratix/task-engine`，源码在 `packages/task-engine/`）'
+      ? '仓内再导出面（' + String(viaExternal.length) + ' 个符号的真正定义在仓外 npm 包 `@stratix-rts/task-engine`，源码在 `packages/task-engine/`）'
       : '仓内定义';
     L.push(tableRow(['`' + host + '`', source, String(symbols.length)]));
   }
   L.push('');
   L.push('结论：**' + String(SHARED_SYMBOLS.length) + ' 个共享符号在被测树 `src/` 内的宿主文件集合为 ' +
     [...SHARED_SYMBOL_HOSTS.keys()].map((h) => '`' + h + '`').join('、') + '**；' +
-    '其余符号的定义随 `@stratix/task-engine` 走，不在 `src/` 扫描面内（PLAN 阶段 1：packages/task-engine 独立构建发包，contracts 以精确版本依赖它）。');
+    '其余符号的定义随 `@stratix-rts/task-engine` 走，不在 `src/` 扫描面内（PLAN 阶段 1：packages/task-engine 独立构建发包，contracts 以精确版本依赖它）。');
   L.push('');
   L.push('### 4.2 PLAN 阶段 1 直接点名进 contracts 的文件');
   L.push('');
@@ -933,7 +933,7 @@ function main() {
   // 覆盖率对账（双源）：主仓 ∪ world 的每一条 tracked 都必须在 manifest 里，缺口 ⇒ 非零退出。
   for (const file of dualIndex.union) {
     if (seen.has(file)) continue;
-    // 符号链接不在扫描面内（src/node_modules/@stratix/task-engine 是构建期软链）
+    // 符号链接不在扫描面内（src/node_modules/@stratix-rts/task-engine 是构建期软链）
     if (isSymlinkPath(file)) continue;
     problems.push('manifest 遗漏双源 tracked 文件：' + file + (dualIndex.worldOnly.includes(file) ? '（仅 world 仓跟踪）' : ''));
   }

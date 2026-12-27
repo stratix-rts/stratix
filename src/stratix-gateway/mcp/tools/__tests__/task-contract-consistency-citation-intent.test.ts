@@ -102,7 +102,7 @@ const M4_REPO = makeRepoView({
   'src/stratix-gateway/service/__tests__/extra-rw-delivery.test.ts': 'it("信封带改动事实", () => {});',
   'docs/MISSION-GOVERNANCE.md': '# 编组治理',
   'docs/UBIQUITOUS-LANGUAGE.md': '# 通用语言术语表',
-  'packages/task-engine/package.json': '{"name":"@stratix/task-engine"}',
+  'packages/task-engine/package.json': '{"name":"@stratix-rts/task-engine"}',
 });
 
 describe('① m4 派单原样重放 = 引文不进补合同建议', () => {

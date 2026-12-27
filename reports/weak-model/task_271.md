@@ -37,11 +37,11 @@
 ## 环境事实（动手前量的，避免凭印象写）
 
 - **本 worktree 的 `node_modules` 是符号链接** → `/home/hotjp/Work/stratix-autopilot/node_modules`，
-  其 `@stratix/task-engine` 再指向 `/home/hotjp/Work/stratix-autopilot/packages/task-engine`（**自动驾驶检出**那份，
+  其 `@stratix-rts/task-engine` 再指向 `/home/hotjp/Work/stratix-autopilot/packages/task-engine`（**自动驾驶检出**那份，
   非本 worktree 那份）。该 dist（master `58a00815` 起）**已经导出** `deriveGoalTitle` 与 `GOAL_TITLE_MAX`
   （`dist/cjs/goal-title.js` 里 `exports.GOAL_TITLE_MAX = 80` 与 `exports.deriveGoalTitle` 都在）。
   ⇒ **不需要给包加新导出**，本单一行包代码都没动。
-- **jest 与 tsc 解析到的是两份包**：jest 的 `moduleNameMapper` 把 `@stratix/task-engine` 映到
+- **jest 与 tsc 解析到的是两份包**：jest 的 `moduleNameMapper` 把 `@stratix-rts/task-engine` 映到
   `<rootDir>/packages/task-engine/src/index.ts`（本 worktree 的**源码**）；tsc 走 node_modules → 上面那份 **dist**。
   两份都含 `goal-title`（worktree 源码在 `packages/task-engine/src/goal-title.ts`，已读）。
 - **基线（动手前）**：`npx jest <合同列出的 8 个文件> --runInBand` ⇒ **8 suites / 157 tests 全绿**；
@@ -51,8 +51,8 @@
 
 ### A. 会话自动起名与跑马灯用同一份标题推导（不抄第二份规则）
 
-**共享函数 = `@stratix/task-engine` 的 `deriveGoalTitle`**（父会话补充 1/2：不要新造第二份规则、不动包）。
-HUD 与 app 两侧各自 `import { deriveGoalTitle } from '@stratix/task-engine'` —— 两边都只依赖那个包，
+**共享函数 = `@stratix-rts/task-engine` 的 `deriveGoalTitle`**（父会话补充 1/2：不要新造第二份规则、不动包）。
+HUD 与 app 两侧各自 `import { deriveGoalTitle } from '@stratix-rts/task-engine'` —— 两边都只依赖那个包，
 **不互相反向依赖**（app 不引 hud、hud 不引 app）。**没有新写剥 `#` 的正则**。
 
 | 位置 | 改法 |
@@ -69,7 +69,7 @@ HUD 与 app 两侧各自 `import { deriveGoalTitle } from '@stratix/task-engine'
 
 ### B. 单一来源
 
-- `src/stratix-gateway/mcp/tools/task.ts:49` `import { GOAL_TITLE_MAX } from '@stratix/task-engine';`
+- `src/stratix-gateway/mcp/tools/task.ts:49` `import { GOAL_TITLE_MAX } from '@stratix-rts/task-engine';`
 - 本地常量 `MAX_TASK_TITLE_LEN = 80` **删掉**（不是留个别名 —— 别名仍是第二个名字）。
 - 删掉原来那段「本工具不 import 那两个常量」的注释，**改写**成「为什么现在 import」：
   看板短标题 / 结果信封 goalTitle / 派单标题是同一个上限的三处显示，上限散成多份本地常量就会漂
@@ -206,7 +206,7 @@ const newSess  = deriveSessionTitle({kind:'task_run', participants:[id], firstMe
 5. `git diff --check` ⇒ **退出码 0**，无输出。
 
 **加测（合同没要求，不是全量）**：`npx jest src/hud/__tests__ src/architecture/__tests__ --runInBand`
-⇒ **82 suites / 1558 tests 全绿**（含架构铁律扫描：hud 引 `@stratix/task-engine` 不违反 LAW-1，
+⇒ **82 suites / 1558 tests 全绿**（含架构铁律扫描：hud 引 `@stratix-rts/task-engine` 不违反 LAW-1，
 该禁令只管 hud ↔ world）；`npx jest src/stratix-gateway/mcp/__tests__ --runInBand`
 ⇒ **19 suites / 277 tests 全绿**；另单独跑了 8 个会话相关文件（`session-reference-wiring` /
 `task-result-envelope` / `session-history` / `title-provider` / `session-manager` / `session-title*` /
@@ -253,11 +253,11 @@ const newSess  = deriveSessionTitle({kind:'task_run', participants:[id], firstMe
 - Stratix 门禁实测（G2，专用实例）：task-engine `goal-title` 8/8；受影响 8 套 **166/166**；三段 typecheck 退出码 0；eslint 四个源码文件 0 problems；`git diff --check` rc=0。
 - 父会话实跑（集成分支 `autopilot/task-271-title-fallout-final` = `origin/master 23740e38` + 单提交 `c2ee4419`）：三段 typecheck 0；eslint 0 problems；task-engine goal-title 8/8；受影响 8 套 166/166；**全量 jest：484 套通过（1 套既有 skip）、7532 条通过、0 失败**（`full-jest-271-c2ee4419.log`）。
 - 合同核对：
-  - **A 单一规则** ✓：会话起名素材（`firstMessage` 与 `titles.retitle` 的 `taskTitle`）与跑马灯 `resolveTaskTitle` / `resolveTaskTitleFull` 都取 `@stratix/task-engine` 的 `deriveGoalTitle`；`resolveTaskTitleFull` 只用一个布尔正则判「首行是不是 ATX 标题」，不剥记号、不算标题文本 —— 与派单前补充口径一致，没有第二份剥 `#` 的规则。
+  - **A 单一规则** ✓：会话起名素材（`firstMessage` 与 `titles.retitle` 的 `taskTitle`）与跑马灯 `resolveTaskTitle` / `resolveTaskTitleFull` 都取 `@stratix-rts/task-engine` 的 `deriveGoalTitle`；`resolveTaskTitleFull` 只用一个布尔正则判「首行是不是 ATX 标题」，不剥记号、不算标题文本 —— 与派单前补充口径一致，没有第二份剥 `#` 的规则。
   - **B 单一来源** ✓：`MAX_TASK_TITLE_LEN` 本地常量删除，改 import `GOAL_TITLE_MAX`；description / hint / 错误文案用模板串跟随常量。
   - **C 同一把尺子** ✓：schema 去掉 `title` 的 `minLength` / `maxLength`，长度只在 handler 按 trim 后码点裁决一次；新增用例在「真实 MCP 分发」与「直调 handler」两条路径上对同一批边界输入断言同码、同文案、同 hint。
   - **D 文档** ✓：`docs/MCP-SPEC.md` §2.2 补 `title` 与 `idle_timeout_ms` / `max_output_events` / `workspace` / 幂等键 / 回执字段（worker 逐属性对照 `tools/task.ts`，差异 0）。
   - **E 测试** ✓：新增 9 条（gateway 2、会话起名 3、跑马灯 4）。
 - **既有断言改动 2 处，复核后接受**（都是 C 的直接后果，worker 贴了 diff 与理由）：81 码点那条从「门先拒、文案带『参数』前缀」改为「handler 拒、合同原文」；schema 形状断言改为「有 type、无长度」。
-- **复核发现**：无阻断项。`@since` 注释、文件头禁止事项的例外说明都写到位；HUD 依赖 `@stratix/task-engine` 与任务看板（task_267_01 起）同一先例。
+- **复核发现**：无阻断项。`@since` 注释、文件头禁止事项的例外说明都写到位；HUD 依赖 `@stratix-rts/task-engine` 与任务看板（task_267_01 起）同一先例。
 - **未验证项（如实）**：真机 UI 两处显示（任务会话面板标题、事件跑马灯）与「历史任务显示差异条数」未实测 —— 专用服务仍在 `58a00815`，要重启到含本提交的 master 后派一条带 title 的任务读回；届时回填 PR 评论。

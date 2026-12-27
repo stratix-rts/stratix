@@ -24,7 +24,7 @@ import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-n
 import { createNodeTaskResultService } from '../services/task-result-node';
 import { taskFailureCode } from '../services/task-result';
 import type { TaskResultEnvelope } from '../services/task-result';
-import { deriveGoalTitle } from '@stratix/task-engine';
+import { deriveGoalTitle } from '@stratix-rts/task-engine';
 import { createNodeTaskWorkspaceLifecycle, readTaskWorkspaceRegistry } from '../services/task-workspace-lifecycle-node';
 import type { EvalOptimizeLoopState } from '../services/eval-optimize-loop';
 

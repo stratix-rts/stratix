@@ -45,7 +45,7 @@
 
 ## 三、改了什么（50 个文件，+7800 / −81；不含本报告）
 
-### 包 `@stratix/task-engine`（改后已 `npm run build:task-engine`，三段 typecheck 也会先各构建一次）
+### 包 `@stratix-rts/task-engine`（改后已 `npm run build:task-engine`，三段 typecheck 也会先各构建一次）
 
 - `packages/task-engine/src/types.ts`：`CharacterTask` 新增 11 个**可选**字段 `source` / `spec` / `labels` / `family` / `difficulty` / `needs` / `risk` / `priority` / `poolHint` / `claim` / `pipeline`；常量 `PULL_TASK_UNASSIGNED_CHARACTER_ID = 'pool:unclaimed'`、`TASK_FAMILIES`、`TASK_DIFFICULTIES`、`TASK_RISKS`、`DEFAULT_CLAIM_LEASE_MS = 15 分钟`。
 - `packages/task-engine/src/task-machine.ts`：三个动作 —— `claim`（`queued → running`，同一次迁移写认领记录与 `pipeline.stage = implementing`）、`renewLease`、`expireLease`（相位不变，标 `expiredAt` 并递增 epoch）。`createQueuedTask`（`:77`）对 undefined 字段不落键 ⇒ 派单式任务的形状逐字节不变。
@@ -173,7 +173,7 @@ HEAD 28680ca5
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-sac-a1/packages/task-engine/dist/build-manifest.json fingerprint=2693895daba52892b78b9b9a3f6dc3fb23a924fb613d8e8eb7d19fe4eefb64e5 files=9

@@ -18,7 +18,7 @@
 
 **Q5：空选择会不会改变审计形状？** 不会。`planTypeCouplingSweep` 返回空表时直接短路，不追加命令、不写 `typeCouplingSweep` 字段，审计 JSON 键集合与增补前逐字节一致（证据见 §4 空选择用例）。
 
-**Q6：别名表依据？** 与仓库现行两处口径一致：`tsconfig.json` paths `@/* → src/*`、`@stratix-core/* → src/stratix-core/*`；`tsconfig.test.json` paths + 根 `jest.config.js` moduleNameMapper `^@stratix/task-engine$ → packages/task-engine/src/index.ts`（子路径映射为 null：task-engine 内部文件不在 src 树下，扫不到即不选，如实保守）。依据以注释形式写在 `task-delivery-coupling.ts` 对应分支旁。
+**Q6：别名表依据？** 与仓库现行两处口径一致：`tsconfig.json` paths `@/* → src/*`、`@stratix-core/* → src/stratix-core/*`；`tsconfig.test.json` paths + 根 `jest.config.js` moduleNameMapper `^@stratix-rts/task-engine$ → packages/task-engine/src/index.ts`（子路径映射为 null：task-engine 内部文件不在 src 树下，扫不到即不选，如实保守）。依据以注释形式写在 `task-delivery-coupling.ts` 对应分支旁。
 
 ## 2. 改动映射（file:line）
 
@@ -27,7 +27,7 @@
 | `src/app/services/task-delivery-coupling.ts`（新增） | :32 | `COUPLING_SWEEP_SCAN_BUDGET_MS = 10_000` |
 | 同上 | :34 | `COUPLING_SWEEP_MAX_SUITES = 30` |
 | 同上 | :56 | `isTypeCouplingSweepSkipped` 类型守卫 |
-| 同上 | :63 | `resolveImportSpecifierToRepoPath`（`@/`、`@stratix-core/`、`@stratix/task-engine` 精确/子路径、相对透传、裸说明符 null） |
+| 同上 | :63 | `resolveImportSpecifierToRepoPath`（`@/`、`@stratix-core/`、`@stratix-rts/task-engine` 精确/子路径、相对透传、裸说明符 null） |
 | 同上 | :85 | `extractImportSpecifiers`（`from 'x'` / `import('x')` / `require('x')` / 副作用 `import 'x'` 四式样） |
 | 同上 | :102 | `collectTestSuites`（走 `src/`，只认 `__tests__` 子树内 `*.test.ts`，跳 node_modules/dist，readdir ENOENT 容忍为空） |
 | 同上 | :134 | `candidateMatchesChangedFile`（六形状：原名 / .ts / .tsx / 去 /index 后 .ts / .tsx /index.ts /index.tsx） |

@@ -42,7 +42,7 @@ autopilot/release-1363a9c3-verify-drawer
 ```text
 $ curl -s http://127.0.0.1:7724/health
 {"status":"ok",…,"commit":"1363a9c327f4ebcf98b3230a9c189a7f014916f3","startedAt":1796753720780,
- "build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,…}}}
+ "build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,…}}}
 $ git -C /home/hotjp/Work/stratix-autopilot merge-base --is-ancestor b62a408258118c67a5288638f42d80dd4a88d4d4 HEAD && echo contains-fix
 contains-fix
 ```

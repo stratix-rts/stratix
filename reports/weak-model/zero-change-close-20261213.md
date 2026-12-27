@@ -40,6 +40,6 @@ stratix/task_1797107544910_29
 | `npx jest --silent` | 0 | 691 passed + 1 skipped suites；11387 passed + 19 skipped tests；1 snapshot 通过 |
 | `git diff --check` | 0 | 干净；状态只含合同允许目录内的改动 |
 
-类型检查首次退出码为 2，原因是本工作区 `node_modules/@stratix/task-engine` 指向另一任务工作区，新增包常量不在那份运行时声明中。未修改其他工作区；最终实现不扩大 app/gateway 的包导入面，复跑标准 `npm run typecheck` 为 0。
+类型检查首次退出码为 2，原因是本工作区 `node_modules/@stratix-rts/task-engine` 指向另一任务工作区，新增包常量不在那份运行时声明中。未修改其他工作区；最终实现不扩大 app/gateway 的包导入面，复跑标准 `npm run typecheck` 为 0。
 
 未 push、未开 PR、未 merge、未写主检出。真机复验由父会话执行。

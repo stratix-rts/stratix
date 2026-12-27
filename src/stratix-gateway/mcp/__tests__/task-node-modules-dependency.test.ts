@@ -18,7 +18,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import type { TaskDeliveryContract } from '@stratix/task-engine';
+import type { TaskDeliveryContract } from '@stratix-rts/task-engine';
 
 import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';

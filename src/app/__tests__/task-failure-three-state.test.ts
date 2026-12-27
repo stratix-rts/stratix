@@ -16,7 +16,7 @@
  */
 
 import { dshErrorEvent, isDshCallTimeoutMessage } from '../services/cli-transport/adapters/dsh';
-import { taskFailureCode } from '@stratix/task-engine';
+import { taskFailureCode } from '@stratix-rts/task-engine';
 
 describe('失败语义三态（task_1797796927240_3）', () => {
   test('① 合同墙钟到点：任务级前缀「墙钟超时：」⇒ wall_clock_timeout（legacy timeout 判据不放宽）', () => {

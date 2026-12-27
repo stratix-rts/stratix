@@ -5,7 +5,7 @@
     "rootDir": ".",
     "baseUrl": ".",
     "paths": {
-      "@stratix/task-engine": ["src/index.ts"]
+      "@stratix-rts/task-engine": ["src/index.ts"]
     },
     "types": ["jest", "node"]
   },

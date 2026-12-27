@@ -18,7 +18,7 @@
  * @since SAC C08（评审任务类型 + 跨模型规则 + 裁决 schema）。
  */
 
-import type { TaskReviewOf } from '@stratix/task-engine';
+import type { TaskReviewOf } from '@stratix-rts/task-engine';
 
 import type { CapabilityRecord } from '../capability';
 import type { DispatchPolicy } from '../dispatch-policy';

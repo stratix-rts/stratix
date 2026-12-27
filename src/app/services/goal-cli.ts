@@ -25,7 +25,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-import type { TaskGoal } from '@stratix/task-engine';
+import type { TaskGoal } from '@stratix-rts/task-engine';
 
 import { abortGoalRound } from '../../core/goal';
 import { buildEventPacket } from '../../core/needs-you/event-packet';

@@ -19,7 +19,7 @@ import type {
   IntegrationTestRecord,
 } from './integration-pipeline';
 import { renderIntegrationReport } from './integration-pipeline';
-import { excludePresetPaths } from '@stratix/task-engine';
+import { excludePresetPaths } from '@stratix-rts/task-engine';
 import { prepareWorktreeIgnoredFiles } from './task-workspace-lifecycle-node';
 
 export interface NodeIntegrationPipelineOptions {

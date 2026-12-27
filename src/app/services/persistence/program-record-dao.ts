@@ -23,7 +23,7 @@
  * @since SAC W4（program 级 goal 编组）。
  */
 
-import type { GoalPhase } from '@stratix/task-engine';
+import type { GoalPhase } from '@stratix-rts/task-engine';
 
 import type { ProgramHumanReview } from '../../../core/goal/program-climb';
 import { normalizeProgramPhase } from '../../../core/goal/program-climb';

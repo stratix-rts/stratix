@@ -19,7 +19,7 @@ import {
 } from '../../core/dispatch/extra-repo-audit';
 import type { TaskDeliveryContract, TaskStatus } from '../../core/types';
 // 已知副产物豁免路径的纯判定件（@since task_1798322048567_1）：包内唯一出处，经包索引引用。
-import { matchesSideEffectExemptPath } from '@stratix/task-engine';
+import { matchesSideEffectExemptPath } from '@stratix-rts/task-engine';
 
 import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryReview } from './task-delivery';
@@ -100,7 +100,7 @@ export const WORKTREE_NODE_MODULES_SYMLINK_NOTICE =
  *   「jest 运行时可能吃到旧 dist」的提示义务。
  */
 export const WORKTREE_TASK_ENGINE_STALENESS_NOTICE =
-  '【引擎构建滞后告知】本工作区 node_modules 软链指向共享检出的 @stratix/task-engine，'
+  '【引擎构建滞后告知】本工作区 node_modules 软链指向共享检出的 @stratix-rts/task-engine，'
   + '其 dist 构建产物相对本工作区的 packages/task-engine 源码滞后。'
   + '类型解析已钉死到本工作区源码（根 tsconfig paths），类型门禁不受影响；'
   + '如需让 jest 运行时吃到新引擎代码，请在交付合同自带 npm run build:task-engine 前置，'
@@ -108,7 +108,7 @@ export const WORKTREE_TASK_ENGINE_STALENESS_NOTICE =
 
 /** 同上，但证据缺失（缺 manifest / 清单损坏 / 正在重建）⇒ 如实说「无法核实」，不冒充 fresh。 */
 export const WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE =
-  '【引擎构建存疑告知】本工作区 node_modules 软链指向共享检出的 @stratix/task-engine，'
+  '【引擎构建存疑告知】本工作区 node_modules 软链指向共享检出的 @stratix-rts/task-engine，'
   + '但无法核实其 dist 构建产物是否与本工作区源码一致（缺构建清单 / 清单不可读 / 正在重建中）。'
   + '类型解析已钉死到本工作区源码（根 tsconfig paths），类型门禁不受影响；'
   + '如遇来源不明的运行时行为，可在交付合同自带 npm run build:task-engine 前置，'
@@ -677,7 +677,7 @@ function includePath(line: string): string {
  * 共享检出侧的 @stratix 软链族（@since task_1797579133238_3）。
  *
  * why 从「单包绝对链」改成「全族相对链」：旧实现把共享检出的
- * `node_modules/@stratix/task-engine` 建成**指向绝对路径**的链（指向检出外的绝对路径
+ * `node_modules/@stratix-rts/task-engine` 建成**指向绝对路径**的链（指向检出外的绝对路径
  * 在检出搬家后永远指着原处），且只管 task-engine 一个包 —— 契约包要么是别人手修的相对链，
  * 要么是坏链。现口径：必需集合按 packages 下各包 package.json 的 name 字段动态推导（同门⑤），
  * 一律建成**相对本检出**的链；已有绝对链/坏链在供给时**自愈**。
@@ -761,7 +761,7 @@ async function ensureWorkspaceStratixLinkFamily(
  * - 'symlink' —— 正常形态：node_modules 是软链（指向共享依赖）。
  * - 'absent' —— 没有 node_modules（软链闸因锁文件不一致而跳过软链的既有形态）。
  * - 'overlay' —— **本地 overlay**：node_modules 是实目录，但内容仍是共享依赖的物化
- *   （顶层以下只有软链，没有真实文件），且 `@stratix/task-engine` 指向**工作区自己的**引擎包。
+ *   （顶层以下只有软链，没有真实文件），且 `@stratix-rts/task-engine` 指向**工作区自己的**引擎包。
  * - 'real_directory' —— 本地实装形态（npm install 之类）：实目录里有真实文件，依赖集已与共享那份分叉。
  *
  * why 区分 overlay 与 real_directory：门禁要拦的是**依赖集分叉**（本地实装会让门禁跑的
@@ -808,13 +808,26 @@ async function hasOnlyLinkedPackages(modulesDirectory: string): Promise<boolean>
 async function isWorkspaceOwnEngineLink(cwd: string): Promise<boolean> {
   const ownPackage = path.join(cwd, 'packages', 'task-engine');
   if (!(await pathExists(ownPackage))) return false;
-  const link = path.join(cwd, 'node_modules', '@stratix', 'task-engine');
+  // 12-27 发包改名后引擎真 scope = @stratix-rts；旧 @stratix 别名链保留作回退（旧检出/旧 worktree 形态）。
+  const links = [
+    path.join(cwd, 'node_modules', '@stratix-rts', 'task-engine'),
+    path.join(cwd, 'node_modules', '@stratix', 'task-engine'),
+  ];
+  let realOwn: string;
   try {
-    if (!(await fs.lstat(link)).isSymbolicLink()) return false;
-    return await fs.realpath(link) === await fs.realpath(ownPackage);
+    realOwn = await fs.realpath(ownPackage);
   } catch {
     return false;
   }
+  for (const link of links) {
+    try {
+      if (!(await fs.lstat(link)).isSymbolicLink()) continue;
+      if ((await fs.realpath(link)) === realOwn) return true;
+    } catch {
+      // 该路径不存在/读不动 ⇒ 试下一条
+    }
+  }
+  return false;
 }
 
 export async function classifyWorktreeNodeModules(cwd: string): Promise<WorktreeNodeModulesForm> {

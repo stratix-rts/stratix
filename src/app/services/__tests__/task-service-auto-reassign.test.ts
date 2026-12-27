@@ -13,7 +13,7 @@
  *   ③ 转人工章在位不派；
  *   ④ 下一 unit 离线 ⇒ 不派（保持待复核，不硬派）。
  *
- * 判据单源在引擎侧（@stratix/task-engine 的 nextAutoReassignUnit）—— 本文件只验**接线**：
+ * 判据单源在引擎侧（@stratix-rts/task-engine 的 nextAutoReassignUnit）—— 本文件只验**接线**：
  *   入口确实触发、派单确实落到下一个角色、编组确实回 running、检查点措辞确实落盘。
  */
 
@@ -21,7 +21,7 @@ import { resetBus } from '../../../core/bus';
 import { createStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
 import { createTaskService, type MissionReassignPort } from '../task-service';
-import type { MissionPhase, MissionView } from '@stratix/task-engine';
+import type { MissionPhase, MissionView } from '@stratix-rts/task-engine';
 
 const MISSION_ID = 'mission_auto_reassign_1';
 

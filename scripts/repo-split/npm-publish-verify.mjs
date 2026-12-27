@@ -33,7 +33,7 @@
  *     npm 解包按安全策略丢弃越界成员 ⇒ 消费端 MODULE_NOT_FOUND。
  *     本层**自建 staging 根**（真实目录副本，不是软链）：装配 → 跑真实 prepack
  *     （sync-bundled-packages）→ `npm pack` 真打包 → tarball 真装进临时消费者
- *     → `require.resolve('@stratix/task-engine')` / `require.resolve('@stratix/contracts')`
+ *     → `require.resolve('@stratix-rts/task-engine')` / `require.resolve('@stratix/contracts')`
  *     必须成功**且解析路径落在消费者 node_modules 内**（防沿祖先链逃逸兜底的假绿）。
  *     gating：只在「非 jest、未用 --manifest-root 指夹具、且 --face 不是 ci」时真跑 —— jest 夹具
  *     （unified-gate）有 120s 超时预算且没有 prepack 钩子依赖的脚本，装不下真包；
@@ -347,7 +347,7 @@ function checkRootArtifact() {
   }
 
   /* 仓内包必须真被内嵌（bundleDependencies 不是空跑） */
-  for (const name of ['@stratix/task-engine', '@stratix/contracts']) {
+  for (const name of ['@stratix-rts/task-engine', '@stratix/contracts']) {
     const manifestHit = `node_modules/${name}/package.json`;
     const entryHit = `node_modules/${name}/dist/cjs/index.js`;
     record(
@@ -483,7 +483,7 @@ function checkCleanRoomConsumer() {
       'const fs = require("node:fs");',
       'const path = require("node:path");',
       'const consumerDir = fs.realpathSync(process.cwd());',
-      'const names = ["@stratix/task-engine", "@stratix/contracts"];',
+      'const names = ["@stratix-rts/task-engine", "@stratix/contracts"];',
       'let bad = 0;',
       'for (const name of names) {',
       '  try {',
@@ -501,7 +501,7 @@ function checkCleanRoomConsumer() {
     const probeCwd = path.join(consumer, 'node_modules', 'stratix');
     const probeRes = spawnSync(process.execPath, ['-e', probe], { cwd: probeCwd, encoding: 'utf8' });
     const lines = (probeRes.stdout || '').trim().split('\n').filter(Boolean);
-    for (const name of ['@stratix/task-engine', '@stratix/contracts']) {
+    for (const name of ['@stratix-rts/task-engine', '@stratix/contracts']) {
       const line = lines.find((entry) => entry.includes(name));
       const inside = line ? line.includes('inside=true') : false;
       record(

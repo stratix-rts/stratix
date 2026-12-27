@@ -66,8 +66,8 @@ import { execFile, spawn } from 'child_process';
 import { existsSync, promises as fs, statSync } from 'fs';
 import path from 'path';
 
-import { normalizeRepoRelativePath } from '@stratix/task-engine';
-import type { CharacterTask } from '@stratix/task-engine';
+import { normalizeRepoRelativePath } from '@stratix-rts/task-engine';
+import type { CharacterTask } from '@stratix-rts/task-engine';
 
 import {
   gateFailureSummary,

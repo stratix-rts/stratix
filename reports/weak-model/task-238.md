@@ -10,16 +10,16 @@
 
 `4c093207` 真机发布：`health.commit` 正确、post-release 审计 `ok=true`，但真实角色任务 `task_1796477703891_7` 顶层 `verification.passed=86`（5 suites + 81 tests）——PR #61 的 task-engine src 修复未生效；重建后同一验证恢复 81。
 
-缺口链：自动驾驶 checkout 切新 commit 后**直接 tsx 启动** → `@stratix/task-engine` 的 package exports 指向 `dist` → Node 按 `node_modules` 软链 realpath 加载磁盘上的 dist → **dist 还是旧构建** → 「health 新 commit + 运行包旧代码」。`health.commit` 只证明 checkout 位置，`verification.passed` 只描述 Jest 输出，全链路没有一处把「运行中的 dist」和「当前源码」对过账；post-release 门自然 `ok=true`。
+缺口链：自动驾驶 checkout 切新 commit 后**直接 tsx 启动** → `@stratix-rts/task-engine` 的 package exports 指向 `dist` → Node 按 `node_modules` 软链 realpath 加载磁盘上的 dist → **dist 还是旧构建** → 「health 新 commit + 运行包旧代码」。`health.commit` 只证明 checkout 位置，`verification.passed` 只描述 Jest 输出，全链路没有一处把「运行中的 dist」和「当前源码」对过账；post-release 门自然 `ok=true`。
 
-本机复核了同一拓扑：本 worktree 的 `node_modules` 软链指向主检出的 `node_modules`，运行期 `require.resolve('@stratix/task-engine')` 实际加载主检出的包 —— dist 与 src 跨检出错位就是事故的加载现实。
+本机复核了同一拓扑：本 worktree 的 `node_modules` 软链指向主检出的 `node_modules`，运行期 `require.resolve('@stratix-rts/task-engine')` 实际加载主检出的包 —— dist 与 src 跨检出错位就是事故的加载现实。
 
 ## 2. 方案：内容指纹，三处对账
 
-`@stratix/task-engine` 的**确定性内容指纹**：遍历 `src/` 全部常规文件，按 posix 相对路径排序，逐文件 sha256(content)，再对 `path\0hash\1` 序列整体 sha256。**不 mtime、不只看 git HEAD、不靠 worker 自述**；同一源码重复构建得到字节级相同清单（测试断言）。
+`@stratix-rts/task-engine` 的**确定性内容指纹**：遍历 `src/` 全部常规文件，按 posix 相对路径排序，逐文件 sha256(content)，再对 `path\0hash\1` 序列整体 sha256。**不 mtime、不只看 git HEAD、不靠 worker 自述**；同一源码重复构建得到字节级相同清单（测试断言）。
 
 1. **构建期写清单**：`packages/task-engine/scripts/write-dist-manifest.mjs`（零依赖，node: 内置）在包构建链末尾写 `dist/build-manifest.json`（packageName/algorithm/fingerprint/fileCount/files）。算法 id `task-engine-src-sha256-v1`。
-2. **运行期对账**：`src/stratix-gateway/service/task-engine-build-evidence.ts` 启动时经 `require.resolve`（realpath）定位**本进程真实加载**的包目录（env `STRATIX_TASK_ENGINE_DIR` 显式指定 → `require.resolve('@stratix/task-engine/package.json')` → 入口 `.` 上溯两级，兼容旧 exports，末级校验 package.json name），重算 src 指纹与 dist 清单对比。证据 = 进程启动时的磁盘状态，与 `captureRuntimeIdentity` 同语义。
+2. **运行期对账**：`src/stratix-gateway/service/task-engine-build-evidence.ts` 启动时经 `require.resolve`（realpath）定位**本进程真实加载**的包目录（env `STRATIX_TASK_ENGINE_DIR` 显式指定 → `require.resolve('@stratix-rts/task-engine/package.json')` → 入口 `.` 上溯两级，兼容旧 exports，末级校验 package.json name），重算 src 指纹与 dist 清单对比。证据 = 进程启动时的磁盘状态，与 `captureRuntimeIdentity` 同语义。
 3. **门禁裁决**：post-release 核实从 `/health` 读证据，`fresh===true` 才过。旧 dist + 新 src 会被识别的直接证明：指纹来自 src 内容 vs dist 清单，src 一变指纹即变。
 
 ## 3. 改动清单（写范围与 SPEC 逐条对应）

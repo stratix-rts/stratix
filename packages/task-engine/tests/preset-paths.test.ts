@@ -2,7 +2,7 @@ import {
   excludePresetPaths,
   normalizeTaskDeliveryContract,
   matchesPresetPath,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 describe('presetPaths 契约归一（@since task_1798177939438_15）', () => {
   it('归一保留 presetPaths 键（去尾斜杠），且与既有全形状断言同形', () => {

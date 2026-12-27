@@ -19,7 +19,7 @@ import {
   type MissionGateDependencyOptions,
   type MissionPhase,
   type MissionView,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 function missionAt(id: string, phase: MissionPhase, patch: Partial<MissionView> = {}): MissionView {
   return { id, title: `编组任务 ${id}`, unitIds: ['unit_1'], createdAt: 1, phase, ...patch };

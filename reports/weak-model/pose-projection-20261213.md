@@ -133,7 +133,7 @@ $ npx eslint --cache --max-warnings 200 <改动文件>
 （无输出 ⇒ 0 问题；scripts/ 下的演示脚本按仓规被 eslint 忽略）
 ```
 
-> 注：仓内 `node_modules/@stratix/task-engine` 的软链原本指向**别的任务工作区**，
+> 注：仓内 `node_modules/@stratix-rts/task-engine` 的软链原本指向**别的任务工作区**，
 > 按惯例重指到本检出并重建（`ln -sfn … && npm --prefix packages/task-engine run build`）后才跑的验收。
 
 ---

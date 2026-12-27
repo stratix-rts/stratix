@@ -65,7 +65,7 @@ PLAN「共享类型与独立发包策略」列出 **129** 个共享符号。生�
 |---|---|---:|
 | `src/core/types.ts` | 仓内定义 | 129 |
 
-结论：**129 个共享符号在被测树 `src/` 内的宿主文件集合为 `src/core/types.ts`**；其余符号的定义随 `@stratix/task-engine` 走，不在 `src/` 扫描面内（PLAN 阶段 1：packages/task-engine 独立构建发包，contracts 以精确版本依赖它）。
+结论：**129 个共享符号在被测树 `src/` 内的宿主文件集合为 `src/core/types.ts`**；其余符号的定义随 `@stratix-rts/task-engine` 走，不在 `src/` 扫描面内（PLAN 阶段 1：packages/task-engine 独立构建发包，contracts 以精确版本依赖它）。
 
 ### 4.2 PLAN 阶段 1 直接点名进 contracts 的文件
 

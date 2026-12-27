@@ -87,7 +87,7 @@ stratix/task_1797070658152_33
 
 ### 指定命令复跑数字
 
-- `npx tsc --noEmit`：退出码 0，**0 error**；本检出中的 `@stratix/task-engine` 按本工作区解析。
+- `npx tsc --noEmit`：退出码 0，**0 error**；本检出中的 `@stratix-rts/task-engine` 按本工作区解析。
 - `npx jest src/world src/hud src/core src/app/__tests__ src/app/services src/stratix-gateway --silent`：557 套通过、1 套失败、1 套跳过；9088 个用例通过、1 个失败、6 个跳过，共 9095 个用例。唯一失败是合同指定的 `src/app/__tests__/delivery-gate-service.test.ts` 中「超时杀整棵树：bash 的孙进程（jest worker 同款，sleep 300 代替）一并被收走，执行器不等孤儿」，`src/app/__tests__/delivery-gate-service.test.ts:563` 期望进程已退出但仍观测为存活。
 - 按 flake 纪律在同一 worktree 单独执行 `npx jest src/app/__tests__/delivery-gate-service.test.ts --silent`：同一用例仍失败，**14/15 通过**，其余 14 个用例通过。按父会话提供的已验证事实记录：**上一轮服务侧 gate 与 master 基线同用例均通过（master 已验证 15/15）**。
 - 未跳过该用例、未改断言、未放宽超时，也未把该既有环境相关失败冒充全绿。除该合同指定 flake 外，指定 Jest 集合无其他失败。

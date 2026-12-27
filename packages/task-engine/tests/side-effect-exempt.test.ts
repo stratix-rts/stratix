@@ -3,7 +3,7 @@ import {
   matchesSideEffectExemptPath,
   normalizeTaskDeliveryContract,
   selectSideEffectExemptPaths,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 describe('sideEffectExemptPaths 契约归一（@since task_1798322048567_1）', () => {
   it('归一保留 sideEffectExemptPaths 键（去尾斜杠），与既有全形状断言同形', () => {

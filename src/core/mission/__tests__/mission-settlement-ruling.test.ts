@@ -7,7 +7,7 @@
  *   - 台账缺席 / 台账上没有 / 读口抛错 ⇒ 保持 unsettled（fail closed，missing 不当 done）。
  *
  * @since task_1797652285353_5 收敛语义下沉回包函数：cancelled（无回挂）视为已结算、
- * `supersededBy` 回挂链按替代单收敛 —— 这些规则只活在 @stratix/task-engine 里，
+ * `supersededBy` 回挂链按替代单收敛 —— 这些规则只活在 @stratix-rts/task-engine 里，
  * 本文件只钉 core 这层的**台账兜底**分层仍然成立（missing 不当 done 不变）。
  *
  * 夹具用**手搓 MissionView**（绕开 manager）：本文件只钉裁决纯函数的判据分层，

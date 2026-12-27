@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import type { TaskDeliveryContract } from '@stratix/task-engine';
+import type { TaskDeliveryContract } from '@stratix-rts/task-engine';
 
 import { createNodeTaskDeliveryReviewer } from '../../../app/services/task-delivery-node';
 import { readTaskWorkspaceRegistry } from '../../../app/services/task-workspace-lifecycle-node';

@@ -6,7 +6,7 @@ import {
   decideBootCrashRetry,
   isBootCrashFailure,
   taskFailureCode,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /** 造一条 crash_exit 死因链（形状对齐 runtime 的 formatDeathSourceChain 产物）。 */
 const crashChain = (extra: Record<string, unknown> = {}): string =>

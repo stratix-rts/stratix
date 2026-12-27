@@ -26,7 +26,7 @@
  * @since SAC E16（工作链会话衔接）。
  */
 
-import { isLinkState, LINK_STATES, type LinkState, type TaskLinkRecord } from '@stratix/task-engine';
+import { isLinkState, LINK_STATES, type LinkState, type TaskLinkRecord } from '@stratix-rts/task-engine';
 
 // ============================================================================
 // 形状（合同面）

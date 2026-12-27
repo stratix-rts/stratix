@@ -12,7 +12,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { GOAL_TITLE_MAX, PARENT_CANCEL_TASK_OUTPUT_PREFIX } from '@stratix/task-engine';
+import { GOAL_TITLE_MAX, PARENT_CANCEL_TASK_OUTPUT_PREFIX } from '@stratix-rts/task-engine';
 
 import { emitCommand, onWorldEvent } from '../../../core/bus';
 import { DEFAULT_WIRING_SCOPE_PATHS } from '../../../core/dispatch';
@@ -1959,7 +1959,7 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     // 回执带的是**终态**（停止是异步收尾 ⇒ 工具侧有界等它落下来，最多 3s）。
     // 终态 = cancelled（父会话撤单面，@since task_1798237110467_6）：在办分支给停止原因
     // 加判据前缀「父会话撤单：」⇒ app 层判「这次收尾是父会话撤单，不是跑砸了」
-    // ⇒ 落既有终态 cancelled（编组不连坐）。判据与文案单源 = @stratix/task-engine 的
+    // ⇒ 落既有终态 cancelled（编组不连坐）。判据与文案单源 = @stratix-rts/task-engine 的
     // task-cancel.ts（PARENT_CANCEL_TASK_OUTPUT_PREFIX / parentCancelTaskOutput）。
     expect(data.status).toBe('cancelled');
     expect(data.output).toContain(PARENT_CANCEL_TASK_OUTPUT_PREFIX);

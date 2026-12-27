@@ -22,7 +22,7 @@ import {
   toLineageViolationShape,
   type ExtraRepoLineageProbeResult,
   type MissionExtraRepoDelivery,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 const WORLD = '/home/hotjp/Work/stratix-world';
 const BASE = '0a46fe1cd8fd4f4f95c8d44a7c670a2e35103768';

@@ -41,7 +41,7 @@ import {
   isTaskTimelineEventType,
   taskTimelineDay,
   type TaskTimelineEntry,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { SqliteDatabaseLike } from './game-save-dao';
 

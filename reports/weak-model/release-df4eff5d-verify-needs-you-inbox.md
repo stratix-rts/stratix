@@ -38,7 +38,7 @@ $ npm -v
 `curl -s http://127.0.0.1:7724/health` 原始输出：
 
 ```json
-{"status":"ok","timestamp":1796794872570,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"df4eff5d17421af26f70551642cf91ae63bdd4a3","startedAt":1796794521121,"build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044","distFingerprint":"ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044"}}}}
+{"status":"ok","timestamp":1796794872570,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"df4eff5d17421af26f70551642cf91ae63bdd4a3","startedAt":1796794521121,"build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044","distFingerprint":"ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044"}}}}
 ```
 
 - `status` = `ok`

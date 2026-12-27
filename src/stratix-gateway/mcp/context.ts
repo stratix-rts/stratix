@@ -12,7 +12,7 @@
 
 // M1-a：契约类型改从 @stratix/contracts 读。
 import type { EvalOptimizeLoopReader, TaskResultService } from '@stratix/contracts';
-import type { ExecutionSiteState } from '@stratix/task-engine';
+import type { ExecutionSiteState } from '@stratix-rts/task-engine';
 
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { PendingContractQuestionsReading } from '../../app/services/dispatch-contract-question';

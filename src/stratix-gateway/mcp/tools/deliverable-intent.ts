@@ -26,7 +26,7 @@
  *   也不能把一条真越界的交付物放过去（旧口径就是拒 —— 放宽既有拒单场景是明令禁止的）。
  *
  * 边界（不做的事）：
- *   1. 不碰 G2 交付审计（@stratix/task-engine 的 auditTaskWriteScope）—— 它的裁决口径逐字不变；
+ *   1. 不碰 G2 交付审计（@stratix-rts/task-engine 的 auditTaskWriteScope）—— 它的裁决口径逐字不变；
  *   2. 不把读路径并进 allowedPaths —— 读路径永远不是写授权；
  *   3. 不改需求 / 验收两段的扫描口径 —— 预检仍然只判 deliverables（既有守卫逐字不变）。
  *
@@ -41,7 +41,7 @@
  *   逐字对齐（跨层守卫：task-deliverable-scope-preflight.test.ts 的「两侧逐字同源」用例）。
  *
  * 顺带收着工具层的**路径段前缀判定**（isPathPrefix）—— 交付路径预检、续 WIP 预检与
- *   写范围自洽预检共用这一份，抄两份必然漂移（口径与 @stratix/task-engine 的
+ *   写范围自洽预检共用这一份，抄两份必然漂移（口径与 @stratix-rts/task-engine 的
  *   matchesPathPrefix 同一把尺：那边在合同归一里把尾缀 dir/** 展开成 dir，
  *   这边在判定里认同一形态 —— 两层同效）。
  *
@@ -636,7 +636,7 @@ export function findPlaceholderScopeWarnings(deliverables: unknown): string[] {
  * 边界（不做的事）：
  *   1. brief.deliverables 那条链的既有口径一字不改（读 / 写分档、占位归口、单星字面、
  *      forbidden 优先全部逐字不变；命令参数位那档**只**在本链生效）；
- *   2. 不碰 G2 交付审计（@stratix/task-engine 的 auditTaskWriteScope）裁决口径；
+ *   2. 不碰 G2 交付审计（@stratix-rts/task-engine 的 auditTaskWriteScope）裁决口径；
  *   3. 不并写范围 —— 读面路径永远不是写授权。
  * ========================================================================== */
 

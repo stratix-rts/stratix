@@ -65,7 +65,7 @@
   "startedAt": 1796516048784,
   "build": {
     "taskEngine": {
-      "packageName": "@stratix/task-engine",
+      "packageName": "@stratix-rts/task-engine",
       "status": "fresh",
       "fresh": true,
       "sourceFingerprint": "968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16",

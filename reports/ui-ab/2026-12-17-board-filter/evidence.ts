@@ -18,7 +18,7 @@
  *   差异只来自代码版本。
  */
 
-import { createMission } from '@stratix/task-engine';
+import { createMission } from '@stratix-rts/task-engine';
 
 import { installLayerTokens } from '/src/hud/theme/layer-tokens';
 

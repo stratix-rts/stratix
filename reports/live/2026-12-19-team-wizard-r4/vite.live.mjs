@@ -4,7 +4,7 @@
  * why 自己起一个 dev server：仓里 root vite.config.ts 是**游戏前端**的装配（要整套素材与 fx），
  *   本单只要两块真面板（看板 / 项目抽屉），起整套前端既慢又与本单无关。
  * why 走 proxy 而不是直连 7744：同源 ⇒ fetch 不撞 CORS，WS 也走同一条代理。
- * why 要两条 alias：同 A/B 取证页 —— node_modules 里 @stratix/task-engine 那条软链指向**另一份检出**
+ * why 要两条 alias：同 A/B 取证页 —— node_modules 里 @stratix-rts/task-engine 那条软链指向**另一份检出**
  *   （在仓外 ⇒ fs.allow 拒绝）；@stratix/contracts 的入口指向未构建的 dist/。
  */
 import { defineConfig } from 'vite';
@@ -30,7 +30,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      '@stratix/task-engine': resolve(root, 'packages/task-engine/src/index.ts'),
+      '@stratix-rts/task-engine': resolve(root, 'packages/task-engine/src/index.ts'),
       '@stratix/contracts': resolve(root, 'packages/contracts/src/index.ts'),
     },
   },

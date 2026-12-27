@@ -1,5 +1,5 @@
 /**
- * 任务工作区回收的端口（类型面）—— 判据在 @stratix/task-engine（纯函数），IO 在 node 侧。
+ * 任务工作区回收的端口（类型面）—— 判据在 @stratix-rts/task-engine（纯函数），IO 在 node 侧。
  *
  * why 分三层：策略（包里的纯函数）/ 事实（node 侧查 git + 盘）/ 动作（node 侧执行）。
  *   端口这一层只描述「谁提供事实」与「清单长什么样」—— 调用方（CLI / 未来的周期调度）
@@ -8,7 +8,7 @@
  * @since task_1797157995728_13（P3 任务工作区回收）
  */
 
-import type { WorkspaceReclaimAction } from '@stratix/task-engine';
+import type { WorkspaceReclaimAction } from '@stratix-rts/task-engine';
 
 import type { TaskStatus } from '../../core/types';
 
@@ -16,7 +16,7 @@ export type {
   WorkspaceReclaimAction,
   WorkspaceReclaimDecision,
   WorkspaceReclaimSkipReason,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /** 回收所需的事实源（由调用方注入；实现侧只读，不改状态）。 */
 export interface TaskWorkspaceReclaimOptions {

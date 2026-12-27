@@ -881,7 +881,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         mission.removeMission(command.missionId);
         return;
       // @since mission_1797317009199_101 确认撤回(confirmed → pending 的受控回退):
-      // 相位合法性在 @stratix/task-engine 的相位机,挂载守门在 manager.withdrawMissionConfirmation
+      // 相位合法性在 @stratix-rts/task-engine 的相位机,挂载守门在 manager.withdrawMissionConfirmation
       // (名下有未结算挂载任务时拒绝 —— 已开工的活儿不跟着回退)。
       case 'mission.withdraw-confirm':
         mission.withdrawMissionConfirmation(command.missionId);

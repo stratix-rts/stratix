@@ -39,7 +39,7 @@ function validEvidence(): Evidence {
       startedAt: 123456,
       build: {
         taskEngine: {
-          packageName: '@stratix/task-engine',
+          packageName: '@stratix-rts/task-engine',
           status: 'fresh',
           fresh: true,
           sourceFingerprint: 'f'.repeat(64),
@@ -269,7 +269,7 @@ describe('post-release verification', () => {
       title: 'task-engine dist 旧于源码（stale）',
       mutate: (evidence) => {
         evidence.health.build = { taskEngine: {
-          packageName: '@stratix/task-engine',
+          packageName: '@stratix-rts/task-engine',
           status: 'stale',
           fresh: false,
           sourceFingerprint: 'a'.repeat(64),
@@ -285,7 +285,7 @@ describe('post-release verification', () => {
       title: 'task-engine 缺 dist manifest',
       mutate: (evidence) => {
         evidence.health.build = { taskEngine: {
-          packageName: '@stratix/task-engine',
+          packageName: '@stratix-rts/task-engine',
           status: 'dist-manifest-missing',
           fresh: null,
           sourceFingerprint: 'a'.repeat(64),
@@ -301,7 +301,7 @@ describe('post-release verification', () => {
       title: 'task-engine 构建证据不可读',
       mutate: (evidence) => {
         evidence.health.build = { taskEngine: {
-          packageName: '@stratix/task-engine',
+          packageName: '@stratix-rts/task-engine',
           status: 'dist-manifest-unreadable',
           fresh: null,
           sourceFingerprint: 'a'.repeat(64),

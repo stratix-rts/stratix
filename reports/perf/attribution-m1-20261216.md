@@ -59,7 +59,7 @@ stratix/task_1797384140042_27
 | 差异 | M0 | M1 | 影响 |
 |---|---|---|---|
 | dev 侧采样对象 | `pgrep -f '…tsx/dist/cli.mjs src/stratix-gateway…' \| head -n1` → **命中包装进程** | 按进程组枚举**全部**后代进程并逐个采样 | 这是本单的核心修正；M0 的 dev 数字因此不可用作 dev 基线 |
-| dev 侧工作目录 | M0 的 worktree | `/tmp/m1/dev-src`（**worktree `src/` 的逐字节副本**，`diff -r` 仅差 `src/node_modules/@stratix/task-engine` 软链目标，见 §6 事故 3） | 同源码同字节；`git diff` 与 `diff -r` 均已核对 |
+| dev 侧工作目录 | M0 的 worktree | `/tmp/m1/dev-src`（**worktree `src/` 的逐字节副本**，`diff -r` 仅差 `src/node_modules/@stratix-rts/task-engine` 软链目标，见 §6 事故 3） | 同源码同字节；`git diff` 与 `diff -r` 均已核对 |
 | 生产产物 | M0 在自己 worktree 里 `npm run build:backend` | 本单在 `/tmp` 重建四份变体（`tsc -p tsconfig.json && tsc-alias -p tsconfig.json`，与 `npm run build:backend` 的 tsc 部分同参） | 生产侧数字与 M0 复现一致（单轮 177.1 vs M0 177.4 MiB；7 轮中位 172.2 MiB），口径可信 |
 | 采样时点 | T0/T1 两次，间隔 30s | T0（静置 45s）+ 10 分钟静置档（20 次/30s） | 多出「常驻趋势」证据（SPEC 维度 4） |
 
@@ -320,7 +320,7 @@ node 二进制与代码页是进程基线；这两块都不是「dev vs 生产�
 
 1. **dev 侧量错进程（本单核心发现）**：M0 用 `pgrep -f '…tsx/dist/cli.mjs src/stratix-gateway…' | head -n1` 取 dev 侧样本，命中的是 **tsx CLI 包装进程**（该进程只负责转译 + fork，自身 RSS 66.7 MiB）；真正干活的 tsx worker 是它的子进程（cmdline 为 `node --require …/tsx/dist/preflight.cjs --import …/tsx/dist/loader.mjs src/stratix-gateway/index.ts`），被 `head -n1` 截断漏掉。**本单改用进程组枚举逐个采样**，并用 M0 原始读数（`r1-t0.txt`）与本单同款 cmdline 的 RSS/PSS/Threads 三项对齐确认。**M0 的 dev 基线数字应作废重采**，生产数字经本单复现有效（单轮 177.1 vs M0 177.4 MiB；7 轮中位 172.2 MiB）。
 2. **测量脚本里的 `pkill -f` 误伤调用方 shell**：初版回收段用 `pkill -f 'stratix-gateway/index'` 清理残留，该模式会命中**调用脚本的 shell 自身命令行**（命令行里含同样字符串），导致作业被 SIGTERM 打断、退出码 143/144。改为**只按 PGID 回收**（`kill -- -$PGID` + `ps -eo pgid` 复核），不再做模式匹配 kill。副作用核查：真机常驻 gateway（7723/7724/7725）在另一 PID 命名空间，未受影响，事后 `/api/health` 探活仍 `booted:true`。
-3. **worktree 的 `src/node_modules/@stratix/task-engine` 指向未构建的包**：该软链指向 worktree 自己的 `packages/task-engine`（无 `dist/`），dev 侧 tsx 启动直接 `MODULE_NOT_FOUND`。因 G1 不允许在仓库内写 `packages/**`，本单改为：dev 侧在 `/tmp/m1/dev-src`（worktree `src/` 的逐字节副本）运行，并把其 `src/node_modules/@stratix/task-engine` 指向**已构建**的同名包（`/home/hotjp/Work/stratix-autopilot/packages/task-engine`）。`diff -r` 核对：两份 `src/` 除该软链目标外**逐字节相同**。
+3. **worktree 的 `src/node_modules/@stratix-rts/task-engine` 指向未构建的包**：该软链指向 worktree 自己的 `packages/task-engine`（无 `dist/`），dev 侧 tsx 启动直接 `MODULE_NOT_FOUND`。因 G1 不允许在仓库内写 `packages/**`，本单改为：dev 侧在 `/tmp/m1/dev-src`（worktree `src/` 的逐字节副本）运行，并把其 `src/node_modules/@stratix-rts/task-engine` 指向**已构建**的同名包（`/home/hotjp/Work/stratix-autopilot/packages/task-engine`）。`diff -r` 核对：两份 `src/` 除该软链目标外**逐字节相同**。
 4. **`better-sqlite3` 原生绑定与 node 23 ABI 不匹配**：本机该包的预编译绑定按 node 24 ABI 打包，`require` 成功但构造即失败 ⇒ 「换 native SQLite」这条候选本单**无法实测**，如实标定性。
 5. **产物里的 `source-map` npm 包由 `handlebars` 拉入**：与本单主题无关（量级 ≈0），记录以免后续误判为 sourcemap 开关的副作用。
 6. **build-c-nomap 变体**：`build-c` 的 `.map` 全删后重测，用于把「`.map` 文件在盘」与「`.js` 里的 `sourceMappingURL` 注释」两种因素分开（结论：差值全部来自「文件在盘」）。

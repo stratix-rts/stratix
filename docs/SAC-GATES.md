@@ -59,7 +59,7 @@ completed、`pipeline.stage='delivered'`、settle 事件回路落库 + WIP commi
 ### 引擎用例已入门禁（task_1797095573995_23）
 
 - **根 jest 已收编引擎用例**：根 `jest.config.js` 的 `roots` 追加 `packages/task-engine/tests`，
-  且根配置把 `@stratix/task-engine` 映射到**源码位**（`packages/task-engine/src/index.ts`，不是 dist）。
+  且根配置把 `@stratix-rts/task-engine` 映射到**源码位**（`packages/task-engine/src/index.ts`，不是 dist）。
   ⇒ `jest-full` 门禁（`npx jest --maxWorkers=4`）与任何「全量 `npx jest`」的交付命令**自动覆盖引擎用例**；
   根 `npx jest --listTests` 由 673 → 682（引擎 9 个文件）。
 - **派单合同的显式命令（推荐口径）**：交付合同的 `verificationCommands` 固定含一条

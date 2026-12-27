@@ -12,7 +12,7 @@
 // 解析口径：
 //   - 值导入计入权重；`import type` / `export type` 单列（tsx/esbuild 转译后消除，不占运行时内存）
 //   - 别名：`@/*` → src/*；`@stratix-core/*` → src/stratix-core/*（tsconfig.json paths）
-//   - `@stratix/task-engine` → packages/task-engine/src/**（源码口径；运行时 tsx 经包入口加载 dist，
+//   - `@stratix-rts/task-engine` → packages/task-engine/src/**（源码口径；运行时 tsx 经包入口加载 dist，
 //     模块数量级一致，字节口径差异在报告里注明）
 //   - 裸说明符 → 外部依赖（node_modules，不展开内部）
 //   - node: 前缀内置模块单列，不占模块总数
@@ -63,10 +63,10 @@ function resolveSpec(spec, fromFile) {
     const f = tryCandidates(path.join(SRC, 'stratix-core', spec.slice('@stratix-core/'.length)));
     return f ? { kind: 'file', file: f } : { kind: 'unresolved', spec };
   }
-  if (spec === '@stratix/task-engine' || spec.startsWith('@stratix/task-engine/')) {
-    const sub = spec === '@stratix/task-engine'
+  if (spec === '@stratix-rts/task-engine' || spec.startsWith('@stratix-rts/task-engine/')) {
+    const sub = spec === '@stratix-rts/task-engine'
       ? 'index'
-      : spec.slice('@stratix/task-engine/'.length).replace(/\.(js|cjs|mjs)$/, '');
+      : spec.slice('@stratix-rts/task-engine/'.length).replace(/\.(js|cjs|mjs)$/, '');
     const f = tryCandidates(path.join(PKG_TE, 'src', sub));
     return f
       ? { kind: 'file', file: f }

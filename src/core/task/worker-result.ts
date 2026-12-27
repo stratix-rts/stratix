@@ -1,6 +1,6 @@
 /**
  * 文件职责：**拉取式任务结局裁决的 core 侧薄适配**（@since task-engine-extract-s1）——
- *   裁决本体已迁入 @stratix/task-engine（packages/task-engine/src/worker-result.ts，逐字迁移）：
+ *   裁决本体已迁入 @stratix-rts/task-engine（packages/task-engine/src/worker-result.ts，逐字迁移）：
  *   持有校验（complete / fail / question 三件工具共用）/ 回合结束不算交付 / 下一份 pipeline /
  *   阻塞提问超时 / 交付门禁的返修裁决，全部是纯函数。
  * 输入 / 输出：与迁移前逐字相同（本文件只做再导出，不含任何逻辑）。
@@ -11,7 +11,7 @@
  * 消费方 import 路径不变（仍从本文件取），行为逐字不变。
  *
  * @since SAC B04（worker 协议：显式 complete / fail / question）。
- * @since task-engine-extract-s1 裁决迁入 @stratix/task-engine，core 侧留薄适配。
+ * @since task-engine-extract-s1 裁决迁入 @stratix-rts/task-engine，core 侧留薄适配。
  */
 
 export {
@@ -41,7 +41,7 @@ export {
   WORKER_EXITED_WITHOUT_RESULT,
   WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS,
   workerRoundEndOutput,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 export type {
   GatePipelineExtras,
   PullRoundIdentity,
@@ -52,4 +52,4 @@ export type {
   PullTaskHoldVerdict,
   PullTaskNotHeldReason,
   WorkerRoundEndVerdict,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';

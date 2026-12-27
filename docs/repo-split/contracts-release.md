@@ -14,7 +14,7 @@
 
 正式 registry 发版还有两个前置条件：
 
-1. 先按 version-matrix §5.4 发布 `@stratix/task-engine`，contracts 用精确版本依赖它；版本顺序为 task-engine → contracts → server → World。
+1. 先按 version-matrix §5.4 发布 `@stratix-rts/task-engine`，contracts 用精确版本依赖它；版本顺序为 task-engine → contracts → server → World。
 2. 当前 `packages/task-engine/package.json` 与 `packages/contracts/package.json` 均有 `private: true`。获批正式发版时，须在发布改动中删除对应字段；否则 `npm publish` 会被拒绝。M1-b 只执行 `npm pack`，不删除该保护，也不执行发布。
 
 ## 2. 版本升级规则
@@ -66,7 +66,7 @@ npm run -s typecheck:app
 
 以下步骤以 `0.2.0` 为例，且以前述 `private: true` 已按发布审批移除为前提：
 
-1. **先升级 task-engine（若有变化）**。发布 task-engine 精确版本，再把 `packages/contracts/package.json` 的 `@stratix/task-engine` 更新为同一精确版本。
+1. **先升级 task-engine（若有变化）**。发布 task-engine 精确版本，再把 `packages/contracts/package.json` 的 `@stratix-rts/task-engine` 更新为同一精确版本。
 2. **确定 contracts 版本**。按 §2 修改 `packages/contracts/package.json#version`，完成 §3 全部门禁。
 3. **发布 RC 到私有 registry**：
 

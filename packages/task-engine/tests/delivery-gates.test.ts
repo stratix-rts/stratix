@@ -8,7 +8,7 @@ import {
   taskFailureCode,
   type TaskDeliveryAuditWithSizeGuard,
   type TaskDeliveryReview,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 describe('G1 delivery contract', () => {
   it('normalizes directory slashes and verification commands', () => {

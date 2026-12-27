@@ -149,7 +149,7 @@ state.cooldownUntil = Math.max(state.cooldownUntil, state.quotaProbeAt);
 | 命令 | 结果 |
 |---|---|
 | `npx tsc -p tsconfig.build-backend.json --noEmit` | 0 error |
-| `npx eslint src/app/services/task-service.ts src/stratix-gateway/mcp/tools/task.ts` | 30 errors + 3 warnings，**与基线（HEAD 同文件）逐条一致**（全是存量 `import/order` + `@stratix/task-engine` 路径解析，本单未新增） |
+| `npx eslint src/app/services/task-service.ts src/stratix-gateway/mcp/tools/task.ts` | 30 errors + 3 warnings，**与基线（HEAD 同文件）逐条一致**（全是存量 `import/order` + `@stratix-rts/task-engine` 路径解析，本单未新增） |
 | `npx jest src/app/__tests__/rate-limit-breaker-window.test.ts` | 5/5 passed（反向验证：加回旧行后 3 条红） |
 | `npx jest src/stratix-gateway/mcp/__tests__/breaker-assign-precheck.test.ts` | 9/9 passed |
 | 熔断相关 6 套件（rate-limit / rate-limit-persist / minimax-quota / kimi-quota / dsh-rate-limit / openclaw-rate-limit） | 175/175 passed |

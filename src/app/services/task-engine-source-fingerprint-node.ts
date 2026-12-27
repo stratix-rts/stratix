@@ -3,7 +3,7 @@
  *
  * 背景：工作区类型门禁曾把 node_modules 软链穿透出的**旧 dist** 当成类型面真源
  * （事故单 task_1797766150949_56 的 TS2322/TS2305 假红）。根治靠根 tsconfig paths 把
- * `@stratix/task-engine` 钉死到本工区 src（类型面永远吃本工区源码）；本模块是**只读告警**腿：
+ * `@stratix-rts/task-engine` 钉死到本工区 src（类型面永远吃本工区源码）；本模块是**只读告警**腿：
  * prepare 时对比工区 src 实算指纹与 dist/build-manifest.json 的指纹，滞后 ⇒ 提示，不改任何链。
  *
  * 算法口径与 `src/stratix-gateway/service/task-engine-build-evidence.ts` 及构建期写入器

@@ -15,7 +15,7 @@ import {
   MAX_MISSION_LABELS,
   normalizeLabels,
   type MissionPhase,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 function mission(phase: MissionPhase = 'pending', labels?: readonly string[]) {
   // createMission 的相位由「名单非空 = pending」判 —— 这里要指定相位，所以建完覆写它

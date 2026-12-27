@@ -19,7 +19,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import type { TaskDeliveryContract } from '@stratix/task-engine';
+import type { TaskDeliveryContract } from '@stratix-rts/task-engine';
 
 import { resetBus } from '../../../core/bus';
 import { createStore, type CoreStore } from '../../../core/store';

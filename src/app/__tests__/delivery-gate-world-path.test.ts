@@ -20,7 +20,7 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 
-import type { CharacterTask } from '@stratix/task-engine';
+import type { CharacterTask } from '@stratix-rts/task-engine';
 
 import { createStore } from '../../core/store';
 import {

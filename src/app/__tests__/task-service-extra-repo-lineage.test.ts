@@ -35,7 +35,7 @@ import {
   extraRepoDeliveryOf,
   type ExtraRepoLineageProbeResult,
   type MissionExtraRepoDelivery,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 import type { TaskDeliveryExtraRwChange } from '../services/task-delivery';
 import type { TaskResultEnvelope, TaskResultService } from '../services/task-result';
 import {

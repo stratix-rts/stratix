@@ -1,5 +1,5 @@
 
-> @stratix/task-engine@0.1.0 test
+> @stratix-rts/task-engine@0.1.0 test
 > jest --config jest.config.cjs
 
 PASS tests/mission-machine.test.ts

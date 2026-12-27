@@ -55,7 +55,7 @@
 5. **tools/list 豁免只认单对象帧**：批量数组帧与畸形 body 不豁免 —— JSON-RPC 2.0 批量形态本就被协议层拒（-32600），豁免口子没必要为它开；畸形 body 看不清方法名就不开门。
 6. **`-32000` 不进附录 A**：鉴权拒绝是传输层资源门不是业务失败，JSON-RPC 2.0 把 -32000..-32099 留给实现自定义 server error；附录 A 的业务码总表零改动（不触发"错误码段序"钉子）。
 7. **端点 token 撞 `st_` 前缀的边界**：端点 token 若以 `st_` 开头，过门后在 scope guard 会被按作用域令牌校验（必拒）。不为此改代码，SPEC 写明"端点 token 不要用 `st_` 前缀"（该前缀自 v1.26 起保留给作用域令牌）。
-8. **worktree 环境建设**（与任务无直接关系的既有坑，如实记录）：本 worktree 是新检出无 node_modules，按 memory 纪律 `cp -al` 硬链主检出（891M，秒级）+ 重指 `@stratix/task-engine` 软链到本检出 + 重建 dist（fingerprint b801d49e…，9 文件）——「重指 + 重建」两步缺一不可（W7 报告同款）。未重跑 LPC 素材安装（本切片用不到，对应测试在夹具里照常 skip，与全量基线一致）。
+8. **worktree 环境建设**（与任务无直接关系的既有坑，如实记录）：本 worktree 是新检出无 node_modules，按 memory 纪律 `cp -al` 硬链主检出（891M，秒级）+ 重指 `@stratix-rts/task-engine` 软链到本检出 + 重建 dist（fingerprint b801d49e…，9 文件）——「重指 + 重建」两步缺一不可（W7 报告同款）。未重跑 LPC 素材安装（本切片用不到，对应测试在夹具里照常 skip，与全量基线一致）。
 
 ## 门禁（五条真实跑，cpu-lock 串行，Node 23.11.1）
 

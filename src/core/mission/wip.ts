@@ -9,7 +9,7 @@
  *
  * ★ 真相源在哪（@since task_1797121255183_7）：
  *   在制名额数的是**编组任务（mission）**、数的是 **confirmed / running 两个相位** ——
- *   权威实现是 `@stratix/task-engine` 的 `buildMissionQueue`（它内部的 `inProgress` 那一行，
+ *   权威实现是 `@stratix-rts/task-engine` 的 `buildMissionQueue`（它内部的 `inProgress` 那一行，
  *   见 packages/task-engine/src/mission-queue.ts）。本文件**不重新数一遍**，只把
  *   「被计数的那个集合」投影成**可读的明细**（谁 / 什么相位 / 为什么占 / 怎么收）。
  *   why 不自己数：两份计数各数各的，迟早漂 —— 漂了就变成「计数说满了、列表说没满」的老毛病
@@ -40,7 +40,7 @@ import {
   isTerminalTaskStatus,
   missionPriorityOf,
   type TaskStatus,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import { filterInstanceScope, scopeOf } from '../project/entity-scope';
 import type {
@@ -52,7 +52,7 @@ import type {
 } from '../types';
 
 /**
- * 占住在制名额的相位（与 `@stratix/task-engine` 的 `buildMissionQueue` 同一批）。
+ * 占住在制名额的相位（与 `@stratix-rts/task-engine` 的 `buildMissionQueue` 同一批）。
  *
  * why 是两个字面量而不是常量引用：那个包的 `inProgress` 是函数内部的一行 filter，
  * 没有导出成常量 —— 本文件把同一批相位**显式写出来**，并用用例把它与包的计数钉死

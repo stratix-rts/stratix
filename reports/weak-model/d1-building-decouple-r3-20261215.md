@@ -71,7 +71,7 @@ autopilot/d1-building-decouple-r3
   - 通过：0 错误。
 - `npx jest src/world src/app --silent`
   - 最终顺序复跑通过：360 suites passed / 1 skipped；4762 tests passed / 6 skipped / 0 failed；snapshots 0。
-  - 首次与 typecheck 并行执行时，`gateway-boot-health-sequence.test.ts` 的子进程遇到一次 `@stratix/task-engine` 瞬时 `MODULE_NOT_FOUND`；该套件单独复跑 3/3 通过，构建完成后的上述合同命令顺序复跑全绿。
+  - 首次与 typecheck 并行执行时，`gateway-boot-health-sequence.test.ts` 的子进程遇到一次 `@stratix-rts/task-engine` 瞬时 `MODULE_NOT_FOUND`；该套件单独复跑 3/3 通过，构建完成后的上述合同命令顺序复跑全绿。
 - `git diff --check`：通过。
 
 ## 边界

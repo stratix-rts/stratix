@@ -24,7 +24,7 @@
 |---|---|---|---|
 | **D1** | **关系模型：任务 = 窗（03）还是 任务 = 楼（01/02）？** | **A. 采纳 03**：Mission = 一栋灯楼，CharacterTask = 楼上的一扇窗（`MapBuilding` 坐标当窗位，`BUILDING_SIZE=48` = 窗位边长，`4×3=12` 正好是「每区 12 任务」）。<br>**B. 保持现状**：任务 = 楼（01/02），只加类型与状态维度。 | A：需重写 `building-layer.ts` 的 `draw*` 分支（03 估 ~500 行），`MapBoard` / `MapSyncResult` / 坐标口径不动，`task-building.test.ts` 应仍绿；换来远景只读 35 个汇总。<br>B：改动最小，但 420 个同尺寸方块在 `zoomMin 0.6` 下无层级（03 的核心论点，我认同）。 |
 | **D2** | **资产路线：程序化/自绘为主（03）、LPC/OGA 为主（01）、还是 ComfyUI 为主（02）？** | **A. 03 路线**：楼体/平台/甲板/光 = 代码程序化（零许可），只有 4 张窗型 + 11 件道具是素材（自绘）。<br>**B. 01 路线**：LPC 官方角色 + OGA 衍生地形/围栏/道具 + 自绘建筑。<br>**C. 02 路线**：建筑/环境 90% 由 ComfyUI 生成。 | A：素材工作量最小，代码工作量最大；许可最干净。<br>B：与角色零违和、表现力最好，但**地形/围栏/建筑的包名与许可档位 01 自己标了「待核实」**，且 GPL 档位与本仓 MIT 的关系要先裁决；还要先做 Credits 屏。<br>C：**模型清单与许可未知 = 硬阻塞**；一致性靠 inpaint + 逐像素 diff 校验，作者工作量集中在生成与校验。 |
-| **D3** | **是否给 `CharacterTask` 增可选 `kind?: 'dev'|'test'|'research'|'design'`？** | **A. 增**（三份都要求）。<br>**B. 不增**，只用 03 的 A 层：`CharacterTask.characterId` → 角色 `agentKind` → 窗框角 6×6 工种徽记。 | A：需改 `@stratix/task-engine` + core 校验 + HUD 派单表单 + 老行 `undefined` 迁移；换来「四类任务」有真相源。<br>B：**零 core 改动、现在就能做**，但徽记表达的是「谁在干」不是「干什么」，语义偏一格；四类任务视觉仍无真相源。<br>两份都同意：**永不用 `prompt` 文本猜类型**。 |
+| **D3** | **是否给 `CharacterTask` 增可选 `kind?: 'dev'|'test'|'research'|'design'`？** | **A. 增**（三份都要求）。<br>**B. 不增**，只用 03 的 A 层：`CharacterTask.characterId` → 角色 `agentKind` → 窗框角 6×6 工种徽记。 | A：需改 `@stratix-rts/task-engine` + core 校验 + HUD 派单表单 + 老行 `undefined` 迁移；换来「四类任务」有真相源。<br>B：**零 core 改动、现在就能做**，但徽记表达的是「谁在干」不是「干什么」，语义偏一格；四类任务视觉仍无真相源。<br>两份都同意：**永不用 `prompt` 文本猜类型**。 |
 | **D4** | **昼夜：固定为夜（02/03）还是保留昼夜（01）？** | **A. 固定夜**（02「只有夜但两档」、03「明确否决昼夜」）。<br>**B. 保留昼夜**，用暖光斑 + 夜色混合上限（01：≤ 20%，真机建议 ≤ 15%）。 | A：与当前 HUD 近黑蓝灰同族（`background #0d1126`），状态灯不被天光冲淡；代价是截图/直播偏冷。<br>B：题材更丰富，但「在 420 个对象上引入一个与状态无关的全局亮度变量」（03 的判断），且 01 自己的 mock 实测「夜色压暗会杀死材质饱和度」。 |
 | **D5** | **表现层是否拆开 `failed` / `cancelled`，以及是否扩 `SoundId`？** | **A. 拆**：`MapBuilding` 增 `cancelled: boolean`（表现层字段，不动 core）+ `SoundId` 增 `awaiting` / 类型音效。<br>**B. 不拆**：沿用 `buildingFailed` 的合并布尔。 | A：三份一致要求；`failed`（事故，用户要重试）与 `cancelled`（决策，无需动作）用户动作完全不同。<br>B：零改动，但用户会误判该做什么。<br>补充：现 `SoundId` 只有 5 个（`visual-spec.ts:863`【已证实】），类型专属音效无法落地。 |
 
@@ -269,7 +269,7 @@
 |---|---|---|---|
 | **P0** | `MapBuilding.cancelled: boolean` | **表现层字段，不动 core** | 让 `failed` / `cancelled` 拆开；改 `task-building.ts` 的 `toBuilding` + `building-layer.ts` 绘制分支 |
 | **P0** | `MapBuilding.phase?: MissionPhase`（或直接给 `MapRegion`） | 表现层字段 | 让楼体 6 相可投影（03 的核心增量） |
-| **P1** | `CharacterTask.kind?: 'dev' | 'test' | 'research' | 'design'` | **可选字段，缺省不写**；沿用「可选增补，不破既有构造点」惯例 | 改 `@stratix/task-engine` + core 校验 + HUD 派单表单 + 老行 `undefined` → 中性窗型；**渲染层缺省时一律中性，永不从 `prompt` 猜** |
+| **P1** | `CharacterTask.kind?: 'dev' | 'test' | 'research' | 'design'` | **可选字段，缺省不写**；沿用「可选增补，不破既有构造点」惯例 | 改 `@stratix-rts/task-engine` + core 校验 + HUD 派单表单 + 老行 `undefined` → 中性窗型；**渲染层缺省时一律中性，永不从 `prompt` 猜** |
 | **P2** | `SoundId` 增 `awaiting`（+ 可选类型音效 `scan` / `star` / `paint`） | 词表扩充 | `visual-spec.ts:863` + `SOUND_METRICS` |
 | **P2** | `CharacterTask.artifacts?` | 可选字段 | 解锁「完工后楼旁出现成果箱」；否则该道具从清单删掉 |
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * task_238：@stratix/task-engine 的 dist 构建指纹（源码确定性摘要）。
+ * task_238：@stratix-rts/task-engine 的 dist 构建指纹（源码确定性摘要）。
  *
  * 事故背景（4c093207 发布）：自动驾驶切 commit 后直接 tsx 启动，包 exports 指向 dist，
  * dist 仍是旧构建 → 「health 新 commit + 运行包旧代码」。本脚本把**源码内容**的
@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 export const MANIFEST_ALGORITHM = 'task-engine-src-sha256-v1';
 export const MANIFEST_FILENAME = 'build-manifest.json';
-export const PACKAGE_NAME = '@stratix/task-engine';
+export const PACKAGE_NAME = '@stratix-rts/task-engine';
 
 const DEFAULT_PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 

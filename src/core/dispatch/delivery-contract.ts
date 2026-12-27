@@ -1,4 +1,4 @@
-import { DEFAULT_WIRING_SCOPE_PATHS } from '@stratix/task-engine';
+import { DEFAULT_WIRING_SCOPE_PATHS } from '@stratix-rts/task-engine';
 
 import type { TaskDeliveryContract } from '../types';
 
@@ -50,11 +50,11 @@ export function findTaskDeliveryPathViolation(
  * 收窄口径：**精确文件**，不是目录 —— 目录级缺省会把整片源码面变成默认可写，
  * 那不是「补上接线常客」，是撤掉写范围门禁的一半。
  *
- * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix/task-engine
+ * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix-rts/task-engine
  *   （packages/task-engine/src/wiring-scope.ts）—— 派单面（MCP assign/pull）与交付面
  *   （G2 审计）必须用同一份清单；本文件改为原样再导出，取值逐字不变。
  */
-export { DEFAULT_WIRING_SCOPE_PATHS } from '@stratix/task-engine';
+export { DEFAULT_WIRING_SCOPE_PATHS } from '@stratix-rts/task-engine';
 
 /**
  * 一条写范围条目归一后的路径前缀（与合同归一同一把尺：`dir/**` 折成 `dir`）。

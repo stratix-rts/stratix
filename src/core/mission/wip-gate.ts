@@ -4,7 +4,7 @@
  * 输出：判别结论（放行 / 拒绝并带占用明细摘要）—— 纯函数，零 IO，不写状态。
  * 禁止事项：
  *   1. 在本文件重新数在制 —— 占用统计**只有一份**：`./wip` 的 `buildWipOccupancy`
- *      （真相源是 `@stratix/task-engine` 的 `buildMissionQueue`，见 wip.ts 文件头）；
+ *      （真相源是 `@stratix-rts/task-engine` 的 `buildMissionQueue`，见 wip.ts 文件头）；
  *   2. 在这里读调度策略文件 / 碰盘 —— 上限读口是注入的（core 零 IO 铁律）；
  *   3. 缺省编一个上限 —— 读口缺席 ⇒ 闸**休眠**（放行一切），行为与此前逐字一致；
  *      「缺省按 DEFAULT_MISSION_WIP_LIMIT 硬判」会把没接策略的宿主（单测 / 嵌入）打死。

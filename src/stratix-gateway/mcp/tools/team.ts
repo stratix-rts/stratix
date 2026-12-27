@@ -39,7 +39,7 @@
  * @since task_1797772802273_4（R5 片一 · 服务端 MCP 工具面「一句话建队」）。
  */
 
-import { DEFAULT_MISSION_PRIORITY, type MissionBrief } from '@stratix/task-engine';
+import { DEFAULT_MISSION_PRIORITY, type MissionBrief } from '@stratix-rts/task-engine';
 
 import {
   defaultTeamGuardrailContract,

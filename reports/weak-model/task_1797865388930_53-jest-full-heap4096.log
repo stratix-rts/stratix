@@ -744,9 +744,9 @@ PASS src/app/__tests__/task-process-cleanup.test.ts (7.969 s)
     ✓ 正常完成：一个信号都不发（finally 里不无差别杀别的进程） (2261 ms)
 
 PASS src/app/__tests__/task-engine-source-resolution.test.ts (7.816 s)
-  根 tsconfig paths 钉死 @stratix/task-engine 到本工区源码（修法 B）
+  根 tsconfig paths 钉死 @stratix-rts/task-engine 到本工区源码（修法 B）
     ✓ tsconfig.json 仍是纯 JSON（production-build-sourcemap-guard 用严格 JSON.parse 读它） (1 ms)
-    ✓ paths[@stratix/task-engine] 精确指向 packages/task-engine/src/index.ts
+    ✓ paths[@stratix-rts/task-engine] 精确指向 packages/task-engine/src/index.ts
     ✓ 映射目标真实存在（防 paths 写错路径导致解析兜回 node_modules 旧 dist） (3 ms)
   compareTaskEngineDistStaleness（A 腿指纹对比）
     ✓ fresh：dist 清单指纹 == 实算源码指纹（清单由真实构建期写入器生成） (43 ms)
@@ -2713,7 +2713,7 @@ PASS src/stratix-gateway/service/__tests__/boot-task-adoption.test.ts
     ✓ 负路径：store 与库都查无此行 ⇒ status 仍报 task_not_found (27 ms)
 
 PASS src/architecture/__tests__/task-engine-boundary.test.ts
-  @stratix/task-engine architecture boundary
+  @stratix-rts/task-engine architecture boundary
     ✓ contains no platform, DOM, IO or other Stratix layer dependency (140 ms)
     ✓ re-exports the same task and mission machine implementations
     ✓ reuses package delivery gates and result parsing in app compatibility exports
@@ -9215,7 +9215,7 @@ PASS src/architecture/__tests__/repo-ignore-rules.test.ts
 PASS packages/task-engine/tests/gate-consolidation.test.ts
   门禁收编：引擎用例已进常规验收门禁
     ✓ 根 jest 的 roots 收编了引擎用例目录（全量 npx jest 会跑到引擎用例） (1 ms)
-    ✓ 根 jest 把 @stratix/task-engine 映射到源码位（根配置下引擎用例编真源码，不是 dist）
+    ✓ 根 jest 把 @stratix-rts/task-engine 映射到源码位（根配置下引擎用例编真源码，不是 dist）
     ✓ CI 真跑引擎用例：根配置一条 + 引擎自带 runner 一条（后者即派单合同追加的验收命令）
     ✓ 引擎包自带 test 脚本（派单合同追加的验收命令有落点）
 
@@ -10690,7 +10690,7 @@ PASS src/app/__tests__/task-workspace-engine-link.test.ts
     ✓ 创建相对软链，realpath 指向本 worktree 的引擎且保留根级依赖整链 (6 ms)
     ✓ worktree 无 packages/task-engine 时不建链、不报错 (1 ms)
     ✓ 链已指向别处（主检出）⇒ 纠正回本 worktree 自己的引擎，别家包不受影响 (2 ms)
-    ✓ 新工作区的 @stratix/task-engine 解析落在本 worktree 包内（tsc/node 同口径） (1 ms)
+    ✓ 新工作区的 @stratix-rts/task-engine 解析落在本 worktree 包内（tsc/node 同口径） (1 ms)
     ✓ 连跑两次保留同一条软链并重复复制 .worktreeinclude，结果一致 (2 ms)
     ✓ sourceRoot 无 node_modules 时仍不建根级整链，.worktreeinclude 复制不变 (1 ms)
   prepareWorktreeIgnoredFiles 的 package-lock 软链闸
@@ -15271,7 +15271,7 @@ PASS src/app/__tests__/chat-service-external-ref.test.ts
 PASS src/app/__tests__/task-delivery-coupling.test.ts
   resolveImportSpecifierToRepoPath（说明符 → 仓内路径映射，依据 tsconfig paths + jest moduleNameMapper）
     ✓ 展开 `@/*` → `src/*`（tsconfig.json paths 与 jest.config.js moduleNameMapper 同口径）
-    ✓ 展开 `@stratix-core/*` → `src/stratix-core/*`；`@stratix/task-engine` → packages/task-engine/src/index.ts（tsconfig.test.json paths）
+    ✓ 展开 `@stratix-core/*` → `src/stratix-core/*`；`@stratix-rts/task-engine` → packages/task-engine/src/index.ts（tsconfig.test.json paths）
     ✓ 相对说明符原样返回（由调用点拼上套件所在目录再归一化）；裸包名返回 null
   extractImportSpecifiers（静态/动态 import、require、export-from）
     ✓ 抽出五种式样的说明符 (1 ms)

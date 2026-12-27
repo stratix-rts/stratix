@@ -13,7 +13,7 @@
  *   ⑤ 预览里的护栏字段与合同一致（屏上看到的 = 落进世界态的）。
  */
 
-import { DEFAULT_MISSION_WIP_LIMIT } from '@stratix/task-engine';
+import { DEFAULT_MISSION_WIP_LIMIT } from '@stratix-rts/task-engine';
 
 import { CODE_LIGHT_GATES, DEFAULT_PROTECTED_PATHS } from '../../core/pipeline/gate-table';
 import {

@@ -7,7 +7,7 @@
  *
  *   本模块提供两件事（**只取数、不裁决**）：
  *     ① 仓内模块解析：把 import/export 的模块规格解析成**仓库相对**文件路径。
- *        额外认两个仓内包别名（`@stratix/contracts` / `@stratix/task-engine`）——
+ *        额外认两个仓内包别名（`@stratix/contracts` / `@stratix-rts/task-engine`）——
  *        口径与 `scripts/design/contracts-symbol-check.mjs` 一致（按仓内相对路径找契约包，
  *        不依赖 node_modules 布局，也不读 dist 构建产物）。
  *     ② re-export 追踪：沿 `export * from` / `export { X } from` 链，找到某个导出名的**真实声明文件**。
@@ -29,11 +29,11 @@ import * as ts from 'typescript';
 /**
  * 仓内包别名 → 包源码根（仓库相对 posix）。
  * why 按**源码根**而不是包目录：契约包的主入口是 `packages/contracts/src/index.ts`，
- *   源码口径与 jest 的 moduleNameMapper / vite 的 alias 一致（同 @stratix/task-engine 先例）。
+ *   源码口径与 jest 的 moduleNameMapper / vite 的 alias 一致（同 @stratix-rts/task-engine 先例）。
  */
 export const PACKAGE_SOURCE_ROOTS: ReadonlyMap<string, string> = new Map([
   ['@stratix/contracts', 'packages/contracts/src'],
-  ['@stratix/task-engine', 'packages/task-engine/src'],
+  ['@stratix-rts/task-engine', 'packages/task-engine/src'],
 ]);
 
 /** 源码树根（仓内相对 posix）—— 契约包按它的相对层级同构拷贝。 */

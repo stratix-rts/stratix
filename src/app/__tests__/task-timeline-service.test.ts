@@ -20,7 +20,7 @@ import { createStore } from '../../core/store';
 import type { CharacterTask, CharacterView, DetectedAgent } from '../../core/types';
 import { createTaskService } from '../services/task-service';
 import type { TaskPersistRecord } from '../services/task-service';
-import type { TaskTimelineEntry } from '@stratix/task-engine';
+import type { TaskTimelineEntry } from '@stratix-rts/task-engine';
 
 const character: CharacterView = {
   id: 'ch-1',

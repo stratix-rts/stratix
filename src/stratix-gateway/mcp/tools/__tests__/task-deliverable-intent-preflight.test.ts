@@ -16,7 +16,7 @@
  * 禁止事项：不打桩 core（派单真过一遍状态机）；不断言「没抛」（每类失败都断言 error.code）。
  */
 
-import { auditTaskWriteScope } from '@stratix/task-engine';
+import { auditTaskWriteScope } from '@stratix-rts/task-engine';
 
 import { emitCommand } from '../../../../core/bus';
 import { createCoreRuntime } from '../../../../core/runtime';

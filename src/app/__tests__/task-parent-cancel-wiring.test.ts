@@ -8,9 +8,9 @@
  *   ③ 撤单原因**落检查点**（编组检查点留痕「父会话撤单（任务 cancelled）：…」）。
  *
  * 判据单源（一个字都不在这里另写）：
- *   - 撤单来源 → 收尾相位：@stratix/task-engine 的 task-cancel.ts（cancelOriginOfReason /
+ *   - 撤单来源 → 收尾相位：@stratix-rts/task-engine 的 task-cancel.ts（cancelOriginOfReason /
  *     taskCancelSettlementOf / parentCancelTaskOutput / missionParentCancelNote）；
- *   - 编组处置：@stratix/task-engine 的 missionDispositionForTaskFailure；
+ *   - 编组处置：@stratix-rts/task-engine 的 missionDispositionForTaskFailure；
  *   - 编组连坐动作：src/stratix-gateway/service/mission-report.ts 的 settleMissionFromTaskReport
  *     —— **真实连坐路径**，不是替身（替身会让「没连坐」与「连坐了」长得一样）。
  *
@@ -254,7 +254,7 @@ describe('core 在办撤单入口（cancelTaskInFlight）', () => {
     expect(outcome.ok).toBe(true);
     const stored = store.getState().tasks?.find((item) => item.id === (task as CharacterTask).id);
     expect(stored?.status).toBe('cancelled');
-    // 撤单原因进 output（审计可见）：前缀与文案单源在 @stratix/task-engine 的 task-cancel.ts。
+    // 撤单原因进 output（审计可见）：前缀与文案单源在 @stratix-rts/task-engine 的 task-cancel.ts。
     expect(stored?.output).toBe('父会话撤单：派错了单');
     expect(stored?.cancelledAt).toBe(1234);
   });

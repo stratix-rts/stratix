@@ -22,7 +22,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { RESTART_RECONCILED_FAILURE_PREFIX } from '@stratix/task-engine';
+import { RESTART_RECONCILED_FAILURE_PREFIX } from '@stratix-rts/task-engine';
 
 import { createTaskDriverService } from '../../../app/services/task-driver';
 import type { SqliteDatabaseLike } from '../../../app/services/persistence/game-save-dao';

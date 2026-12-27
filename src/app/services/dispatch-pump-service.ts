@@ -36,7 +36,7 @@ import {
   pipelineAfterQuestion,
   pipelineAfterSteerAnswer,
   type TaskPipeline,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { CapabilityRecord } from '../../core/capability';
 import {

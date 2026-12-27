@@ -119,7 +119,7 @@
  *   - awaiting_approval ⇒ 没有 CLI 在跑 ⇒ 走**既有**失败收尾（释放审批占位 + 消费续段记录 +
  *     worktree 现场保存一次）；
  *   - **不新增第七态**：停止后的终态仍是既有六态里的 failed / cancelled；普通停止的失败原因
- *     仍以「已中断：」开头（@stratix/task-engine 的 taskFailureCode 据此把 failureCode 判成
+ *     仍以「已中断：」开头（@stratix-rts/task-engine 的 taskFailureCode 据此把 failureCode 判成
  *     既有的 aborted）；
  *   - 幂等：同一条任务的第二次停止直接回「已受理过」—— 不二次 abort、不二次 settle（不双收尾）；
  *   - 角色占位与队列：收尾走既有路径 ⇒ busy 释放 + 同角色队列的下一条继续跑；
@@ -129,7 +129,7 @@
  * 撤单与失败是两件事 —— 撤单是「这单不要了」（父会话的判断），失败是「这单做砸了」（worker 的
  *   问题）⇒ 前者不该让编组陪葬（旧口径按失败收尾 ⇒ 编组被连坐成 cancelled 墓碑 ⇒ 父会话带
  *   missionId 重派被 mission_terminal 拒）。
- * 口径（判据单源 = @stratix/task-engine 的 task-cancel.ts）：
+ * 口径（判据单源 = @stratix-rts/task-engine 的 task-cancel.ts）：
  *   - **谁要求这次收尾**：停止受理记录里那条原因**带 `父会话撤单：` 判据前缀** ⇒ 父会话撤单；
  *     不带 ⇒ 服务关停 / 超时收尸 / 普通停止 ⇒ 既有口径逐字不变（落 failed）；
  *   - **落哪个相位**：父会话撤单 ⇒ cancelled（既有终态，不新增第七态）+ 撤单原因进任务 output；
@@ -281,7 +281,7 @@ import {
   type SelfAuthoredTaskRecord,
   type SteerDeadLetterFacts,
   type TaskClaimLock,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
@@ -581,7 +581,7 @@ import type {
 // prompt-shaping 纯逻辑族的薄适配（@since task-engine-extract-s2）
 // ============================================================================
 // 拼装面（任务信封 / 续发重讲 / 工作区块 / 标题与计划草稿抽取 / 失败原因文案 / steer 续轮文案）
-// 已迁入 @stratix/task-engine（packages/task-engine/src/prompt-shaping.ts / task-failure-text.ts /
+// 已迁入 @stratix-rts/task-engine（packages/task-engine/src/prompt-shaping.ts / task-failure-text.ts /
 // steer-prompt.ts，逐字迁移）。本文件**只做再导出**（消费方 import 路径一律不变），
 // 内部照常调用包内那一份 —— 两边各判一次必然漂移（一边追加计划指令、另一边不追加 ⇒ 审批门形同虚设）。
 export {
@@ -599,20 +599,20 @@ export {
   MAX_GENERATED_TASK_TITLE,
   TASK_PLAN_INSTRUCTION,
   TASK_TITLE_INSTRUCTION,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 export type {
   PromptCharacter,
   TaskPromptOptions,
   TaskWorkspaceBlockInput,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 // 附加可写仓（extra_rw_paths）差量条目的类型出口（@since task_1797950282510_19 · R2 补齐）：
-//   task-delivery-node 的审计键 `extraRwChanges` 吃的就是它 —— 类型经 @stratix/task-engine
+//   task-delivery-node 的审计键 `extraRwChanges` 吃的就是它 —— 类型经 @stratix-rts/task-engine
 //   （delivery-gates.ts）→ 本文件再导出 → task-delivery.ts 出面，消费方 import 路径不变
 //   （`from './task-delivery'`）。R1 断点正是缺这一段再导出 ⇒ TS2305（module has no
 //   exported member 'TaskDeliveryExtraRwChange'）编译不过。
-export type { TaskDeliveryExtraRwChange } from '@stratix/task-engine';
+export type { TaskDeliveryExtraRwChange } from '@stratix-rts/task-engine';
 
 /**
  * 挂载任务的工作区段（@since task_1797277180972_7）——
@@ -1087,7 +1087,7 @@ export function taskOfflineReason(name: string): string {
   return `「${name}」当前离线，任务无法执行`;
 }
 
-// @since task-engine-extract-s2：传输层错误码 → 任务失败原因前缀的词表迁入 @stratix/task-engine
+// @since task-engine-extract-s2：传输层错误码 → 任务失败原因前缀的词表迁入 @stratix-rts/task-engine
 //   （packages/task-engine/src/task-failure-text.ts，与 taskErrorText 同源，逐字不变）——
 //   本文件不再另持一份（两份词表必然漂移：一边前缀改了、另一边按旧前缀反推失败码）。
 
@@ -2723,7 +2723,7 @@ export function guardTaskCharacter(
 }
 
 // @since task-engine-extract-s2：这一族（【任务工作区】块 / 任务指令拼装 / 标题回写指令与标题抽取 /
-//   plan-first 尾部指令）迁入 @stratix/task-engine（packages/task-engine/src/prompt-shaping.ts，
+//   plan-first 尾部指令）迁入 @stratix-rts/task-engine（packages/task-engine/src/prompt-shaping.ts，
 //   逐字迁移）—— 本文件只做再导出，消费方 import 路径不变。
 
 /** 批准后续发的短指令（同 session 续发语义：上下文里已有 persona 与计划全文）。 */
@@ -2739,7 +2739,7 @@ export const TASK_APPROVAL_RESUME_PROMPT = '计划已批准，按计划执行。
 export const TASK_MSG_RESUME_LOST = '批准时任务服务已重启，计划续发丢失，任务未继续';
 
 // @since task-engine-extract-s2：这一族（挂起检测与计划草稿剥离 / session 丢失的重讲拼装 /
-//   传输层错误码 → 人话失败原因 / 静默退出的失败原因）迁入 @stratix/task-engine
+//   传输层错误码 → 人话失败原因 / 静默退出的失败原因）迁入 @stratix-rts/task-engine
 //   （packages/task-engine/src/prompt-shaping.ts 与 task-failure-text.ts，逐字迁移）——
 //   本文件只做再导出，消费方 import 路径不变。
 
@@ -3074,7 +3074,7 @@ export interface TaskServiceDeps {
    *   「任务终态 ⇒ 编组任务按终态类型回报」（completed ⇒ 待复核 / failed ⇒ 失败检查点）——
    *   而可重派失败（工作区创建失败 / 零改动交付）**不落任何相位**：编组任务留在原相位。
    *   分开两个口 ⇒ 「不动编组相位」这件事由**本服务**裁决（判据只有一份：
-   *   @stratix/task-engine 的 missionDispositionForTaskFailure），组合根只负责留痕。
+   *   @stratix-rts/task-engine 的 missionDispositionForTaskFailure），组合根只负责留痕。
    *
    * 组合根接法：service 侧接 mission-report 的 hold 分支（写检查点 + Notice）；
    *   没接这个口的宿主 ⇒ 编组任务同样不被取消（因为压根不走 onMissionSettled），
@@ -3677,13 +3677,13 @@ export const ACTIVE_TIMEOUT_RENEWAL_ACTOR = 'internal:timeout-reaper';
 /** 延长理由长度上限（码点）；超长拒收，不静默截断（与追加指令同一策略）。 */
 export const MAX_TASK_TIMEOUT_REASON_LEN = 2000;
 // @since task-engine-extract-s2：以下三个（尾部上限 + resume/restart 两段续轮文案）迁入
-//   @stratix/task-engine（packages/task-engine/src/steer-prompt.ts，逐字迁移）—— 本文件只做再导出，
+//   @stratix-rts/task-engine（packages/task-engine/src/steer-prompt.ts，逐字迁移）—— 本文件只做再导出，
 //   消费方 import 路径不变。
 export {
   buildSteerRestartBlock,
   buildSteerResumePrompt,
   TASK_STEER_PARTIAL_TAIL_LEN,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /**
  * 受控停止的结构化结果（@since task_252）。
@@ -4229,7 +4229,7 @@ export interface TaskService {
    *   `stopTask` 的 `no-active-run` 结局也是这个事实，但它是**终态且带副作用**的
    *   （真停一次就 abort 了一轮），不能当探针反复用（编组级联要逐条问）。
    *
-   * 口径（**权威事实只有这一份**，判据的合成在 @stratix/task-engine 的 orphan-execution.ts）：
+   * 口径（**权威事实只有这一份**，判据的合成在 @stratix-rts/task-engine 的 orphan-execution.ts）：
    *   - 任务不存在 / 不是 `running` ⇒ `unknown`（不适用）；
    *   - 带跨重启续接标记（`restartResume`）⇒ `unknown`（既有续接通道能把它接回去 ——
    *     本进程没现场 ≠ 执行体没了，判死会毁掉续接这条路）；
@@ -4387,7 +4387,7 @@ export interface TaskService {
   /**
    * **自造任务提案**（@since task_1797240350850_1）—— 受控通道的提案口。
    *
-   * 门槛（判据只有一份，在 @stratix/task-engine 的 self-authored-task.ts）：
+   * 门槛（判据只有一份，在 @stratix-rts/task-engine 的 self-authored-task.ts）：
    *   无 `parentGoalId` ⇒ 直接拒（自造任务必须长在别人目标上）；缺理由 / 证据 ⇒ 拒；
    *   创建者自审自批 ⇒ 拒（提案口与确认口两处都拒）。
    * 过了门槛 ⇒ 进副驾待确认队列（**未确认不执行** —— 认领口查 `canRun`）。
@@ -5448,7 +5448,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   - 战场现状块（`provideContext` ⇒ `<stratix-context>`）；
    *   - 备忘录块（`provideMemoContext` ⇒ `<stratix-memo>`，可见性矩阵在渲染层裁定）。
    *
-   * why 合成一个字符串而不是各占一个参数位：prompt 拼装器（@stratix/task-engine 的
+   * why 合成一个字符串而不是各占一个参数位：prompt 拼装器（@stratix-rts/task-engine 的
    *   buildTaskPrompt）没有「第三个上下文块」的参数位，而**本单不碰那个包**（packages/ 在写域外）
    *   ⇒ 两块各自是完整带标签的块，合成一段拼进去不改变任何一块的形状与语义。
    * why 两块互不影响：各自的 resolve 各自吞错降级（缺一块不影响另一块），
@@ -7159,14 +7159,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const pullNow = deps.now ?? ((): number => Date.now());
   /**
    * 认领锁台账（@since task_1797240350850_1，悬赏制的原子认领）—— 进程内台账。
-   * 判据只有一份，在 @stratix/task-engine 的 claim-lock.ts（会话绑定 / 孤儿接管 / 父子继承，
+   * 判据只有一份，在 @stratix-rts/task-engine 的 claim-lock.ts（会话绑定 / 孤儿接管 / 父子继承，
    * 语义移植自 LRA 的 locks_manager.py，只读参考）；IO 在 services/task-claim-lock-service.ts。
    * 原子性来自本服务认领段的同步读-判-写（进门到提交之间没有 await），台账不落盘 ——
    * 两个进程各写各的文件不会更安全，只会造出第二份真相。
    */
   const claimLocks = createTaskClaimLockService({ now: pullNow });
   /**
-   * 自造任务台账（@since task_1797240350850_1，受控通道）—— 门槛判据在 @stratix/task-engine 的
+   * 自造任务台账（@since task_1797240350850_1，受控通道）—— 门槛判据在 @stratix-rts/task-engine 的
    *   self-authored-task.ts（无 parentGoalId 直接拒 / 缺理由证据拒 / 创建者不自审自批）；
    *   IO 在 services/self-authored-task-service.ts。台账只管提案与闸，不碰任务相位。
    */
@@ -9687,10 +9687,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /**
    * 父会话撤单的**停止原因**（@since task_1798237110467_6 · mission_1798089710171_23）。
    *
-   * 判据单源：@stratix/task-engine 的 isParentSessionCancelReason（停止原因带「父会话撤单：」
+   * 判据单源：@stratix-rts/task-engine 的 isParentSessionCancelReason（停止原因带「父会话撤单：」
    *   前缀 ⇒ 这次收尾是父会话撤单，不是「跑砸了」）。
    * why 读**停止受理记录**而不是另判相位：「谁要求这次收尾」这个事实只有受理记录知道
-   *   （停止端口的签名是既有契约 ⇒ 判据用前缀表达，见 @stratix/task-engine 的 task-cancel.ts
+   *   （停止端口的签名是既有契约 ⇒ 判据用前缀表达，见 @stratix-rts/task-engine 的 task-cancel.ts
    *   文件头「前缀即判据」纪律）。
    *
    * @returns 撤单原因原文；null = 不是父会话撤单（服务关停 / 超时收尸 / 普通停止 ⇒ 既有口径
@@ -9730,7 +9730,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     //   编组**不连坐**（编组保持原相位，可原地重派）。
     //   why 在这里分岔（而不是各条失败路径各自判）：失败收尾链是「进程被杀 ⇒ 收尾」的
     //   **唯一**汇聚点 —— 在这里判一次，running / awaiting_approval / 续段 / 审批各条路
-    //   一律同口径（判据仍只有一份：@stratix/task-engine 的 isParentSessionCancelReason）。
+    //   一律同口径（判据仍只有一份：@stratix-rts/task-engine 的 isParentSessionCancelReason）。
     //   why 失败专用 machinery（验尸 / 交付事实 / 失败标注）不跑：那些是给「这单做砸了」
     //    做裁定的，撤单没有交付物要裁定，也不该触发 failed 连坐。
     const parentCancel = parentCancelReasonOf(task.id);
@@ -9912,7 +9912,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * why 租约账按 failed 记：租约 settle 的 outcome 词表只有 completed / failed（既有类型），
    *   执行被中止 ⇒ 工作区按 failed 记账；**任务终态**由下面的 cancelled 迁移落（既有终态）。
    * why 不跑失败专用 machinery：验尸 / 交付事实 / 失败标注都是给「这单做砸了」做裁定的，
-   *   撤单没有交付物要裁定，也不该触发 failed 连坐（连坐判据在 @stratix/task-engine 的
+   *   撤单没有交付物要裁定，也不该触发 failed 连坐（连坐判据在 @stratix-rts/task-engine 的
    *   missionDispositionForTaskFailure：cancelled ⇒ hold 档）。
    */
   const settleParentCancelledTask = async (
@@ -9947,7 +9947,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
     }
     // ② 终态迁移：cancelled（既有终态）—— 撤单原因进任务 output（判据与文案在
-    //    @stratix/task-engine 的 task-cancel.ts，本模块只喂事实）。
+    //    @stratix-rts/task-engine 的 task-cancel.ts，本模块只喂事实）。
     const outcome = manager.cancelTaskInFlight(task.id, reason);
     if (!outcome.ok) {
       logger(
@@ -10172,7 +10172,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (record.missionId) {
       const missionId = record.missionId;
       // ── 编组处置分流（@since task_1797096446632_29）──
-      // 判据只有一份：@stratix/task-engine 的 missionDispositionForTaskFailure
+      // 判据只有一份：@stratix-rts/task-engine 的 missionDispositionForTaskFailure
       //   （分类码由 taskFailureCode 从失败输出的人话前缀推出）。
       // `hold` = 可重派失败（工作区创建失败 / 零改动交付 / **车道拉起失败** · spawn_failed
       //   @since task_1797691693486_44）⇒ **不**走 onMissionSettled
@@ -10216,7 +10216,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       //   ⇒ 归因在**车道 / 预算 / 时序 / 上游容量**，不在「这单做砸了」⇒ 编组**不连坐 cancelled**：
       //   没有别的在办挂载任务 ⇒ 相位回 pending（可再次 confirm 重派）；还有在跑的兄弟任务
       //   ⇒ 相位不动。
-      // 判据与相位迁移都在 @stratix/task-engine（单一真相源）；写面在 core 的 mission manager
+      // 判据与相位迁移都在 @stratix-rts/task-engine（单一真相源）；写面在 core 的 mission manager
       //   （编组账真相源）—— 本服务只编排：**不**走 onMissionSettled（那一路会把编组打成 cancelled）。
       let operationalNoticeText: string | null = null;
       // 快照已成形档（本单新增）的留痕文案（落待复核，不连坐 cancelled）。
@@ -10431,7 +10431,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                       : zeroChange
                         ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
                         : disposition === 'hold'
-                          // 留痕文案共用一份（@stratix/task-engine 的 missionHoldNote）：hold 档的码
+                          // 留痕文案共用一份（@stratix-rts/task-engine 的 missionHoldNote）：hold 档的码
                           //   （workspace_unavailable / zero_change）不再各写一句人话，
                           //   「工作区没腾出来 ⇒ 可重派」由文案源统一给出。
                           ? missionHoldNote({ code: failureCode ?? 'unknown', taskId: record.id, missionId })

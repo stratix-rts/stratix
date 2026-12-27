@@ -5,7 +5,7 @@
  *   取证页只需要「把几个 HUD 模块按原样转译出来」这一件事。
  *
  * 三处必须改（否则取证页跑不起来）：
- *   1. `resolve.alias['@stratix/task-engine']` → 本 worktree 的 packages/task-engine/src/index.ts
+ *   1. `resolve.alias['@stratix-rts/task-engine']` → 本 worktree 的 packages/task-engine/src/index.ts
  *      （node_modules 里那条软链指向**另一份检出**，在仓外 ⇒ vite 的 fs.allow 拒绝 ⇒ 运行期报错）；
  *   2. `server.port` = 自选端口（避开 7523-7525 / 7723-7725）；
  *   3. `server.watch.ignored` 忽略 reports 目录 —— 往 reports/ 写 PNG 会触发整页 reload，
@@ -29,7 +29,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      '@stratix/task-engine': resolve(root, 'packages/task-engine/src/index.ts'),
+      '@stratix-rts/task-engine': resolve(root, 'packages/task-engine/src/index.ts'),
     },
   },
 });

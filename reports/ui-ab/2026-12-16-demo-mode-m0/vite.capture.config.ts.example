@@ -32,12 +32,12 @@ export default defineConfig(async () => {
         ...(base.resolve?.alias ?? {}),
         /**
          * why 指到**仓内源码**而不是 node_modules 里的软链包：
-         *   node_modules/@stratix/task-engine 软链到主检出的 packages/task-engine，
+         *   node_modules/@stratix-rts/task-engine 软链到主检出的 packages/task-engine，
          *   它的 dist/esm 是 tsc 产物（内部 import 不带扩展名）⇒ vite 解析包入口失败
-         *   （Failed to resolve entry for package "@stratix/task-engine"）⇒ 整页 500。
+         *   （Failed to resolve entry for package "@stratix-rts/task-engine"）⇒ 整页 500。
          *   仓内 packages/task-engine/src 是同一份源码（纯 TS、无 node 内建）⇒ 直接让 vite 编译它。
          */
-        '@stratix/task-engine': resolve(__dirname, 'packages/task-engine/src/index.ts'),
+        '@stratix-rts/task-engine': resolve(__dirname, 'packages/task-engine/src/index.ts'),
       },
     },
     server: {
@@ -45,7 +45,7 @@ export default defineConfig(async () => {
       host: '127.0.0.1',
       port: Number(process.env.STRATIX_CAPTURE_PORT ?? 7730),
       /**
-       * why 放行仓外那一份 task-engine：node_modules/@stratix/task-engine 是**软链**，
+       * why 放行仓外那一份 task-engine：node_modules/@stratix-rts/task-engine 是**软链**，
        *   指到主检出的 packages/task-engine ⇒ 真实路径在 vite root 之外 ⇒ vite 的
        *   fs.allow 默认不放行 ⇒ 解析报「Failed to resolve entry for package」。
        *   （worktree 里的 packages/task-engine 没有 dist，src 与主检出同源。）

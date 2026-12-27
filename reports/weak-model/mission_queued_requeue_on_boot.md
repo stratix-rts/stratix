@@ -77,7 +77,7 @@ autopilot/mission-queued-requeue-on-boot
 | `src/stratix-gateway/service/__tests__/boot-requeue-on-boot.test.ts` | 新文件，4 条 |
 | `reports/weak-model/mission_queued_requeue_on_boot.md` | 本报告 |
 
-实现要点（`task-service.ts:2886-2912`）：`tasks` 缺省返回空数组（`:2888`）→ 只取 `status === 'queued'` → 跳过评估前缀（`:2891`，与 `:2657` 的 `case 'task.queued'` 同一例外）→ `createdAt` 升序、同刻 id 字典序（`:2893`）→ 逐条走既有 `enqueue`，内存队列里已有同一 id 的跳过（`:2898`）→ 有交还才打一行日志（`:2905`）。不改相位、不落库、不新增依赖、不碰 `@stratix/task-engine`、不改 `reconcileOrphanQueuedTasks` 的裁决。
+实现要点（`task-service.ts:2886-2912`）：`tasks` 缺省返回空数组（`:2888`）→ 只取 `status === 'queued'` → 跳过评估前缀（`:2891`，与 `:2657` 的 `case 'task.queued'` 同一例外）→ `createdAt` 升序、同刻 id 字典序（`:2893`）→ 逐条走既有 `enqueue`，内存队列里已有同一 id 的跳过（`:2898`）→ 有交还才打一行日志（`:2905`）。不改相位、不落库、不新增依赖、不碰 `@stratix-rts/task-engine`、不改 `reconcileOrphanQueuedTasks` 的裁决。
 
 ## 四、新增用例清单
 

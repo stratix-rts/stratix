@@ -4,7 +4,7 @@
 //   ① 根配置的 server.port 是 7523 / proxy 指向 7524+7525 —— 那是「本机默认 service」的端口，
 //      本单的取证实例必须连**自动驾驶专用实例**（7724 网关 HTTP + world-sync WS），
 //      才能拿到真实的任务结果信封与真实战场画布；
-//   ② 根配置把 @stratix/task-engine 解析到 node_modules 里那条指向**另一份检出**的软链，
+//   ② 根配置把 @stratix-rts/task-engine 解析到 node_modules 里那条指向**另一份检出**的软链，
 //      仓外路径会被 vite 的 fs.allow 拒掉；
 //   ③ 配置放 reports/ 下 ⇒ 不碰 scripts/ 与仓库根配置（写范围只允许 reports/** 与 src/hud/**）。
 //
@@ -92,7 +92,7 @@ export default defineConfig({
       '@stratix-data-store': resolve(ROOT, 'src/stratix-data-store'),
       '@stratix-openclaw-adapter': resolve(ROOT, 'src/stratix-openclaw-adapter'),
       // 仓内 task-engine 源（不走 node_modules 那条指向别家检出的软链）。
-      '@stratix/task-engine': resolve(ROOT, 'packages/task-engine/src/index.ts'),
+      '@stratix-rts/task-engine': resolve(ROOT, 'packages/task-engine/src/index.ts'),
       'pixelfx/fx': resolve(ROOT, 'vendor/pixelfx/src/fx'),
       pixelfx: resolve(ROOT, 'vendor/pixelfx/src/core/index.js'),
     },

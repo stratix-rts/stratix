@@ -8,7 +8,7 @@
  *   投出去；停止仍走既有三入口（session_interrupt / task cancel / 孤儿受控收尾），
  *   **不新增终止语义、不新增 MCP 工具**。
  *
- * 判据只有引擎那一份（@stratix/task-engine 的 classifyExecutionSite 三事实）——本模块
+ * 判据只有引擎那一份（@stratix-rts/task-engine 的 classifyExecutionSite 三事实）——本模块
  *   只喂事实、列清单、执行停止、如实回执；进程事实是**注入口**（proc-residue-facts），
  *   判不了就如实标，绝不编一个「没有残留」。
  *
@@ -28,7 +28,7 @@ import {
   taskRunSessionStateOf,
   type ExecutionSiteFacts,
   type ExecutionSiteState,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { ProcResidueFacts } from '../../app/services/cli-transport/proc-residue-facts';
 import type { CharacterTask, SessionRecord, WorldState } from '../../core/types';

@@ -14,11 +14,11 @@ stratix/task_1797114713601_67
 `prepareWorktreeIgnoredFiles` 在根级 `node_modules` 整链处理之后、`.worktreeinclude` 复制之前，为当前 worktree 创建：
 
 ```text
-<worktree>/src/node_modules/@stratix/task-engine
+<worktree>/src/node_modules/@stratix-rts/task-engine
   -> ../../../packages/task-engine
 ```
 
-- **为什么是 `src/node_modules` 层级**：Node 与 TypeScript 从导入文件所在目录逐级向上查找 `node_modules`。`src/` 下的导入会先命中 `<worktree>/src/node_modules/@stratix/task-engine`，因此局部链接优先于指向 sourceRoot 依赖目录的根级整链，不再落到旧检出的引擎声明或 JavaScript。
+- **为什么是 `src/node_modules` 层级**：Node 与 TypeScript 从导入文件所在目录逐级向上查找 `node_modules`。`src/` 下的导入会先命中 `<worktree>/src/node_modules/@stratix-rts/task-engine`，因此局部链接优先于指向 sourceRoot 依赖目录的根级整链，不再落到旧检出的引擎声明或 JavaScript。
 - **为什么是相对路径**：链接文本不包含 sourceRoot 或 worktree 的绝对路径，worktree 整体搬移后仍指向其内部的 `packages/task-engine`。软链目标以其父目录 `<worktree>/src/node_modules/@stratix/` 为基准，三级 `..` 才到 `<worktree>/`。
 - **路径文字校正**：SPEC 示例中的 `../../packages/task-engine` 若直接作为此位置的软链文本，会解析到 `<worktree>/src/packages/task-engine`，与“realpath 指向本 worktree 的 packages/task-engine”的验收要求冲突。因此实现采用 `../../../packages/task-engine`；测试同时锁定链接文本和 realpath，没有额外制造 `src/packages` 中转链。
 - **跳过与幂等**：`<worktree>/packages/task-engine` 不存在时不建链、不抛错；目标已存在（包括既有软链）时不覆盖。根级 `node_modules` 整链逻辑、sourceRoot 无 `node_modules` 的行为以及 `.worktreeinclude` 复制流程均未改动。
@@ -32,7 +32,7 @@ stratix/task_1797114713601_67
 - `src/app/__tests__/task-workspace-engine-link.test.ts:62-69`：无 `packages/task-engine` 时不建链、不报错。
 - `src/app/__tests__/task-workspace-engine-link.test.ts:71-86`：连续 prepare 两次保留同一 inode、同一链接文本且无重复目录项，同时验证 `.worktreeinclude` 文件复制。
 - `src/app/__tests__/task-workspace-engine-link.test.ts:88-100`：sourceRoot 无 `node_modules` 时仍无根级整链，嵌套 `.worktreeinclude` 文件照常复制。
-- `.gitignore:5` 的既有 `node_modules/` 已由 `git check-ignore -v src/node_modules/@stratix/task-engine` 实测覆盖，无需增加重复规则，`.gitignore` 无 diff。
+- `.gitignore:5` 的既有 `node_modules/` 已由 `git check-ignore -v src/node_modules/@stratix-rts/task-engine` 实测覆盖，无需增加重复规则，`.gitignore` 无 diff。
 - `src/app/services/task-workspace-lifecycle.ts` 的 `TaskWorkspaceLifecycle.prepare` 端口契约无需变化。
 
 ## 用例与验收数字
@@ -67,7 +67,7 @@ cd /绝对路径/集成-worktree
 test "$(pwd)" = "$(git rev-parse --show-toplevel)"
 test -d packages/task-engine
 mkdir -p src/node_modules/@stratix
-link=src/node_modules/@stratix/task-engine
+link=src/node_modules/@stratix-rts/task-engine
 if [ -e "$link" ] || [ -L "$link" ]; then
   test -L "$link"
   test "$(readlink "$link")" = "../../../packages/task-engine"
@@ -86,8 +86,8 @@ git check-ignore -v "$link"
 在 packages/task-engine 增加一个临时导出类型，并在 src/app 的一个现有 TypeScript 文件中增加 type-only import 和类型别名作为解析探针。
 禁止创建、修改或删除任何 node_modules 软链。
 先执行：
-  test "$(readlink src/node_modules/@stratix/task-engine)" = "../../../packages/task-engine"
-  test "$(realpath src/node_modules/@stratix/task-engine)" = "$(realpath packages/task-engine)"
+  test "$(readlink src/node_modules/@stratix-rts/task-engine)" = "../../../packages/task-engine"
+  test "$(realpath src/node_modules/@stratix-rts/task-engine)" = "$(realpath packages/task-engine)"
 再执行 npm run typecheck，报告实际输出；只有 prepare 自动建链且 typecheck 通过才算成功。
 ```
 

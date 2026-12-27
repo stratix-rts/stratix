@@ -330,7 +330,7 @@ PASS src/hud/__tests__/task-board-catalog-backlog.test.ts
       ✓ P0 → P1 → P2：P2（早）排在 P1（晚）后面，P1 排在 P0（最晚）后面
       ✓ 同优先级按创建时间升序；创建时间也相同按 id 升序
       ✓ draft 与 pending 同一张表排，不分区；没写优先级当 P2
-      ✓ 逐项等于 @stratix/task-engine 的 compareMissionReadiness（P0–P3 全覆盖，没有第二份比较器） (1 ms)
+      ✓ 逐项等于 @stratix-rts/task-engine 的 compareMissionReadiness（P0–P3 全覆盖，没有第二份比较器） (1 ms)
     作用域：只认当前副本
       ✓ 别的副本的 pending 不进行列，别的副本的 running 不计入在制；instanceId 缺省 ≠ 当前副本
       ✓ activeInstanceId 缺省 / null ⇒ 按默认副本算（与 buildMissionQueue 一致）：instanceId 缺省与显式默认副本都算，别的副本不算

@@ -2,7 +2,7 @@
  * task worktree 的 @stratix 软链族供给（@since task_1797579133238_3）。
  *
  * 事故背景（2026-12-18 核实证据）：engine 给任务建的 worktree 里
- * `node_modules/@stratix/task-engine` 是**绝对链**，指向部署检出
+ * `node_modules/@stratix-rts/task-engine` 是**绝对链**，指向部署检出
  * （/home/hotjp/Work/stratix-autopilot/packages/task-engine）—— worktree 内构建/测试
  * 实际解析到**别的检出**的包，「独立 worktree」名不副实；主检出还出现过指向已删目录
  * （/tmp/master-ops）的坏链。
@@ -27,13 +27,16 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 
-const SCOPE_PREFIX = '@stratix/';
+/** 软链族认的仓内包 scope 前缀（contracts=@stratix、task-engine=@stratix-rts，12-27 发包改名后两 scope 并存）。 */
+const SCOPE_PREFIXES = ['@stratix/', '@stratix-rts/'] as const;
 
 /** 一个 @stratix/ 前缀的仓内包（必需集合的元素）。 */
 export interface StratixScopePackage {
-  /** package.json 的 name 字段（如 `@stratix/task-engine`）。 */
+  /** package.json 的 name 字段（如 `@stratix-rts/task-engine`）。 */
   readonly name: string;
-  /** scope 下的短名（`@stratix/` 之后那截，如 `task-engine`）。 */
+  /** 包名里的 scope（不含尾斜杠，如 `@stratix-rts`）——真 scope 链要落在 node_modules/<scope>/ 下。 */
+  readonly scope: string;
+  /** scope 之后的短名（如 `task-engine`）。 */
   readonly shortName: string;
   /** packages 下的目录名（链目标的末段，如 `task-engine`）。 */
   readonly packageDir: string;
@@ -217,7 +220,7 @@ type FinalizeLinkResult =
  * 把**别人的摘链**算成自己的失败；这里改成：链不在 ⇒ 重放一次放链（放链自身容忍并发）再核，
  * 核到位才收工。
  *
- * @param label 链的称呼（错误信息用，如 `@stratix/task-engine`）。
+ * @param label 链的称呼（错误信息用，如 `@stratix-rts/task-engine`）。
  */
 async function finalizePlacedLink(
   linkPath: string,
@@ -286,12 +289,18 @@ export async function listStratixScopePackages(packagesRoot: string): Promise<St
     } catch {
       continue;
     }
-    if (typeof name !== 'string' || !name.startsWith(SCOPE_PREFIX)) continue;
-    const shortName = name.slice(SCOPE_PREFIX.length);
+    if (typeof name !== 'string') continue;
+    const prefix = SCOPE_PREFIXES.find((candidate) => name.startsWith(candidate));
+    if (prefix === undefined) continue;
+    const shortName = name.slice(prefix.length);
     if (shortName.length === 0) continue;
-    packages.push({ name, shortName, packageDir: dirent.name });
+    packages.push({ name, scope: prefix.slice(0, -1), shortName, packageDir: dirent.name });
   }
-  packages.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  packages.sort((left, right) => {
+    if (left.scope !== right.scope) return left.scope < right.scope ? -1 : 1;
+    if (left.shortName !== right.shortName) return left.shortName < right.shortName ? -1 : 1;
+    return 0;
+  });
   return packages;
 }
 
@@ -355,6 +364,26 @@ export async function ensureStratixLinkFamily(
     }
     // 相对目标：scope 目录 → 本检出的包目录（链所在真实目录为基准）。
     const relativeTarget = path.relative(realScopeDir, realPackage);
+    // 真 scope 解析链（12-27 改名后包可跨 scope）：包名真 scope ≠ 传入 scopeDir 的 scope 时，
+    // 额外在同级 node_modules/<真scope>/<短名> 放一条链——node/tsc 的模块解析按真包名找，
+    // 别名族（scopeDir/<短名>）只保证软链族形态不变，不参与解析。
+    if (item.scope !== path.basename(options.scopeDir)) {
+      const resolutionScopeDir = path.join(path.dirname(options.scopeDir), item.scope);
+      try {
+        await fs.mkdir(resolutionScopeDir, { recursive: true });
+        const realResolutionDir = await fs.realpath(resolutionScopeDir);
+        const resolutionTarget = path.relative(realResolutionDir, realPackage).split(path.sep).join('/');
+        const resolutionPlacement = await placeRelativeLink(
+          path.join(resolutionScopeDir, item.shortName), resolutionTarget, realPackage,
+        );
+        if (resolutionPlacement === 'placed') {
+          logger(`[task-workspace] ${options.scopeLabel} ${item.name} 解析链就位（${item.scope}/${item.shortName}）`);
+        }
+      } catch (error) {
+        // 解析链建不起来不拖垮主链族：主链（别名）照常供给，缺失在门⑤/套件里另有校验。
+        logger(`[task-workspace] ${options.scopeLabel} ${item.name} 解析链供给失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     const target = relativeTarget.split(path.sep).join('/');
 
     let existing = null;
@@ -399,7 +428,7 @@ export async function ensureStratixLinkFamily(
       // 收尾核对（@since task_1797974053482_23）：链被同伴摘走 ⇒ 重放一次放链再核，
       // 不再把**别人的摘链**算成自己的失败（旧的裸 realpath 在 ENOENT 上直接抛）。
       const finalized = await finalizePlacedLink(
-        linkPath, target, realPackage, `@stratix/${item.shortName}`,
+        linkPath, target, realPackage, `${item.name}`,
       );
       if (finalized.kind === 'occupied') {
         entries.push({
@@ -409,7 +438,7 @@ export async function ensureStratixLinkFamily(
       }
       if (finalized.kind === 'missing') {
         throw new Error(
-          `@stratix/${item.shortName} 软链建立失败：并发摘链后重放放链仍不在位（${linkPath}）`
+          `${item.name} 软链建立失败：并发摘链后重放放链仍不在位（${linkPath}）`
         );
       }
       entries.push({
@@ -417,7 +446,7 @@ export async function ensureStratixLinkFamily(
         target, previous, resolved: finalized.resolved,
       });
       logger(
-        `[task-workspace] ${options.scopeLabel} @stratix/${item.shortName} ${options.linkNoun}已纠正：`
+        `[task-workspace] ${options.scopeLabel} ${item.name} ${options.linkNoun}已纠正：`
         + `${previous} -> ${target}（解析到 ${finalized.resolved}${noteFor(item)}）`
       );
       continue;
@@ -432,7 +461,7 @@ export async function ensureStratixLinkFamily(
     }
     // 收尾核对（@since task_1797974053482_23）：同上，链被同伴摘走 ⇒ 重放一次放链再核。
     const finalized = await finalizePlacedLink(
-      linkPath, target, realPackage, `@stratix/${item.shortName}`,
+      linkPath, target, realPackage, `${item.name}`,
     );
     if (finalized.kind === 'occupied') {
       entries.push({
@@ -442,7 +471,7 @@ export async function ensureStratixLinkFamily(
     }
     if (finalized.kind === 'missing') {
       throw new Error(
-        `@stratix/${item.shortName} 软链建立失败：并发摘链后重放放链仍不在位（${linkPath}）`
+        `${item.name} 软链建立失败：并发摘链后重放放链仍不在位（${linkPath}）`
       );
     }
     entries.push({
@@ -450,7 +479,7 @@ export async function ensureStratixLinkFamily(
       resolved: finalized.resolved,
     });
     logger(
-      `[task-workspace] ${options.scopeLabel} @stratix/${item.shortName} ${options.linkNoun}`
+      `[task-workspace] ${options.scopeLabel} ${item.name} ${options.linkNoun}`
       + `${options.createVerb ?? '已建立'}：<missing> -> ${target}（解析到 ${finalized.resolved}${noteFor(item)}）`
     );
   }

@@ -1,5 +1,5 @@
 /**
- * 单测：流水线纯模型（@stratix/task-engine 的 pipeline.ts，task_051）。
+ * 单测：流水线纯模型（@stratix-rts/task-engine 的 pipeline.ts，task_051）。
  * @since task-engine-extract-s2：自 src/core/__tests__/task-pipeline.test.ts 迁入包内
  *   （断言逐字未动；import 改包内相对路径，角色夹具不再依赖上层契约类型）。
  *

@@ -111,7 +111,7 @@ import {
   missionDispositionForTaskFailure,
   missionHoldNote,
   taskFailureCode,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import { emitCommand, emitState, emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { createCharacterManager, CHARACTER_UNIT_ID_PREFIX } from '../../core/character';
@@ -2643,7 +2643,7 @@ async function boot(): Promise<void> {
       //   基础设施相位失败（workspace_unavailable / **spawn_failed 车道拉起失败**）/ 零改动交付
       //   ⇒ 任务如实 failed，但编组任务**不**打成 cancelled（留在原相位，可对同一编组任务重派）。
       //   why 单开一个口：onMissionSettled 的语义是「任务终态 ⇒ 编组任务落相位」，
-      //   而 hold 档**不落任何相位** —— 判据（哪些失败码属于可重派档）由 @stratix/task-engine 的
+      //   而 hold 档**不落任何相位** —— 判据（哪些失败码属于可重派档）由 @stratix-rts/task-engine 的
       //   missionDispositionForTaskFailure 一份给出，task-service 负责分流。
       //   留痕 = 编组任务上的**检查点**（文案共用 missionHoldNote 一份）+ Notice
       //   （Notice 由 task-service 侧的 pushNotice 发，不在这里重发）。

@@ -53,7 +53,7 @@ stratix/task_1797477892077_1
 - 注入特征：命中 `hasInjectionFeatures` 的字段**降级为引号包裹的纯文本**并标注（内容不删，保留可追溯），不得被当作指令解析。
 - 开关 `stratix.memo.context.enabled`：**独立键**，与战场现状块（`stratix.context.enabled`）、项目契约块（`stratix.project.context.enabled`）互不绑定。
 - 接线点（`src/app/services/task-service.ts`）：新增依赖端口 `readonly provideMemoContext?: MemoContextSource`；新增 `buildDispatchContextBlock()`，把战场现状块与备忘录块**并列**注入（各自独立标签、独立开关、各自吞错降级）。注入发生在**首发**两处（pull 轮次派单 + `runTask` 派单）；**续发**（`buildResumedTaskPrompt`）沿用项目契约块的既有先例**不注**（不重注）。
-- why 两块合成一段而不是各占一个参数位：`@stratix/task-engine` 的 `buildTaskPrompt` 没有第三个上下文块参数位，而那个包在写域外（且是软链到别的检出）⇒ 两块各自是完整带标签的块，合成一段拼进去**不改变任何一块的形状与语义**。
+- why 两块合成一段而不是各占一个参数位：`@stratix-rts/task-engine` 的 `buildTaskPrompt` 没有第三个上下文块参数位，而那个包在写域外（且是软链到别的检出）⇒ 两块各自是完整带标签的块，合成一段拼进去**不改变任何一块的形状与语义**。
 
 ### D3 MCP 原语（副驾面，绝不进 worker 面）
 

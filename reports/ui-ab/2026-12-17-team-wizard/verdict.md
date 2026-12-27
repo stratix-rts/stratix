@@ -18,7 +18,7 @@
 
 - 取证页：`evidence.html` + `evidence.ts`（`?variant=before|after`、`?case=fallback`）
 - 基线副本：`baseline/task-board.ts`
-- dev server：`vite.ab.mjs`（端口 7731；`@stratix/task-engine` 别名指向**本 worktree** 的
+- dev server：`vite.ab.mjs`（端口 7731；`@stratix-rts/task-engine` 别名指向**本 worktree** 的
   `packages/task-engine/src/index.ts` —— node_modules 里那条软链指向另一份检出，在仓外会被 fs.allow 拒）
 - 截图脚本：`capture.mjs`（系统 chromium `/usr/bin/chromium`；playwright 自带浏览器本机没下载）
 - 拼图：`ab-stitch-cjk.py`（显式指定 Noto Sans CJK —— ImageMagick 默认字体渲染中文是空白方块）

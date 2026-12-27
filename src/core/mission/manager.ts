@@ -45,11 +45,11 @@
  *   别的副本的任务既不占本副本的位子，也不被本副本的裁剪顺手丢掉。
  *   归属口径（缺省 ⇒ 默认沙盒）见 core/project/entity-scope.ts（唯一出处）。
  * @since task_201_02 **动态拆解接入**：decomposeMission 一次原子拆解（父子树 + 单位占用
- *   同一次 setState 落库，合同/DAG/物化规则全在 @stratix/task-engine，本文件只做接线）；
+ *   同一次 setState 落库，合同/DAG/物化规则全在 @stratix-rts/task-engine，本文件只做接线）；
  *   completeMission 前置父聚合验收门（@since task_1797194520324_7 起吃 machine.ts 的已结算
  *   裁决版）—— 子任务未全部收尾拒绝 done（未终态的在办子任务 / 审计记录声明但缺失的 child），
  *   **cancelled 算已结算**（合法终态，叫停 ≠ 还在办），新增 children-incomplete 拒绝码。
- *   @since task_1797652285353_5 收敛语义下沉回 `@stratix/task-engine`（cancelled 结算 +
+ *   @since task_1797652285353_5 收敛语义下沉回 `@stratix-rts/task-engine`（cancelled 结算 +
  *   supersededBy 回挂链，判据单源）；machine.ts 裁决版只剩收尾台账兜底，本文件的门不变。
  * @since mission_1796617749310_16 R1 **关单守门端口**：completeMission 在相位守门之前先问
  *   options.completionGuard（由组合根注入；缺省 = 不设守门，行为与此前完全一致）——
@@ -64,7 +64,7 @@
  *   **不挡相位** —— 挡住会把编组任务永远卡在 running，等于打死正常流（见该方法注释）。
  */
 
-import { DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT } from '@stratix/task-engine';
+import { DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT } from '@stratix-rts/task-engine';
 
 /**
  * 血统重评的默认冷却（@since mission_1797347877314_48 · R3）：同一条编组任务两次重评的最小间隔。
@@ -629,7 +629,7 @@ export interface MissionManager {
    * 任一失败（父不存在 / 终态 / 重复拆解 / 非法合同 / DAG / id 冲突 / 容量不足）返回原 state
    * —— 零半棵树、零部分单位占用，失败原因转成 Notice。
    *
-   * specs 复用 `@stratix/task-engine` 的 `MissionDecompositionSpec`；成功返回更新后的
+   * specs 复用 `@stratix-rts/task-engine` 的 `MissionDecompositionSpec`；成功返回更新后的
    * parent（带 decomposition 审计记录）+ 全量 children，失败返回 null。
    *
    * @since task_1796772010500_5 子任务**没传** `units`（spec.unitIds 为 undefined）⇒ 继承父任务的单位
@@ -1500,7 +1500,7 @@ class Manager implements MissionManager {
    * 非法相位走 commit 的既有拒绝路径（Notice + 缺口账本），不静默。
    *
    * @since mission_1798134155778_25 **本方法零改动**（源码考证结论 = 设计内行为）：
-   *   「进待复核要不要带任务凭据」这条规则的判据已落 `@stratix/task-engine` 的
+   *   「进待复核要不要带任务凭据」这条规则的判据已落 `@stratix-rts/task-engine` 的
    *   missionSettleDecision（单一出处），但**放行口径与留痕口径本单逐字不动** ——
    *   既有相位机契约钉住「零挂载 running 编组可落待复核」，既有血统留痕契约钉住
    *   「settle 零噪声留痕」；两条都收紧即打死返修 / 收尾回路。详见
@@ -1965,12 +1965,12 @@ class Manager implements MissionManager {
    *
    * why 判据在包函数、取数与写入在本层：**相位写入权唯一在 core 的 mission manager**
    *   （编组账真相源），而「还有没有别的在办挂载任务」只有**任务账**知道（`state.tasks`）——
-   *   判据本身（哪些码算运营死因、什么算「在办」）由 `@stratix/task-engine` 的
+   *   判据本身（哪些码算运营死因、什么算「在办」）由 `@stratix-rts/task-engine` 的
    *   `missionDeferralDecision` 一份给出，本层不另抄一份。
    *
    * why 第四类（`rate_limited`）也归这一档：**同一种归因**（环境 / 上游容量）⇒ 判据结构、
    *   相位写入路径、留痕纪律全部同路复用（不另起炉灶）。第四类已收编进**包内**名单
-   *   （@since task_1797882798390_22 ⇒ 单一出处回到 `@stratix/task-engine`），
+   *   （@since task_1797882798390_22 ⇒ 单一出处回到 `@stratix-rts/task-engine`），
    *   包内判据原生就认它 ⇒ 本层**不必再补判**。
    *
    * why 不静默：改道成功 / 未改道（还有在跑的兄弟任务）都写一条检查点留痕
@@ -1999,7 +1999,7 @@ class Manager implements MissionManager {
     const siblings = tasks.filter((task) => task.missionId === missionId && task.id !== taskId);
     const blocking = siblings.filter((task) => DEFERRAL_BLOCKING_TASK_STATUSES.has(task.status));
     const otherMountedTaskStatuses = siblings.map((task) => task.status);
-    // 判据 + 相位迁移同源（@stratix/task-engine 的 applyMissionDeferral）：本层不另抄一份。
+    // 判据 + 相位迁移同源（@stratix-rts/task-engine 的 applyMissionDeferral）：本层不另抄一份。
     const applied = applyMissionDeferral(current, {
       failureCode: options.failureCode ?? null,
       otherMountedTaskStatuses,
@@ -2173,7 +2173,7 @@ class Manager implements MissionManager {
    * 拆解不是相位迁移（硬塞成 MissionAction 会把"拆解"混进"相位机"），它一次要写
    * parent + 全量 children + 单位占用投影三样东西，且任何一步失败都必须整条作废。
    *
-   * 为什么合同/DAG/id 规则不在这里重写：那是 @stratix/task-engine 的
+   * 为什么合同/DAG/id 规则不在这里重写：那是 @stratix-rts/task-engine 的
    * validateMissionDecomposition / materializeMissionDecomposition 的职责（task_201_01 交付，
    * 语义来源 LRA split_task 的结构化改造版）—— 本方法只做四件事：
    * 找父 → 对账单位 → 用包校验物化（真实 id 由本 manager 的 createId 生成注入）→ 容量检查后原子写入。

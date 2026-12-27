@@ -3,12 +3,12 @@
 
 背景（2026-12-27 双实证）：
   task_1798317732446_1 —— 验收命令 `npx tsc --noEmit` exit 2：任务工作区缺
-  packages/task-engine/dist 时，@stratix/task-engine 的包解析落到源码
+  packages/task-engine/dist 时，@stratix-rts/task-engine 的包解析落到源码
   packages/task-engine/src/index.ts，越 app 侧 tsconfig rootDir
   （TS6059: File ... is not under 'rootDir'）；父会话在同一工作区补跑
   `npm run build:task-engine` 后同一条 tsc 命令 0 错 —— 死于验收链缺前置构建。
   task_1798319598398_7 —— R2 血统单同样死于裸 `npx tsc --noEmit`：本仓
-  tsconfig.json rootDir=src 且 paths 把 @stratix/task-engine 钉进
+  tsconfig.json rootDir=src 且 paths 把 @stratix-rts/task-engine 钉进
   packages/task-engine/src，裸跑必报 TS6059；权威门禁是 npm run typecheck
   （pretypecheck → sync:dev-fallback → build:task-engine →
   tsc -p tsconfig.typecheck.json，master exit 0 实证）。

@@ -80,7 +80,7 @@ NRestarts 读真值（不再混入 PID）。原始报告：`reports/sac/runs/smo
 2. **run 1（§2.1）的 NRestarts 判定读到的是 MainPID**：`systemctl show --value` 会按自己的规范序重排属性列，按行序解析把 MainPID（4166078→59371）当成了 NRestarts，比对碰巧为真。跑完即发现并修复（改 `Key=Value` 按名解析，弃用 `--value`），新增「列序打乱仍按名对号」回归用例；§2.2 起所有运行均为修正后行为。run 1 的打 tag / 部署 / 重启 / API / active 判定不受该 bug 影响。
 3. **自动回滚链路真机未演练**：需要故意给生产发一个坏版本。改用 stub e2e 全链路覆盖（`release 冒烟红 → 自动回滚 → 回滚冒烟绿` 用例断言：退出码 1、报告含自动回滚段、部署检出真实切回旧 tag、服务重启两次、失败 tag 保留）；真机演练了绿路径三次 + 真实失败 smoke 一次。
 4. **不 push**（任务约束）：master 合并/push 属列车流程；tag 也不 push（refs 本机全域可见即够部署用）。文档注明 push 是发版前置的人工/列车步骤。
-5. **node_modules 来自主检出 `cp -al` 硬链接克隆**（0.6s，未重装依赖）：`@stratix/task-engine` 软链已重指本检出，build fingerprint（57a5f036…）五条门禁自洽。
+5. **node_modules 来自主检出 `cp -al` 硬链接克隆**（0.6s，未重装依赖）：`@stratix-rts/task-engine` 软链已重指本检出，build fingerprint（57a5f036…）五条门禁自洽。
 6. **测试内 tag 排序用 `GIT_COMMITTER_DATE` 钉序**：creatordate 按 unix 秒，同秒创建的两个 tag 排序不稳定，用例以历史时间戳保证「新→旧」确定性。
 
 ## 4. 门禁（五条真实跑，cpu-lock 串行）

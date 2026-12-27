@@ -22,7 +22,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { taskFailureCode } from '@stratix/task-engine';
+import { taskFailureCode } from '@stratix-rts/task-engine';
 
 import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import {

@@ -46,14 +46,14 @@ stratix/task_1797083164388_6
 
 ### 本地包解析说明
 
-首次 `npx tsc --noEmit` 报 `supplementTaskAllowedPaths` 未导出。核实为 worktree 的 `node_modules/@stratix/task-engine` 软链指向主检出。先构建本检出 task-engine；`npm install --no-save --ignore-scripts --package-lock=false ./packages/task-engine` 在 reify 阶段 300 秒超时，随后仅在本 worktree 重建 node_modules 依赖入口链接，并把 `@stratix/task-engine` 单独链接到本检出。未改主检出、依赖声明或 lockfile。
+首次 `npx tsc --noEmit` 报 `supplementTaskAllowedPaths` 未导出。核实为 worktree 的 `node_modules/@stratix-rts/task-engine` 软链指向主检出。先构建本检出 task-engine；`npm install --no-save --ignore-scripts --package-lock=false ./packages/task-engine` 在 reify 阶段 300 秒超时，随后仅在本 worktree 重建 node_modules 依赖入口链接，并把 `@stratix-rts/task-engine` 单独链接到本检出。未改主检出、依赖声明或 lockfile。
 
 ## 最终复跑
 
 - `npx jest packages/task-engine/tests src/stratix-gateway/mcp --silent`：**38 suites / 805 tests 全绿**（含 registry 文档矩阵一致性）。
 - `npx jest --config packages/task-engine/jest.config.cjs --silent --runInBand`：**7 suites / 103 tests 全绿**。
 - `npx jest src/stratix-gateway/service/__tests__/task-path-authorization.test.ts --silent --runInBand`：**1 suite / 3 tests 全绿**，使用真实 git 与真实验证命令。
-- `npx tsc --noEmit`：**0 error**；`readlink -f node_modules/@stratix/task-engine` 确认为本任务 worktree 的 `packages/task-engine`。
+- `npx tsc --noEmit`：**0 error**；`readlink -f node_modules/@stratix-rts/task-engine` 确认为本任务 worktree 的 `packages/task-engine`。
 - `git diff --check`：通过。
 
 ## 交付纪律

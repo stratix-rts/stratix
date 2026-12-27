@@ -2,7 +2,7 @@
 /**
  * task_238：发布启动器 —— 自动驾驶切换 master 后用它替代裸 tsx 启动。
  *
- * 事故（4c093207 发布）：checkout 切新 commit 后直接 tsx，`@stratix/task-engine`
+ * 事故（4c093207 发布）：checkout 切新 commit 后直接 tsx，`@stratix-rts/task-engine`
  * 的 exports 指向 dist，dist 还是旧构建 → 「health 新 commit + 运行包旧代码」。
  * 本启动器把构建与 stale 检查硬编码进启动序列，任一步失败即非零退出、绝不起服务：
  *
@@ -58,7 +58,7 @@
  * task_1797577352866_6（部署守卫缺口）补两道门，缺口事实（2026-12-18 部署实测）：
  *   · 网关主 dist（dist/stratix-gateway，根 tsconfig.json 的 tsc 产物）**既不重建也不校验**：
  *     git checkout 换源码后 dist 还是旧构建（dist 不进 git）⇒ health 报新 commit、运行包旧代码。
- *     门②的指纹只管 @stratix/task-engine 自己的 dist，管不到网关 dist。
+ *     门②的指纹只管 @stratix-rts/task-engine 自己的 dist，管不到网关 dist。
  *   · 部署检出的新 dist 首启要求 node_modules/@stratix 软链族在位，缺失时启动只报
  *     「模块找不到」，没有明确提示 ⇒ 门⑤把它变成一条可读的门。
  *
@@ -100,7 +100,7 @@
  *   · 已知保守项：src/stratix-gateway 下的 README.md / .env.example 之类非 TS 文件也参与对账
  *     （它们不喂 tsc 产物）—— 只改这类文件可能触发一次「重编」提示，重编后即自愈。
  *   · 已知局限：mtime 口径只能抓「源码比 dist 新」；抓不到「dist 由更老源码构建但 mtime 更晚」
- *     （如 dist 是从别处拷来的）。内容级口径是门②那套指纹（目前只覆盖 @stratix/task-engine）。
+ *     （如 dist 是从别处拷来的）。内容级口径是门②那套指纹（目前只覆盖 @stratix-rts/task-engine）。
  *
  * 门⑤的已知局限：只校验 node_modules/@stratix/<短名> **存在**（软链或目录；坏软链算缺失），
  *   不校验软链目标是否指向当前检出的 packages/（部署检出里可能出现指向别处的绝对软链）。
@@ -588,8 +588,10 @@ function requiredScopePackages() {
     } catch {
       continue; // 读不动/坏 JSON：不硬猜，跳过（起不来时另有报错）
     }
-    if (typeof name !== 'string' || !name.startsWith('@stratix/')) continue;
-    required.push({ name, shortName: name.slice('@stratix/'.length), packageDir: dirent.name });
+    // 12-27 发包改名后两 scope 并存：contracts=@stratix、task-engine=@stratix-rts，都进门⑤。
+    const prefix = ['@stratix/', '@stratix-rts/'].find((candidate) => typeof name === 'string' && name.startsWith(candidate));
+    if (typeof name !== 'string' || prefix === undefined) continue;
+    required.push({ name, scope: prefix.slice(0, -1), shortName: name.slice(prefix.length), packageDir: dirent.name });
   }
   required.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return required;
@@ -598,24 +600,23 @@ function requiredScopePackages() {
 function checkScopeLinks() {
   const required = requiredScopePackages();
   if (required.length === 0) {
-    return { ok: true, detail: 'packages 下没有 @stratix/ 前缀的包，软链族检查无事可做' };
+    return { ok: true, detail: 'packages 下没有 @stratix/@stratix-rts/ 前缀的包，软链族检查无事可做' };
   }
-  const scopeDir = path.join(root, 'node_modules', '@stratix');
-  const missing = required.filter((pkg) => !existsSync(path.join(scopeDir, pkg.shortName)));
+  const missing = required.filter((pkg) => !existsSync(path.join(root, 'node_modules', pkg.scope, pkg.shortName)));
   if (missing.length > 0) {
     return {
       ok: false,
-      reason: `缺少 ${missing.length} 个 @stratix 软链：${missing.map((pkg) => pkg.name).join('、')}`,
+      reason: `缺少 ${missing.length} 个 @stratix* 软链：${missing.map((pkg) => pkg.name).join('、')}`,
       fixes: missing.map(
         (pkg) =>
-          `ln -sfn ../../packages/${pkg.packageDir} node_modules/@stratix/${pkg.shortName}` +
+          `ln -sfn ../../packages/${pkg.packageDir} node_modules/${pkg.scope}/${pkg.shortName}` +
           `（${pkg.name} → packages/${pkg.packageDir}；相对链接优先，勿指向检出外的绝对路径）`
       ),
     };
   }
   return {
     ok: true,
-    detail: `${required.length} 个 @stratix 软链在位：${required.map((pkg) => pkg.name).join('、')}`,
+    detail: `${required.length} 个 @stratix* 软链在位：${required.map((pkg) => pkg.name).join('、')}`,
   };
 }
 

@@ -20,7 +20,7 @@
 
 - 取证页：`evidence.html` + `evidence.ts`（`?variant=before|after`）
 - 基线副本：`baseline/team-wizard.ts`
-- dev server：`vite.ab.mjs`（端口 7732；两条别名 —— `@stratix/task-engine` 指向**本 worktree** 的
+- dev server：`vite.ab.mjs`（端口 7732；两条别名 —— `@stratix-rts/task-engine` 指向**本 worktree** 的
   `packages/task-engine/src/index.ts`（node_modules 里那条软链指向**另一份检出**，在仓外会被 fs.allow 拒），
   `@stratix/contracts` 同理指向 `packages/contracts/src/index.ts`（它的入口指向未构建的 `dist/`））
 - 截图脚本：`capture.mjs`（系统 chromium `/usr/bin/chromium`；playwright 自带浏览器本机没下载）

@@ -30,7 +30,7 @@
  *   同一句：专用服务拓扑里这份文件是角色跨重启的事实源。
  */
 
-import { MISSION_PHASES as MISSION_PHASES_FROM_ENGINE } from '@stratix/task-engine';
+import { MISSION_PHASES as MISSION_PHASES_FROM_ENGINE } from '@stratix-rts/task-engine';
 
 // @since task_1798220727984_47：有序管线随档（类型与上限常量单源 = core/mission/mission-pipeline.ts）。
 import {
@@ -69,7 +69,7 @@ import {
 export const WORLD_SNAPSHOT_VERSION = 1;
 
 /** 合法的任务相位词表（快照里出现别的值 = 脏数据，跳过）。
- *  取自 @stratix/task-engine 的唯一出处（@since task_1797009318241_10 增 awaiting_review）
+ *  取自 @stratix-rts/task-engine 的唯一出处（@since task_1797009318241_10 增 awaiting_review）
  *  —— 快照恢复与相位机同一份词表：待复核的任务重启后不会因为"词表里没有"被当成脏数据丢掉。 */
 const MISSION_PHASES: readonly MissionPhase[] = MISSION_PHASES_FROM_ENGINE;
 

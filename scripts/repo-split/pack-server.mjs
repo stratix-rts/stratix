@@ -221,7 +221,7 @@ for (const rel of distFiles) {
 /* ------------------------------------------------------------------ *
  * 2. 运行时依赖推导（闭包里出现的外部 npm 包）
  * ------------------------------------------------------------------ */
-const EMBEDDED_PACKAGE_NAMES = new Set(['@stratix/task-engine', '@stratix/contracts']);
+const EMBEDDED_PACKAGE_NAMES = new Set(['@stratix-rts/task-engine', '@stratix/contracts']);
 const dependencies = {};
 const runtimeFromDevDependency = [];
 for (const [spec, users] of [...external].sort()) {
@@ -457,7 +457,7 @@ Stratix 服务端构建产物的内部包，供 Stratix World 以 devDependency 
 
 - 入口：\`dist/stratix-gateway/index.js\`（\`node dist/stratix-gateway/index.js\` 起独立服务）
 - CLI：\`stratix-service\`（\`node_modules/.bin/stratix-service\`）
-- 内容：服务端归属的编译产物 + 仓内 \`@stratix/contracts\` / \`@stratix/task-engine\` 的产物
+- 内容：服务端归属的编译产物 + 仓内 \`@stratix/contracts\` / \`@stratix-rts/task-engine\` 的产物
 - 打包清单：\`pack-manifest.json\`（逐文件归属 + 交叉归属清单）
 
 本包 \`private: true\`，**不做公开发布**。构建与烟测证据见 \`reports/design/split-m2/build-face.md\`。

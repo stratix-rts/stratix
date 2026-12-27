@@ -4,7 +4,7 @@ import {
   isTerminalPhase,
   type MissionTransition,
   type ParentMissionCompletionDecision,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { MissionView } from '../types';
 
@@ -15,7 +15,7 @@ import {
 } from './settlement';
 
 /**
- * 子任务「已结算」判据（唯一出处：`@stratix/task-engine` 的 isTerminalPhase）。
+ * 子任务「已结算」判据（唯一出处：`@stratix-rts/task-engine` 的 isTerminalPhase）。
  *
  * why 经 machine.ts 转一手而不是各处直接 import：聚合验收门要认「已结算」，双轨合成前提
  * 也要认「已结算」（dualtrack.ts 的终态判定）—— 两处必须吃**同一份**口径，这里就是那份口径。
@@ -48,7 +48,7 @@ export function noteMissionTaskFailure(
  * 父任务聚合验收门（core 的统一口径）。
  *
  * @since task_1797194520324_7 已结算口径统一：子任务「已结算」= 进终态（done / cancelled），
- *   判据只有一份 —— `@stratix/task-engine` 的 `isTerminalPhase`（与 §2.57 双轨合成前提同一份）。
+ *   判据只有一份 —— `@stratix-rts/task-engine` 的 `isTerminalPhase`（与 §2.57 双轨合成前提同一份）。
  *   cancelled 是合法终态（叫停 ≠ 还在办）：此前「只剩 cancelled 挡父门」会让双轨父任务在
  *   `stratix_dualtrack_synthesize` 已成功合成之后**永远卡在 running**（无法落 awaiting_review 收尾）。
  *
@@ -63,7 +63,7 @@ export function noteMissionTaskFailure(
  *
  * @since task_1797652285353_5 **收敛语义下沉回包函数，core 降级为台账兜底层**：cancelled
  *   视为已结算、`supersededBy` 回挂按替代单链收敛 —— 这两份规则现在只活在
- *   `@stratix/task-engine` 的 {@link evaluateParentMissionCompletion} 里（本函数第一步
+ *   `@stratix-rts/task-engine` 的 {@link evaluateParentMissionCompletion} 里（本函数第一步
  *   就吃它），core 不再维护第二份相位口径（旧注释承诺的「不会有第三份口径」重新成立）。
  *   本函数只剩两件事：
  *   1. **挤出兜底**（不变）：包函数点名挡门的 missing child，逐个问持久收尾台账 ——
@@ -153,7 +153,7 @@ export {
   missionSettleEvidenceNote,
   // @since task_1797829722931_18：收割收尾的判据单源（manager 只喂并回计数，不另写相位规则）。
   missionHarvestDecision,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 export type {
   MissionAction,
   MissionDependencyStatus,
@@ -174,4 +174,4 @@ export type {
   MissionDeferralOutcome,
   MissionDeferralResult,
   MissionDeferralResultOutcome,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';

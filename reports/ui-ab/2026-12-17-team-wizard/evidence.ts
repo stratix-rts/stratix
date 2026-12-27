@@ -12,7 +12,7 @@
  *   两边用**同一份**夹具，差异只来自代码版本。
  */
 
-import { createMission } from '@stratix/task-engine';
+import { createMission } from '@stratix-rts/task-engine';
 
 import { installLayerTokens } from '/src/hud/theme/layer-tokens';
 import { TeamWizardRequestError } from '/src/hud/components/team-wizard/team-wizard-port';

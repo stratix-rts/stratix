@@ -11,7 +11,7 @@ import {
   type MissionDecompositionSpec,
   type MissionPhase,
   type MissionView,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 const PARENT_ID = 'mission_parent';
 

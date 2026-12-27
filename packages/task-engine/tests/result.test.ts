@@ -13,7 +13,7 @@ import {
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
   ZERO_CHANGE_FAILURE_CODE,
   type TaskResultEnvelope,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 describe('task result envelope', () => {
   it('keeps the complete envelope field shape', () => {

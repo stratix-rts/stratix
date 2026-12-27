@@ -77,7 +77,7 @@ typecheck 与 jest 在此版本下全绿，见 §4）。`git status --short` 与
 
 | # | 位置 | 修复点 |
 |---|---|---|
-| ① | `mission.ts:54` | 终态口径取 `@stratix/task-engine` 的 `isTerminalTaskStatus` **同一份**（不抄第二份判定） |
+| ① | `mission.ts:54` | 终态口径取 `@stratix-rts/task-engine` 的 `isTerminalTaskStatus` **同一份**（不抄第二份判定） |
 | ② | `mission.ts:1273-1288` | 新增 `mountedTaskState(world, missionId)`：按 `task.missionId === missionId` 取挂载任务，滤掉终态 ⇒ `active` 列表。判据落工具层（core 的相位机不认识「挂载任务」这件事，core 零 IO 铁律） |
 | ③ | `mission.ts:1392-1394` | 分支裁决：`releasable = phase ∈ {running, awaiting_review}`；`abandoning = gateBlocked || (releasable && mounted.active.length === 0)` |
 | ④ | `mission.ts:1400-1410` | **零派发拒绝**：挂载没收尾 ⇒ 抛 `illegal_transition` 且**一条命令都不发**（旧路径发 `mission.remove` 在 running/awaiting_review 上注定被 core 的 `canRemoveMission` 拒，还多一条说不到真因的噪音 Notice） |

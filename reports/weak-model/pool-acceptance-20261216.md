@@ -196,7 +196,7 @@ Time:        11.586 s
   - 未 push、未开 PR、未 merge、未改分支（HEAD 始终 `1a52e42a`，分支始终 `stratix/task_1797391388263_3`）。
   - **仓库内只写了本报告一个文件**（写前 `git status --porcelain` = 0 行；探针脚本与回执全在 `/tmp/stratix-probe/`，仓库外）。
   - 活实例只做只读调用：`usage_list` / `world_snapshot` / `capability_get` / 一次被守门拒的 `dispatch_policy_get`；**未接管 driver、未创建角色、未改策略与登记表**。
-  - 未在仓库内构建任何产物（task-engine 未构建；探针用 tsconfig `paths` 把 `@stratix/task-engine` 重定向到 **worktree 内**的 `packages/task-engine/src/index.ts` 源码，避开 worktree 里那条悬空的 `src/node_modules/@stratix/task-engine` 软链，全程零写入）。
+  - 未在仓库内构建任何产物（task-engine 未构建；探针用 tsconfig `paths` 把 `@stratix-rts/task-engine` 重定向到 **worktree 内**的 `packages/task-engine/src/index.ts` 源码，避开 worktree 里那条悬空的 `src/node_modules/@stratix-rts/task-engine` 软链，全程零写入）。
   - 只跑 5 个定向套件、`maxWorkers=1`；未跑全量 jest、未跑全量 lint（资源纪律）。
   - 探针实例用完即删：临时 dataDir 已清、端口已释放、**无残留子进程**。
 

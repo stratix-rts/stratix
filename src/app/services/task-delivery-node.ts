@@ -27,7 +27,7 @@ import {
   excludePresetPaths,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
   selectSideEffectExemptPaths,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import {
   auditDeliverySize,

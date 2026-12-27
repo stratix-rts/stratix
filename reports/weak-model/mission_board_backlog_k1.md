@@ -31,7 +31,7 @@
 
 ### `src/hud/panels/task-board-catalog.ts`（追加；`git diff --numstat` = +166 / −1）
 
-- 第 10–22 行：既有的一行 `import { deriveGoalTitle, GOAL_TITLE_MAX } from '@stratix/task-engine';` 扩成多行，**原有两个名字原样保留**，追加 `compareMissionReadiness`、`DEFAULT_MISSION_WIP_LIMIT`、`missionPriorityOf`、`resolveMissionDependencies`、`scopeOf`、`shortMissionId`、`type MissionDependencyStatus`、`type MissionPriority`、`type MissionView`（那 1 行删除就是它，见「偏差」1）。
+- 第 10–22 行：既有的一行 `import { deriveGoalTitle, GOAL_TITLE_MAX } from '@stratix-rts/task-engine';` 扩成多行，**原有两个名字原样保留**，追加 `compareMissionReadiness`、`DEFAULT_MISSION_WIP_LIMIT`、`missionPriorityOf`、`resolveMissionDependencies`、`scopeOf`、`shortMissionId`、`type MissionDependencyStatus`、`type MissionPriority`、`type MissionView`（那 1 行删除就是它，见「偏差」1）。
 - 其余全是文件尾追加（第 323–473 行）：
   - `MISSION_BACKLOG_COLLAPSE_AT = 10`（:323）、`MissionBacklogPhase`（:325）、`MissionBacklogRow`（:327）、`MissionBacklogModel`（:346），字段与合同逐条对齐。
   - `resolveMissionBacklog`（:398）：作用域 = `scopeOf(mission.instanceId) === scopeOf(state.activeInstanceId)`（缺省都算默认副本）；行 = pending / draft，`.sort(compareMissionReadiness)`；`blockedBy` = `resolveMissionDependencies(mission, scoped)` 里未满足的，draft 照算；`inProgress` = confirmed + running；`atWipLimit = inProgress >= limit`；在制已满时 rows 照给全。
@@ -41,7 +41,7 @@
 
 ### `src/hud/__tests__/task-board-catalog-backlog.test.ts`（新，521 行，`@jest-environment node`）
 
-夹具全部经 `@stratix/task-engine` 的 `createMission` / `applyMissionAction` 产出（pending → confirmed → running → done 走状态机，不手写违反状态机的对象）；只有「降级数据」用例用 `as unknown as WorldState` 表达运行时的脏形状（那正是被测的东西）。
+夹具全部经 `@stratix-rts/task-engine` 的 `createMission` / `applyMissionAction` 产出（pending → confirmed → running → done 走状态机，不手写违反状态机的对象）；只有「降级数据」用例用 `as unknown as WorldState` 表达运行时的脏形状（那正是被测的东西）。
 
 ## 二、用例清单（33 个 test 块，`test.each` ×4 ⇒ 36 条，全过）
 
@@ -113,7 +113,7 @@
 
 ## 五、偏差与自裁（留给父会话裁决）
 
-1. **「只追加、其余一个字符都不要动」 vs 要从 `@stratix/task-engine` 拿新符号。** 做法：把第 10 行那条 import 扩成多行（+9 个名字，原 2 个名字不动）。理由：同一模块再写第二条 import 会被 `import/no-duplicates`（`plugin:import/recommended`，`--max-warnings 0`）判红；绕道 `../../core/mission/*` 转发模块会改掉派单点名的「HUD 复用 task-engine 纯函数」口径，而且 `scopeOf`、`MissionDependencyStatus`、`MissionPriority` 那边没有。除这一行外文件原有字符逐字未动。
+1. **「只追加、其余一个字符都不要动」 vs 要从 `@stratix-rts/task-engine` 拿新符号。** 做法：把第 10 行那条 import 扩成多行（+9 个名字，原 2 个名字不动）。理由：同一模块再写第二条 import 会被 `import/no-duplicates`（`plugin:import/recommended`，`--max-warnings 0`）判红；绕道 `../../core/mission/*` 转发模块会改掉派单点名的「HUD 复用 task-engine 纯函数」口径，而且 `scopeOf`、`MissionDependencyStatus`、`MissionPriority` 那边没有。除这一行外文件原有字符逐字未动。
 2. **条款 6 要把 `limit` 纳入签名，但合同声明的 `missionBacklogSignature(state)` 没有 limit 入参。** 做法：加可选第二参 `limit: number = DEFAULT_MISSION_WIP_LIMIT`。只传 `state` 的调用形态不变，签名仍向后兼容。
 3. **条款 6 的字段清单没有 `title` / `createdAt`。** 做法：在清单字段之后追加这两个（放条目末位）。理由：行上要画的就是标题，`renameMission` 能改 pending 编组任务的标题 —— 不进签名就是改了名不重画；创建时间决定同优先级内的先后。brief 全文按合同不进。属于超集：合同点名的三种情形全部满足。
 4. **「dependsOn 满足情况」的编码。** 做法：只列**未满足**依赖的 id（= 行上 `blockedBy` 画的那几条），不是每条依赖一个 0/1。理由：已满足的依赖不出现在行上，换一条已满足的不该重画；挡路的换了一条必须重画（有用例钉住）。

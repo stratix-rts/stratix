@@ -13,7 +13,7 @@
  *   ③ 真失败（worker 跑了活但失败）：连坐语义**零变更**（failed + 编组任务照旧收尾）。
  */
 
-import { missionDispositionForTaskFailure, taskFailureCode } from '@stratix/task-engine';
+import { missionDispositionForTaskFailure, taskFailureCode } from '@stratix-rts/task-engine';
 
 import { resetBus } from '../../../core/bus';
 import { createSessionManager, type SessionEvent } from '../../../core/session';

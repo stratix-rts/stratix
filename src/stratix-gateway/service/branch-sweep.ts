@@ -26,7 +26,7 @@ import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
 
-import { isTerminalPhase, type MissionPhase } from '@stratix/task-engine';
+import { isTerminalPhase, type MissionPhase } from '@stratix-rts/task-engine';
 
 import {
   readTaskWorkspaceRegistry,

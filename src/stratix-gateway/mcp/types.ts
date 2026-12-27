@@ -17,7 +17,7 @@ import type {
   EvalOptimizeLoopState,
   TaskResultService,
 } from '@stratix/contracts';
-import type { ExecutionSiteState } from '@stratix/task-engine';
+import type { ExecutionSiteState } from '@stratix-rts/task-engine';
 
 import type {
   AtlasAgentMoveInput,

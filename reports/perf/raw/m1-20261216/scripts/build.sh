@@ -15,9 +15,9 @@ stage() { # <dir>
   cp -a "$W/src" "$1/src"
   cp -a "$W/package.json" "$W/tsconfig.json" "$W/tsconfig.build.json" "$1/"
   ln -sfn /home/hotjp/Work/stratix-autopilot/node_modules "$1/node_modules"
-  # worktree 的 src/node_modules/@stratix/task-engine 指向未构建的 packages/task-engine
+  # worktree 的 src/node_modules/@stratix-rts/task-engine 指向未构建的 packages/task-engine
   # → 改指已构建的同名包（磁盘量级参照用的 node_modules 也在同一路径下）
-  ln -sfn /home/hotjp/Work/stratix-autopilot/packages/task-engine "$1/src/node_modules/@stratix/task-engine"
+  ln -sfn /home/hotjp/Work/stratix-autopilot/packages/task-engine "$1/src/node_modules/@stratix-rts/task-engine"
 }
 
 for v in a b c; do stage "$ROOT/build-$v"; done

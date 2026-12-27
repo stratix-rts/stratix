@@ -79,7 +79,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 | 三仓共享（server + World + contracts） | `typescript`、`jest`、`ts-jest`、`@types/jest`、`@types/node` | 5 |
 | server + World 共享 | `express`、`@types/express`、`cors`、`@types/cors`、`fs-extra`、`@types/fs-extra`、`ws`、`@types/ws`、`electron`、`tsc-alias`、`better-sqlite3`、`@types/better-sqlite3`、`@jest/globals`、`eslint`、`@typescript-eslint/parser`、`@typescript-eslint/eslint-plugin`、`eslint-plugin-import`、`eslint-import-resolver-typescript` | 19 |
 | contracts + server 共享 | `mitt` | 1 |
-| contracts 三仓传递 | `@stratix/task-engine` | 1 |
+| contracts 三仓传递 | `@stratix-rts/task-engine` | 1 |
 | World + 跨仓 golden frames | `pixelmatch`、`@types/pixelmatch`、`pngjs` | 3 |
 
 **共享依赖一律去掉 `^` 改精确钉版**，理由见 §4.1。
@@ -101,7 +101,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 | `@langchain/openai` | `^1.3.0` | ✔ | — | — | agent-platform 5 处。 |
 | `@modelcontextprotocol/sdk` | `^1.29.0` | — | — | — | **全仓零 import**：MCP 由 `src/stratix-gateway/mcp/` 自研 JSON-RPC 实现。两仓均不装，建议随拆仓单从根依赖删除（附录 B 有全仓扫描命令）。 |
 | `@noble/ed25519` | `^3.1.0` | ✔ | — | — | `src/stratix-gateway/openclaw/ServerDeviceIdentityManager.ts` 1 处（设备身份签名，服务端语义）。 |
-| `@stratix/task-engine` | `file:packages/task-engine` | ✔ `0.1.0` | ✔ `0.1.0` | ✔ `0.1.0` | 144 处（server 101 / World 6 / contracts 25 / task-engine 包内 12）。三方都依赖：源码留 server 并发包，contracts 精确依赖它，World 精确消费。发包后 `file:` 改 registry 精确版。详见 §5。 |
+| `@stratix-rts/task-engine` | `file:packages/task-engine` | ✔ `0.1.0` | ✔ `0.1.0` | ✔ `0.1.0` | 144 处（server 101 / World 6 / contracts 25 / task-engine 包内 12）。三方都依赖：源码留 server 并发包，contracts 精确依赖它，World 精确消费。发包后 `file:` 改 registry 精确版。详见 §5。 |
 | `@types/handlebars` | `^4.1.0` | ✔(dev) | — | — | handlebars 的类型；handlebars 仅 server 用 2 处。**顺带修正**：现状误放在 `dependencies`，草案统一归 `devDependencies`。 |
 | `@types/lodash-es` | `^4.17.12` | — | — | — | `lodash-es` 零 import（0 处），类型包同样零引用。与 `lodash-es` 同批删除。 |
 | `axios` | `^1.13.5` | ✔ | — | — | server 7 处 + `tests/stratix-openclaw-adapter/adapters.test.ts` 1 处（PLAN 明确留 server）。 |
@@ -191,7 +191,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 | 方案 | 结论 | 理由 |
 |---|---|---|
 | workspace 根（npm workspaces / pnpm workspace） | **否决** | 拆仓的物理目标是 filter-repo 拆成两个独立仓库、各自独立 CI 与独立发布（PLAN 阶段 2/3）。workspace 要求两仓仍在同一 `node_modules` 树里，与「双仓独立发布 + 独立 lockfile」直接冲突；也会让 §4.1 的精确钉版失去意义（workspace 协议下版本由根统一解算）。 |
-| 提升为 peerDependencies | **仅用于插件边界** | peer 的语义是「宿主提供、插件声明期望范围」。两仓是应用而非插件宿主，把共享依赖写成 peer 会把版本责任推给不存在的宿主。跨仓共享的机制是 **npm 包**（`@stratix/contracts`、`@stratix/task-engine`），而不是 workspace 协议。peer 只保留给 `plugins/dsh-bridge` 这类真正的插件包。 |
+| 提升为 peerDependencies | **仅用于插件边界** | peer 的语义是「宿主提供、插件声明期望范围」。两仓是应用而非插件宿主，把共享依赖写成 peer 会把版本责任推给不存在的宿主。跨仓共享的机制是 **npm 包**（`@stratix/contracts`、`@stratix-rts/task-engine`），而不是 workspace 协议。peer 只保留给 `plugins/dsh-bridge` 这类真正的插件包。 |
 | 精确钉版（dependencies） | **采纳** | 共享依赖进各自 `dependencies` / `devDependencies`，版本写死。 |
 
 ### 4.3 共享依赖逐条钉版表
@@ -225,7 +225,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 | `@types/pixelmatch` | World + 跨仓 | `^5.2.0` | `5.2.6` | 精确 `5.2.6` | 同上。 |
 | `pngjs` | World + 跨仓 | `^7.0.0` | `7.0.0` | 精确 `7.0.0` | 同上。 |
 | `mitt` | contracts + server | `^3.0.1` | `3.0.1` | 精确 `3.0.1` | contracts 的 `core/bus.ts` 运行时依赖；server 侧事件总线必须与契约包同版。 |
-| `@stratix/task-engine` | 三仓 | `file:packages/task-engine` | `0.1.0` | 精确 `0.1.0`（registry） | 见 §5。 |
+| `@stratix-rts/task-engine` | 三仓 | `file:packages/task-engine` | `0.1.0` | 精确 `0.1.0`（registry） | 见 §5。 |
 
 ### 4.4 版本一致性门（CI 强制）
 
@@ -236,23 +236,23 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 3. 任一不一致 → 退出码非 0，CI 失败，错误信息直接打印「依赖 X：server=a，World=b」。
 4. 同时校验 `.nvmrc` / `.mise.toml` / `LICENSE` 三件在两仓一致（PLAN 阶段 1「根配置」明确要求）。
 
-## 5. `@stratix/contracts` 与 `@stratix/task-engine` 的相互依赖声明
+## 5. `@stratix/contracts` 与 `@stratix-rts/task-engine` 的相互依赖声明
 
 ### 5.1 现状事实（可复核）
 
 | 事实 | 证据 |
 |---|---|
-| `@stratix/task-engine` 当前 `private: true`，**不可发布** | `packages/task-engine/package.json` 第 4 行 |
-| `@stratix/task-engine` 运行时**零依赖** | `git grep "from '" -- packages/task-engine/src` 只命中相对路径 |
-| `@stratix/task-engine` 的 4 个 devDep 与根**完全同版** | jest `^29.7.0` / ts-jest `^29.4.6` / @types/jest `^29.5.14` / typescript `^5.3.3` |
-| contracts → task-engine **单向依赖** | `src/core/types.ts`（contracts）从 `@stratix/task-engine` import 22 个类型符号并 re-export `MAX_SELECTION_SIZE` |
+| `@stratix-rts/task-engine` 当前 `private: true`，**不可发布** | `packages/task-engine/package.json` 第 4 行 |
+| `@stratix-rts/task-engine` 运行时**零依赖** | `git grep "from '" -- packages/task-engine/src` 只命中相对路径 |
+| `@stratix-rts/task-engine` 的 4 个 devDep 与根**完全同版** | jest `^29.7.0` / ts-jest `^29.4.6` / @types/jest `^29.5.14` / typescript `^5.3.3` |
+| contracts → task-engine **单向依赖** | `src/core/types.ts`（contracts）从 `@stratix-rts/task-engine` import 22 个类型符号并 re-export `MAX_SELECTION_SIZE` |
 | task-engine → contracts **无依赖** | task-engine 源码无任何外部 import |
 | contracts 内部依赖 | `src/core/bus.ts` import `mitt`（运行时）；`src/architecture/{command-parity,law-scanner}.ts` import `typescript`（构建期 AST 扫描，公开签名不泄漏 `ts.` 类型，可作 devDep） |
 | contracts 内部有路径别名 | `src/stratix-gateway/api/websocket/world-sync/protocol.ts:26` 为 `import type {…} from '@/core/types'` → **打包时必须改写为相对路径或包内路径**，否则 `npm pack` 产物的 `.d.ts` 指向不存在的别名 |
 
 ### 5.2 逐条声明
 
-**A. `@stratix/task-engine`（包）**
+**A. `@stratix-rts/task-engine`（包）**
 
 | 字段 | 取值 | 理由 |
 |---|---|---|
@@ -268,7 +268,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 
 | 字段 | 取值 | 理由 |
 |---|---|---|
-| `dependencies` | `{"@stratix/task-engine": "0.1.0", "mitt": "3.0.1"}` | ① task-engine：contracts 的 `.d.ts` 直接 re-export 其类型，消费方装 contracts 即自动获得 task-engine，**精确钉版**（禁 `^`）防止类型面漂移无声进入契约；② mitt：`core/bus.ts` 的运行时 import，必须随包发布。 |
+| `dependencies` | `{"@stratix-rts/task-engine": "0.1.0", "mitt": "3.0.1"}` | ① task-engine：contracts 的 `.d.ts` 直接 re-export 其类型，消费方装 contracts 即自动获得 task-engine，**精确钉版**（禁 `^`）防止类型面漂移无声进入契约；② mitt：`core/bus.ts` 的运行时 import，必须随包发布。 |
 | `peerDependencies` | **空** | contracts 是被依赖方，不是宿主。 |
 | `devDependencies` | `typescript 5.9.3`、`@types/node 20.19.33`、`jest 29.7.0`、`ts-jest 29.4.6`、`@types/jest 29.5.14` | 构建期（TS 编译器 API 扫 AST）+ 包内 3 个测试文件（`architecture-laws.test.ts`、`command-parity.test.ts`、`protocol.test.ts`）。 |
 | 打包前置条件 | ① 消除 `@/*` 别名（protocol.ts 的 `@/core/types` 改为相对路径）；② 排除 `src/electron`、`src/hud`、`src/world` 等 World 侧文件；③ `npm pack` 后安装烟测 | PLAN「包的边界」：contracts 不得 import Electron / DOM / Phaser / Express / SQLite / Node IO。 |
@@ -278,7 +278,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 | 字段 | 取值 | 理由 |
 |---|---|---|
 | `dependencies["@stratix/contracts"]` | 精确钉版（如 `"0.1.0"`） | 不用 caret；不用 `workspace:*`（双仓物理分离后 workspace 协议不可用）。 |
-| `dependencies["@stratix/task-engine"]` | 精确钉版 `"0.1.0"` | 即使 contracts 会传递带来，显式声明可避免幽灵依赖，且 World 的 HUD 直接 import task-engine 类型（6 处）。 |
+| `dependencies["@stratix-rts/task-engine"]` | 精确钉版 `"0.1.0"` | 即使 contracts 会传递带来，显式声明可避免幽灵依赖，且 World 的 HUD 直接 import task-engine 类型（6 处）。 |
 | `peerDependencies` | **不设** | 两仓是应用，不是插件宿主。 |
 
 ### 5.3 为什么不用 peerDependencies 表达这层关系
@@ -293,7 +293,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 ### 5.4 发布与消费顺序（PLAN 阶段 4，本单只声明不执行）
 
 ```
-@stratix/task-engine (0.1.0)  →  @stratix/contracts (0.1.0)  →  server  →  World
+@stratix-rts/task-engine (0.1.0)  →  @stratix/contracts (0.1.0)  →  server  →  World
 ```
 
 1. server 仓先发 task-engine（RC → 正式版），跑通包内测试 + `npm pack` 安装烟测；
@@ -312,7 +312,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 | 公共编译口径 | `tsconfig.json`（target ES2020 / module CommonJS / strict / `paths: {"@/*":["src/*"]}`） | server 持 `tsconfig.base.json`，两仓各自 extend | 公共口径改动（strict、target）由 server 单方决定并通知；World 只允许在**新增**独立 tsconfig 里加严，不得反向放宽。 |
 | server 构建 | `tsconfig.build.json`（target ES2020 + CommonJS + declarationMap，outDir `../dist`） | server | — |
 | World 构建 | `tsconfig.app.json`（extends tsconfig.json，module ESNext + moduleResolution bundler + noEmit）、`tsconfig.electron.json`（target ES2022 + commonjs） | World | World 的 module 体系与 server 不同属正常，不算冲突。 |
-| 测试编译 | `tsconfig.test.json`（extends tsconfig.json，`types:["jest","node"]`，paths 含 `@stratix/task-engine` → `packages/task-engine/src/index.ts`，allowJs 编译 pixelfx ESM） | 两仓各持一份，**改动必须同批** | 拆仓后 `@stratix/task-engine` 的 path 映射改为指向 npm 包（或 `node_modules`），不再是仓库内相对路径。 |
+| 测试编译 | `tsconfig.test.json`（extends tsconfig.json，`types:["jest","node"]`，paths 含 `@stratix-rts/task-engine` → `packages/task-engine/src/index.ts`，allowJs 编译 pixelfx ESM） | 两仓各持一份，**改动必须同批** | 拆仓后 `@stratix-rts/task-engine` 的 path 映射改为指向 npm 包（或 `node_modules`），不再是仓库内相对路径。 |
 | task-engine | `packages/task-engine/tsconfig.json` + `tsconfig.esm.json` | task-engine 包自带 | 与根同版 TS，改版时随包走。 |
 | **已存在的不一致** | `plugins/dsh-bridge/package.json`：`typescript ^5.9.3`、`@types/node ^20.19.43`；根是 `^5.3.3`、`^20.19.33` | — | 这是仓内「子包版本漂移」的**先例**：双仓前必须统一，否则一致性门一上线就红。 |
 
@@ -323,7 +323,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 | 项 | 现在从哪读 | 拆后谁说了算 | 不一致时怎么裁 |
 |---|---|---|---|
 | 版本 | 根 `jest ^29.7.0`、`ts-jest ^29.4.6`、`@types/jest ^29.5.14`、`@jest/globals ^29.7.0`、`jest-environment-jsdom ^29.7.0`（未使用） | server（三仓共享） | 四件套 + `@jest/globals` 版本一致性门强制相等；不一致以 server 为准，World 跟升。 |
-| 配置 | 根 `jest.config.js`：`roots:['<rootDir>/tests','<rootDir>/src','<rootDir>/packages/task-engine/tests']`、`testEnvironment:'node'`、`maxWorkers: CI 50% / 本地 2`、`testTimeout 15000`、transform `ts-jest` + `tsconfig.test.json`、moduleNameMapper 把 `@stratix/task-engine` 映射到源码 | 三份配置：server / World / task-engine 自带 | 拆仓后根 `jest.config.js` **不再跨包**：task-engine 移到 `packages/`（仍在 server 仓）但发包后其测试随包走（`jest.config.cjs` 已独立存在）；server 与 World 各建一份。 |
+| 配置 | 根 `jest.config.js`：`roots:['<rootDir>/tests','<rootDir>/src','<rootDir>/packages/task-engine/tests']`、`testEnvironment:'node'`、`maxWorkers: CI 50% / 本地 2`、`testTimeout 15000`、transform `ts-jest` + `tsconfig.test.json`、moduleNameMapper 把 `@stratix-rts/task-engine` 映射到源码 | 三份配置：server / World / task-engine 自带 | 拆仓后根 `jest.config.js` **不再跨包**：task-engine 移到 `packages/`（仍在 server 仓）但发包后其测试随包走（`jest.config.cjs` 已独立存在）；server 与 World 各建一份。 |
 | 运行器资源 | `maxWorkers` 已限（CI 50% / 本地 2） | 两仓各自设置 | 保持现状；两仓并行跑时由 CI 调度器统一限流，避免 CPU 满载。 |
 | `jest-environment-jsdom` | 未被引用（当前 `testEnvironment:'node'`） | 不装 | World 迁 DOM 测试时再引入，届时与 jest 同批钉版。 |
 
@@ -372,7 +372,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
     "@langchain/openai": "^1.3.0",
     "@noble/ed25519": "^3.1.0",
     "@stratix/contracts": "0.1.0",
-    "@stratix/task-engine": "0.1.0",
+    "@stratix-rts/task-engine": "0.1.0",
     "axios": "^1.13.5",
     "chokidar": "^3.6.0",
     "cors": "2.8.6",
@@ -422,7 +422,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 
 要点：
 - 新增 `@stratix/contracts 0.1.0`（新包）。
-- `@stratix/task-engine` 从 `file:packages/task-engine` 改为 registry 精确版 `0.1.0`。
+- `@stratix-rts/task-engine` 从 `file:packages/task-engine` 改为 registry 精确版 `0.1.0`。
 - 新增 `js-yaml ^4.3.2`：`scripts/generate-agency-agents-json.ts:14` 直接 `import * as yaml from 'js-yaml'`，但 `js-yaml` **从未在根 `package.json` 声明**，当前靠传递依赖提升到根 `node_modules` 才可用（幽灵依赖）。干净 `npm ci` 环境需显式声明。
 - `@types/handlebars` 从 `dependencies` 移入 `devDependencies`（类型包不该进生产依赖）。
 - 删除：`@modelcontextprotocol/sdk`、`@types/lodash-es`、`highlight.js`、`http-proxy-middleware`、`lodash-es`、`lowdb`、`marked-highlight`、`module-alias`、`phaser`、`tsconfig-paths`、`vue`、`@electron/rebuild`、`@vue/test-utils`、`concurrently`、`jest-environment-jsdom`、`@playwright/test`、`@types/pixelmatch`、`pixelmatch`、`pngjs`、`@vitejs/plugin-vue`、`esbuild`、`electron-builder`、`vite`、`dompurify`、`marked`、`@jest/globals`（World 侧，但 server 也留一份，见下）、`better-sqlite3` 的 World 归属部分由 World 仓各自持有。
@@ -433,7 +433,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 {
   "dependencies": {
     "@stratix/contracts": "0.1.0",
-    "@stratix/task-engine": "0.1.0",
+    "@stratix-rts/task-engine": "0.1.0",
     "dompurify": "^3.4.17",
     "marked": "^15.0.12",
     "phaser": "^3.90.0",
@@ -512,7 +512,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
     "README.md"
   ],
   "dependencies": {
-    "@stratix/task-engine": "0.1.0",
+    "@stratix-rts/task-engine": "0.1.0",
     "mitt": "3.0.1"
   },
   "devDependencies": {
@@ -548,7 +548,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 | 1 | **幽灵依赖**：`js-yaml`、`jsdom`、`playwright` 被直接 import 但从未在根 `package.json` 声明，靠传递依赖提升解析 | `scripts/generate-agency-agents-json.ts:14`、`src/hud/__tests__/task-board-real-data.test.ts:11`、4 个 `e2e-tests/*.e2e.mjs` | 拆仓后各仓独立 `npm ci`，传递依赖树不同 ⇒ 干净环境下直接跑不起来 | 本单已在 §7 草案中显式补声明（server: `js-yaml`；World: `jsdom`、`@types/jsdom`、`playwright`） |
 | 2 | `@types/node@20` vs 运行时 Node 23.11.1 | `src/app/services/cli-transport/openclaw-session-events.ts:214`、`src/stratix-gateway/service/__tests__/character-write-through-disk-sync.test.ts:34` 的注释自承缺口 | 新 Node API（如 `node:sqlite`）无类型，测试要手写形状收窄 | 升 `@types/node` 到 `^22`/`^23` 单独开单，同批验证 jest 29 / ts-jest 29 / esbuild |
 | 3 | 子包版本漂移先例 | `plugins/dsh-bridge/package.json`：`typescript ^5.9.3`、`@types/node ^20.19.43` ≠ 根 `^5.3.3`/`^20.19.33` | 一致性门一上线即红 | 拆仓前先统一插件依赖版本 |
-| 4 | `@stratix/task-engine` 仍带 `private: true` | `packages/task-engine/package.json` | npm publish 被拒 → contracts 无法依赖已发布版本 | 发包前删 `private`，并跑 `npm pack` 烟测 + dist manifest 校验 |
+| 4 | `@stratix-rts/task-engine` 仍带 `private: true` | `packages/task-engine/package.json` | npm publish 被拒 → contracts 无法依赖已发布版本 | 发包前删 `private`，并跑 `npm pack` 烟测 + dist manifest 校验 |
 | 5 | contracts 包内路径别名 | `world-sync/protocol.ts:26` 用 `@/core/types` | `npm pack` 后 `.d.ts` 指向不存在的别名，消费方编译失败 | 发包前改写为相对路径或包内路径，并加 `npm pack` 安装烟测 |
 | 6 | `vue` 的 peer 耦合与孤儿组件 | `@vitejs/plugin-vue` peer 要求 `vue ^3.2.25`；`src/stratix-nocodb/NocoDBViewer.vue` 无 import 点且依赖已删除的组件 | World 被迫带一个 Vue 运行时（生产体积）；server 留 Vue 2 时代组件却无人编译 | World 保留 vue；server 的孤儿组件随 nocodb 模块归档时删除，届时复核 plugin-vue 是否还需保留 |
 | 7 | World 测试夹具依赖 express | 3 个 World 测试 + 2 个 e2e 起 express 服务 | World 必须带 express（devDep） | 若按 PLAN 把这些测试改为跨仓 e2e，World 可去掉 express devDep（届时需重跑版本一致性门） |
@@ -573,7 +573,7 @@ git grep -I -n -F "<DEP>" -- '*.json' '*.cjs' 'jest.config.js' '.eslintrc.cjs' \
 | 7 | `@langchain/openai` | 5 | server 5 |
 | 8 | `@modelcontextprotocol/sdk` | 0 | — |
 | 9 | `@noble/ed25519` | 1 | server 1 |
-| 10 | `@stratix/task-engine` | 144 | server 101 / World 6 / contracts 25 / task-engine 包内 12 |
+| 10 | `@stratix-rts/task-engine` | 144 | server 101 / World 6 / contracts 25 / task-engine 包内 12 |
 | 11 | `@types/handlebars` | 2 | server 2 |
 | 12 | `@types/lodash-es` | 0 | — |
 | 13 | `axios` | 8 | server 7 / tests 1 |

@@ -249,12 +249,12 @@ Tests:       4 failed, 42 passed, 46 total
    故本地模式的 hold 档从「只有 Notice」变成「检查点 + Notice」。
 3. **`hold` 档在本地模式下由 task-service 侧发 Notice、组合根侧写检查点**：两处留痕分属不同进程
    边界（组合根不 import 网关层，避免把 service 模块拖进渲染 bundle）；文案同源（`missionHoldNote`）。
-4. **`missionHoldNote` 是新增对外导出符号**（`@stratix/task-engine`）：包内走 `export *`，
+4. **`missionHoldNote` 是新增对外导出符号**（`@stratix-rts/task-engine`）：包内走 `export *`，
    未改任何既有导出名（只多一个）。若父会话要求导出符号集逐名不变，需先裁决这一条。
 5. **本单不在真机上派单**：§6 的步骤与预期现象是写给父会话发版后执行的；本单的真机证据只到
    §1 的两单现场（`task-artifacts/*/session.log`）。
 6. **worktree 的 `node_modules` 软链**：本 worktree 的 `node_modules` 原是指向主检出的软链，
-   导致 `tsc` 读到**主检出**的陈旧 `@stratix/task-engine` dist（`missionHoldNote` 报「无此导出」、
+   导致 `tsc` 读到**主检出**的陈旧 `@stratix-rts/task-engine` dist（`missionHoldNote` 报「无此导出」、
    `wake-ticket` 一族报「无此导出」）。本单把 worktree 的 `node_modules` 换成「逐项软链回主检出 +
    `@stratix/*` 指向本 worktree 的 `packages/`」的形态（零拷贝、不动主检出），类型门禁随即归零。
    这是**环境布置**，不是源码改动（`node_modules` 不进 git）。

@@ -243,7 +243,7 @@ R2 SPEC 的红线措辞写成「只对 audience=worker 可见」。**本单是�
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "..." && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 .../worktree/packages/task-engine/dist/build-manifest.json fingerprint=cb794dd89dc74b208bee837f51c3552dd4e786779d19411d0d4c7a60a82d7541 files=21

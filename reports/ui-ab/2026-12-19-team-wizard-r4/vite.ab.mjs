@@ -5,7 +5,7 @@
  *   取证页只需要「把几个 HUD 模块按原样转译出来」这一件事。
  *
  * 三处必须改（否则取证页跑不起来）：
- *   1. `resolve.alias['@stratix/task-engine']` → 本 worktree 的 packages/task-engine/src/index.ts
+ *   1. `resolve.alias['@stratix-rts/task-engine']` → 本 worktree 的 packages/task-engine/src/index.ts
  *      （node_modules 里那条软链指向**另一份检出**，在仓外 ⇒ vite 的 fs.allow 拒绝 ⇒ 运行期报错）；
  *      `@stratix/contracts` 同理 —— 它在 packages/contracts 的入口指向 `dist/`（未构建时解析不到），
  *      本单的被测组件 import 了 src/core/types（再导出 contracts）⇒ 必须一起别名到 src/index.ts；
@@ -31,7 +31,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      '@stratix/task-engine': resolve(root, 'packages/task-engine/src/index.ts'),
+      '@stratix-rts/task-engine': resolve(root, 'packages/task-engine/src/index.ts'),
       '@stratix/contracts': resolve(root, 'packages/contracts/src/index.ts'),
     },
   },

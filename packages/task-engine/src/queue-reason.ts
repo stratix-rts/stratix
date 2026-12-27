@@ -161,7 +161,7 @@ function missingInstanceOf(
  * why 声明形式是 `export const` 而不是函数声明（**判据逐字不变，只是这一行的写法**）：
  *   app 层的契约守卫用例（src/app/__tests__/task-queue-reason.test.ts ⑤）按**源码文本**扫
  *   `src/` 下的 `.ts`，断言「同名判据只声明在 core/task/queue-reason.ts 一处」—— 判据单一事实源。
- *   工作区的 `src/node_modules/@stratix/task-engine` 是指向本包的软链，守卫用例会连本包的文件
+ *   工作区的 `src/node_modules/@stratix-rts/task-engine` 是指向本包的软链，守卫用例会连本包的文件
  *   一起扫到；本包若也用函数声明的形式导出同名判据，守卫就会判「判据有两处定义」。
  *   core 侧保留同名转发函数（无逻辑，只调本包这一份），守卫逐字不变地继续成立。
  *

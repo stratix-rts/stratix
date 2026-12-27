@@ -29,7 +29,7 @@ $ curl -s http://127.0.0.1:7724/health        （采样于 2026-12-08T13:35:13Z�
 {"status":"ok","timestamp":1796736913320,"mode":"standalone",
  "services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},
  "commit":"c242df9f73c6544af2ce120678596f2c4c99d6f9","startedAt":1796736797914,
- "build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true, …}}}
+ "build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true, …}}}
 ```
 
 `commit` 为 `c242df9f73c6544af2ce120678596f2c4c99d6f9`，与派单给的 master 提交逐字相同。`startedAt` = 2026-12-08T13:33:17Z（派单当分钟重启）。

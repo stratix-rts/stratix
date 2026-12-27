@@ -355,7 +355,7 @@ function makeSandboxRepo({
   // 门⑤ 的必需集合来源：packages/*/package.json 的 name 字段（@stratix/ 开头者）。
   writeFileSync(
     path.join(root, 'packages', 'task-engine', 'package.json'),
-    JSON.stringify({ name: '@stratix/task-engine', version: '0.0.0' }, null, 2) + '\n'
+    JSON.stringify({ name: '@stratix-rts/task-engine', version: '0.0.0' }, null, 2) + '\n'
   );
   writeFileSync(
     path.join(root, 'packages', 'contracts', 'package.json'),

@@ -8,7 +8,7 @@
  *   ④ 第四类（上游限流 `rate_limited`）⇒ **包内判据原生认** ⇒ 回 `pending` 可重派；
  *   ⑤ `pending` 后可再次 confirm 并接受新挂载任务。
  *
- * 纯函数层（不碰 store、不碰 IO）：判据与相位迁移都在 @stratix/task-engine。
+ * 纯函数层（不碰 store、不碰 IO）：判据与相位迁移都在 @stratix-rts/task-engine。
  */
 
 import {
@@ -27,7 +27,7 @@ import {
   WALL_CLOCK_TIMEOUT_FAILURE_CODE,
   type MissionPhase,
   type MissionView,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 function missionAt(phase: MissionPhase, patch: Partial<MissionView> = {}): MissionView {
   return {

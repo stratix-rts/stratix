@@ -7,7 +7,7 @@
  *      · build:backend：根 tsconfig.json 是「源码口径」（'@stratix/contracts' 指
  *        packages/contracts/src/index.ts），但 tsc 要**发射产物** ⇒ 契约包源码被拉进编译程序
  *        ⇒ TS6059（不在 rootDir=./src 下）⇒ 产物形状与源码树同时被污染。
- *      · build:frontend：契约包对 '@stratix/task-engine' 有**值 re-export**
+ *      · build:frontend：契约包对 '@stratix-rts/task-engine' 有**值 re-export**
  *        （core/types.ts / rest-dto/task-result.ts / rest-dto/team-plan.ts）
  *        ⇒ 前端模块图必然摸到 task-engine ⇒ Rollup 解析不到 ⇒ 构建红。
  *    两处的修法都是「构建口径与源码口径分离」（tsconfig.build-backend.json / vite alias）。

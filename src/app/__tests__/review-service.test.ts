@@ -11,7 +11,7 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { createQueuedTask, type CharacterTask, type TaskLabels } from '@stratix/task-engine';
+import { createQueuedTask, type CharacterTask, type TaskLabels } from '@stratix-rts/task-engine';
 
 import { parseCapabilityRecord, type CapabilityRecord } from '../../core/capability';
 import { defaultPolicy, type DispatchPolicy } from '../../core/dispatch-policy';

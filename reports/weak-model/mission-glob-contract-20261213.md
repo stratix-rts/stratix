@@ -256,7 +256,7 @@ Time:        5.8 s
 > npm --prefix packages/task-engine run build
 
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797145411397_30/worktree/packages/task-engine/dist/build-manifest.json fingerprint=a9b2cac04d36cd94a4bceb971506f3af89a5b1469d9819ab6a4fcb9a8f5668bb files=9

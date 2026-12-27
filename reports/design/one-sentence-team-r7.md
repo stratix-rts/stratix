@@ -221,7 +221,7 @@ $ git log --oneline -1
 | 3 | **docs 回退的粒度** | `docs/MCP-SPEC.md` **只**回退 v1.88 行 + §2.2 措辞，**保留** R5 的 §2.74 / v1.87 / 矩阵第 77 行 | 整文件回退到 `origin/master` 会**连 R5 的建队文档面一起抹掉**（注册工具矩阵守卫会红）。故按 hunk 反向应用 |
 | 4 | **真机补跑的范围** | 在**本单独占**数据目录 + **避开共享端口**（7634/7635）重跑全链 | 共享开发端口 7523/7524/7525 虽在开工时空闲，但兄弟单可能同时起 ⇒ 撞端口会互相踩。代价：证据里的端口/路径与他人不同（不影响结论） |
 | 5 | **幂等的跨重启现场** | **不重复制造**（R5 原件已覆盖：名册 7→10） | 重跑它需要重启网关并清数据目录 ⇒ 反而污染本单数据目录、且结论与原件一致。代价：该边界在**本单**只有「同进程重放」实测（`idempotent_replay=true`），跨重启行为仍以 R5 原件为准 |
-| 6 | **陈旧 dist 的解法** | 在本工作区建**本地 `node_modules` 解析视图**（其余条目指回共享检出，只把 `@stratix/task-engine` / `@stratix/contracts` 指向本工作区），**共享检出零写入** | 共享检出停在旧提交 `b4771343`，其 `packages/task-engine` 没有 master 侧的 proxyReject 导出 ⇒ `tsc` 读到陈旧 dist ⇒ 类型门禁假红。派单明令「不得写入共享检出」⇒ 不能在那边重建。代价：worktree 的 `node_modules` 从软链变成本地视图（gitignored，不入交付） |
+| 6 | **陈旧 dist 的解法** | 在本工作区建**本地 `node_modules` 解析视图**（其余条目指回共享检出，只把 `@stratix-rts/task-engine` / `@stratix/contracts` 指向本工作区），**共享检出零写入** | 共享检出停在旧提交 `b4771343`，其 `packages/task-engine` 没有 master 侧的 proxyReject 导出 ⇒ `tsc` 读到陈旧 dist ⇒ 类型门禁假红。派单明令「不得写入共享检出」⇒ 不能在那边重建。代价：worktree 的 `node_modules` 从软链变成本地视图（gitignored，不入交付） |
 | 7 | **不重复制造的第二条红** | R6 顺手修的「派单面假冲突警告」**不在本单** | 它属接线域（`wiring-scope.ts` + 它的守卫）⇒ 本单剔掉。**代价**：验收清单第 3 条里那两套件（`task-precheck-shell-gitignore` / `task-deliverable-gitignore-preflight`）在本单**按域边界忽略**（派单明写「忽略是域边界不是放宽」）—— 它们在基线上就红（存量红），与本单无关 |
 | 8 | **基线推进的应对** | `git rebase origin/master` 归一到 `f8b8a72a`，让**两点 diff == 三点 diff** | 不归一 ⇒ `src/stratix-gateway/service/task-execution.ts`（基线新增、**禁碰路径**）在两点 diff 里被显示成「本单删了 34 行」⇒ **门禁误判越界**。代价：提交号因 rebase 变写（patch 内容逐字未变，`git cherry` 逐笔核过）；且基线若再推进，同样的假删除会再现 —— 那时同样用 rebase 归一 |
 

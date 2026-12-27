@@ -1,7 +1,7 @@
 /**
  * task_238：task-engine 构建指纹的运行期证据。
  *
- * 事故（4c093207 发布）：自动驾驶切 commit 后直接 tsx 启动，`@stratix/task-engine`
+ * 事故（4c093207 发布）：自动驾驶切 commit 后直接 tsx 启动，`@stratix-rts/task-engine`
  * 的 exports 指向 dist，dist 仍是旧构建 → 「health 新 commit + 运行包旧代码」，
  * 且 post-release 审计 ok=true 完全没有察觉。本模块在服务启动时定位**本进程真实加载**的
  * task-engine 包目录（require.resolve 走 realpath，不信任 cwd 与自述），
@@ -22,7 +22,7 @@ import { createHash } from 'crypto';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import path from 'path';
 
-export const TASK_ENGINE_PACKAGE_NAME = '@stratix/task-engine';
+export const TASK_ENGINE_PACKAGE_NAME = '@stratix-rts/task-engine';
 export const TASK_ENGINE_MANIFEST_ALGORITHM = 'task-engine-src-sha256-v1';
 export const TASK_ENGINE_MANIFEST_FILENAME = 'build-manifest.json';
 
@@ -158,8 +158,8 @@ function readDistManifest(packageDir: string): ManifestRead {
 /**
  * 默认定位器：找出本进程真实加载的 task-engine 包目录。
  * ① 环境变量 STRATIX_TASK_ENGINE_DIR（运维显式指定检出版本）；
- * ② require.resolve('@stratix/task-engine/package.json')（包 exports 暴露了 ./package.json）；
- * ③ require.resolve('@stratix/task-engine') → dist/cjs/index.js → 上溯两级（兼容旧 exports）。
+ * ② require.resolve('@stratix-rts/task-engine/package.json')（包 exports 暴露了 ./package.json）；
+ * ③ require.resolve('@stratix-rts/task-engine') → dist/cjs/index.js → 上溯两级（兼容旧 exports）。
  * Node 默认把 require.resolve 的结果 realpath 化 —— 拿到的就是磁盘上真实参与加载的那一份，
  * 不会隔着 node_modules 软链误报。三者皆失败 → null（如实报 package-unresolved）。
  */
@@ -223,7 +223,7 @@ export function captureTaskEngineBuildEvidence(
       status: 'package-unresolved',
       packageDir: null,
       detail:
-        '无法定位 @stratix/task-engine 包目录（未构建或未安装）；' +
+        '无法定位 @stratix-rts/task-engine 包目录（未构建或未安装）；' +
         '可用 STRATIX_TASK_ENGINE_DIR 显式指定检出版本',
     };
   }

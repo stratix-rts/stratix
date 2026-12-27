@@ -37,7 +37,7 @@
  * @since task_1798260696683_40（M2 续作 · 一句话建队向导的服务端一键入口）。
  */
 
-import { DEFAULT_MISSION_PRIORITY, type MissionBrief } from '@stratix/task-engine';
+import { DEFAULT_MISSION_PRIORITY, type MissionBrief } from '@stratix-rts/task-engine';
 
 import {
   defaultTeamGuardrailContract,

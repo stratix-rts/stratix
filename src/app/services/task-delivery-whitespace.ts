@@ -23,7 +23,7 @@
  * @since task_1797995120832_14（mission_1797993515024_19）
  */
 
-import type { TaskDeliveryReview, TaskDeliveryVerificationRecord } from '@stratix/task-engine';
+import type { TaskDeliveryReview, TaskDeliveryVerificationRecord } from '@stratix-rts/task-engine';
 
 import { taskDeliveryFailureText } from './task-delivery';
 

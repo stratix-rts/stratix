@@ -163,11 +163,11 @@ S0 的**事实结论**（零 fs import 的硬约束、realpath+二次包含先�
 派单口径说「允许目录的解析照 `runtime-paths.ts` 的 dataDir 口径」。本单实现为：组合根把现成的 `dataDir` 传进工厂，node 实现从它派生 `task-artifacts/` 与 `textures/`。
 `resolveRuntimePaths()` 本身在组合根（`src/stratix-gateway/index.ts:225`）已经调过一次，本单**没有**第二次调 —— 同一份 dataDir，不会出现两处口径。
 
-### 5.4 【环境事实，非代码偏差】worktree 的 `node_modules` 原是软链到主检出，`@stratix/task-engine` 解析到别家陈旧 dist
+### 5.4 【环境事实，非代码偏差】worktree 的 `node_modules` 原是软链到主检出，`@stratix-rts/task-engine` 解析到别家陈旧 dist
 
-开工时 `node_modules` 是指向主检出 `node_modules` 的软链，其中的 `@stratix/task-engine` 又指向**主检出**的 `packages/task-engine` ⇒ `tsc` 读到的是别家的陈旧 `dist`，新增字段报 `TS2353`（本次踩到了，已修）。
-**处置**：把本 worktree 的 `node_modules` 改成本地目录（顶层条目逐个软链到主检出同一份），并把 `@stratix/task-engine` 指向**本 worktree** 的 `packages/task-engine`；随后 `npm run build:task-engine` 重建。改动只落在未跟踪的 `node_modules`（`.gitignore:5` 已忽略），**未触碰主检出的任何文件**，`git status` 干净。
-**给验收方**：在本 worktree 跑 typecheck 前请确认 `readlink -f node_modules/@stratix/task-engine` 指向本 worktree 的 `packages/task-engine`，否则会读到别家的陈旧 dist。
+开工时 `node_modules` 是指向主检出 `node_modules` 的软链，其中的 `@stratix-rts/task-engine` 又指向**主检出**的 `packages/task-engine` ⇒ `tsc` 读到的是别家的陈旧 `dist`，新增字段报 `TS2353`（本次踩到了，已修）。
+**处置**：把本 worktree 的 `node_modules` 改成本地目录（顶层条目逐个软链到主检出同一份），并把 `@stratix-rts/task-engine` 指向**本 worktree** 的 `packages/task-engine`；随后 `npm run build:task-engine` 重建。改动只落在未跟踪的 `node_modules`（`.gitignore:5` 已忽略），**未触碰主检出的任何文件**，`git status` 干净。
+**给验收方**：在本 worktree 跑 typecheck 前请确认 `readlink -f node_modules/@stratix-rts/task-engine` 指向本 worktree 的 `packages/task-engine`，否则会读到别家的陈旧 dist。
 
 ### 5.5 其它
 

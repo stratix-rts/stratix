@@ -27,10 +27,10 @@ describe('resolveImportSpecifierToRepoPath（说明符 → 仓内路径映射，
     expect(resolveImportSpecifierToRepoPath('@/app/services/task-result.ts')).toBe('src/app/services/task-result.ts');
   });
 
-  it('展开 `@stratix-core/*` → `src/stratix-core/*`；`@stratix/task-engine` → packages/task-engine/src/index.ts（tsconfig.test.json paths）', () => {
+  it('展开 `@stratix-core/*` → `src/stratix-core/*`；`@stratix-rts/task-engine` → packages/task-engine/src/index.ts（tsconfig.test.json paths）', () => {
     expect(resolveImportSpecifierToRepoPath('@stratix-core/types')).toBe('src/stratix-core/types');
-    expect(resolveImportSpecifierToRepoPath('@stratix/task-engine')).toBe('packages/task-engine/src/index.ts');
-    expect(resolveImportSpecifierToRepoPath('@stratix/task-engine/internal')).toBeNull();
+    expect(resolveImportSpecifierToRepoPath('@stratix-rts/task-engine')).toBe('packages/task-engine/src/index.ts');
+    expect(resolveImportSpecifierToRepoPath('@stratix-rts/task-engine/internal')).toBeNull();
   });
 
   it('相对说明符原样返回（由调用点拼上套件所在目录再归一化）；裸包名返回 null', () => {

@@ -15,10 +15,10 @@
  *
  * 夹具：真 core 运行时（createCoreRuntime）+ 真 core MCP host + 真 `stratix_task_assign` handler
  *   —— 装配发生在合同归一那一步，只有跑真 handler 才测得到「落库的合同长什么样」。
- *   门禁侧用 @stratix/task-engine 的 `auditTaskWriteScope`（G2 写范围审计的真源，纯函数）。
+ *   门禁侧用 @stratix-rts/task-engine 的 `auditTaskWriteScope`（G2 写范围审计的真源，纯函数）。
  */
 
-import { auditTaskWriteScope } from '@stratix/task-engine';
+import { auditTaskWriteScope } from '@stratix-rts/task-engine';
 
 import { emitCommand, resetBus } from '../../../core/bus';
 import { DEFAULT_WIRING_SCOPE_PATHS } from '../../../core/dispatch';

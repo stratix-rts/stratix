@@ -6,5 +6,5 @@ $ ls -l node_modules/@stratix/
 总计 4
 lrwxrwxrwx 2 hotjp hotjp 26 12月 5日 15:14 task-engine -> ../../packages/task-engine
 
-$ readlink -f src/node_modules/@stratix/task-engine
+$ readlink -f src/node_modules/@stratix-rts/task-engine
 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797009318241_10/worktree/packages/task-engine

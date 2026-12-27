@@ -2,7 +2,7 @@
  * 终态工作区回收的 Node 实现（git + fs）。
  *
  * 职责分层（@since task_1797157995728_13）：
- *   - **判据**在 @stratix/task-engine（`decideWorkspaceReclaim`）：纯函数，无 IO。
+ *   - **判据**在 @stratix-rts/task-engine（`decideWorkspaceReclaim`）：纯函数，无 IO。
  *     本文件只做两件事：把事实查出来喂进去；拿到判定后执行动作。
  *   - **dry-run 与真执行共用同一条判定路径**（`buildPlan`）⇒
  *     清单与实际动作不可能漂移（SPEC 要求「dry-run 清单与实际执行一致」）。
@@ -27,7 +27,7 @@ import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
 
-import { decideWorkspaceReclaim } from '@stratix/task-engine';
+import { decideWorkspaceReclaim } from '@stratix-rts/task-engine';
 
 import type { TaskStatus } from '../../core/types';
 

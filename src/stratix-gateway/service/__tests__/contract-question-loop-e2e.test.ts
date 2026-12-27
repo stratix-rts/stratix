@@ -22,7 +22,7 @@
 import fs from 'fs';
 import path from 'path';
 
-import { auditTaskWriteScope, type TaskDeliveryContract } from '@stratix/task-engine';
+import { auditTaskWriteScope, type TaskDeliveryContract } from '@stratix-rts/task-engine';
 
 import { createDispatchPumpService } from '../../../app/services/dispatch-pump-service';
 import {

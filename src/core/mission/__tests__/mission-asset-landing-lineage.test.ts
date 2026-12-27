@@ -20,7 +20,7 @@
  *   素材落点登记来自**任务记录上的合同**（派单面写进 workspace.delivery 的那一份事实）。
  */
 
-import { normalizeTaskDeliveryContract } from '@stratix/task-engine';
+import { normalizeTaskDeliveryContract } from '@stratix-rts/task-engine';
 
 import type { CoreCommandRejection } from '../../command-rejection';
 import {

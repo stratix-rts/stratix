@@ -55,7 +55,7 @@ why：工具层「本进程没有任务执行环」的拒因全靠这个键的�
 ## 偏差 / 拿不准的
 
 1. **eslint 对测试文件的既有口径**：照单原样跑（含 task.test.ts）退出码 1，唯一一条是 `File ignored because of a matching ignore pattern` —— 仓库 `.eslintrc.cjs` 的 `ignorePatterns` 含 `**/__tests__/**`，且 `tsconfig.eslint.json` 不含测试文件（`--no-ignore` 强跑会报 parser project 错误），即测试文件按仓库设计不在 eslint 射程内，非本单引入。替代验证：两个源码文件 `--max-warnings 0` 通过（exit 0）。本单未动 eslint 配置。
-2. **环境修复（未碰运行实例任何文件）**：本 worktree 的 `node_modules` 原是指向 `/home/hotjp/Work/stratix-autopilot/node_modules`（运行中专用实例检出，钉在发版 4dd58214）的符号链接，`@stratix/task-engine` 随之 real-path 解析到运行实例的 packages，其 dist 陈旧（无 `MISSION_PHASES` / `awaiting_review`），导致首轮 typecheck 报 18 个错 —— 全部落在本单写范围外的文件（`src/core/mission/manager.ts`、`src/hud/panels/*`、`mcp/tools/mission.ts` 等），基线即有、与本单改动无关（本单只追加了 task.test.ts 的测试）。按近期两个 worktree 的先例（task_1797010370308_16、task_1797012403728_24 均为真实 node_modules 目录），在本 worktree 内 `npm install --offline`（纯 npm 缓存，6s / 1105 包，未联网）；`node_modules` 被 gitignore，`git status` 保持干净；修复后 typecheck 三连全绿。运行实例的代码与 dist 一字未动。
+2. **环境修复（未碰运行实例任何文件）**：本 worktree 的 `node_modules` 原是指向 `/home/hotjp/Work/stratix-autopilot/node_modules`（运行中专用实例检出，钉在发版 4dd58214）的符号链接，`@stratix-rts/task-engine` 随之 real-path 解析到运行实例的 packages，其 dist 陈旧（无 `MISSION_PHASES` / `awaiting_review`），导致首轮 typecheck 报 18 个错 —— 全部落在本单写范围外的文件（`src/core/mission/manager.ts`、`src/hud/panels/*`、`mcp/tools/mission.ts` 等），基线即有、与本单改动无关（本单只追加了 task.test.ts 的测试）。按近期两个 worktree 的先例（task_1797010370308_16、task_1797012403728_24 均为真实 node_modules 目录），在本 worktree 内 `npm install --offline`（纯 npm 缓存，6s / 1105 包，未联网）；`node_modules` 被 gitignore，`git status` 保持干净；修复后 typecheck 三连全绿。运行实例的代码与 dist 一字未动。
 3. 拿不准的：无。
 
 —— 砌墨 🫡 先把状态画清楚。

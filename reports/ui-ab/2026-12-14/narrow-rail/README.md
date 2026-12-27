@@ -40,7 +40,7 @@ node nr-merge.mjs capture .
 ```
 
 > 注：探测脚本必须从**提交解包出来的树**起 vite dev —— worktree 根下的 `packages/task-engine` 没有
-> 预构建产物，vite 解析 `@stratix/task-engine` 会失败（`Failed to resolve entry`）。本轮两侧都从
+> 预构建产物，vite 解析 `@stratix-rts/task-engine` 会失败（`Failed to resolve entry`）。本轮两侧都从
 > 提交树起 dev，规避该环境坑。
 
 ## 读数口径（别看错）

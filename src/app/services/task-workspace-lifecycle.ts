@@ -8,7 +8,7 @@ import type { TaskWorkspaceSpec } from '../../core/types';
 import type { TaskDeliveryAudit, TaskDeliveryReview } from './task-delivery';
 import type { BaseStaleEvidence } from './task-delivery-base-stale';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
-import type { TaskDeliveryExtraRwChange } from '@stratix/task-engine';
+import type { TaskDeliveryExtraRwChange } from '@stratix-rts/task-engine';
 
 export type TaskDeliveryAuditRecord = TaskDeliveryAudit & {
   /** 本次执行实际透传给 CLI 的参考图清单；老审计缺省 = 字段落地前记录。 */

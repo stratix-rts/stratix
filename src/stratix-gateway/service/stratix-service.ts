@@ -664,7 +664,7 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
       //   工作区创建失败（workspace_unavailable）/ 零改动交付（zero_change）⇒ 任务如实 failed，
       //   但**不**把编组任务打成 cancelled（留在原相位，可重派）。
       //   why 单开一个口：onMissionSettled 的语义是「任务终态 ⇒ 编组任务落相位」，
-      //   而这一档**不落任何相位** —— 判据（哪些失败码属于基础设施相位）由 @stratix/task-engine
+      //   而这一档**不落任何相位** —— 判据（哪些失败码属于基础设施相位）由 @stratix-rts/task-engine
       //   的 missionDispositionForTaskFailure 一份给出，task-service 负责分流。
       //   留痕 = 编组任务上的**检查点** + Notice（绝不静默）。
       onMissionInfrastructureFailure:

@@ -21,7 +21,7 @@ test('accepts public registry URLs and npm local file links', () => {
     'node_modules/public-package': {
       resolved: 'https://registry.npmjs.org/public-package/-/public-package-1.0.0.tgz',
     },
-    'node_modules/@stratix/task-engine': {
+    'node_modules/@stratix-rts/task-engine': {
       resolved: 'packages/task-engine',
       link: true,
     },

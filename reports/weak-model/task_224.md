@@ -38,7 +38,7 @@
 
 ### A. 回落链 ✅（`src/app/services/world-navigation-preferences.ts`）
 
-1. **import（1–7 行）**：原来的纯类型 import 改成值 import，多引入 `DEFAULT_INSTANCE_ID`（从 `../../core/types`，即 core/types.ts 1333 行从 `@stratix/task-engine` 的再导出）与 `type ProjectInstanceView`。写法照邻居 `atlas-instance-service.ts` / `atlas-copilot-service.ts` 的多行式。
+1. **import（1–7 行）**：原来的纯类型 import 改成值 import，多引入 `DEFAULT_INSTANCE_ID`（从 `../../core/types`，即 core/types.ts 1333 行从 `@stratix-rts/task-engine` 的再导出）与 `type ProjectInstanceView`。写法照邻居 `atlas-instance-service.ts` / `atlas-copilot-service.ts` 的多行式。
 2. **`isEnterable(instance)`（70–74 行，模块内函数，不导出）**：实例存在、未归档（`archived === true` 或 `status === 'archived'` 都算）、目录没丢（`missing === true` 或 `status === 'missing'` 都算）⇒ true。条件与原「上次项目」那两行逐字同义（原来写成 `!instance || archived…return` + `missing…return` 两句），只是搬进了一个函数。
 3. **`resolveStartupTarget(instances, storage)`（86–98 行，模块内函数，不导出）**：按顺序只取第一个可进入的 ——
    - ① `readLastProjectId(storage)` 有值且 `instances` 里同 id 的实例 `isEnterable` ⇒ 返回它；

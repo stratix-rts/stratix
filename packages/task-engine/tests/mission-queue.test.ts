@@ -5,7 +5,7 @@ import {
   missionPriorityOf,
   type MissionPhase,
   type MissionView,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 function mission(id: string, phase: MissionPhase, patch: Partial<MissionView> = {}): MissionView {
   return {

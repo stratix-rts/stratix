@@ -29,7 +29,7 @@
       "@/*": ["src/*"],
       "@stratix-core/*": ["src/stratix-core/*"],
       "@stratix/contracts": ["packages/contracts/src/index.ts"],
-      "@stratix/task-engine": ["packages/task-engine/src/index.ts"]
+      "@stratix-rts/task-engine": ["packages/task-engine/src/index.ts"]
     },
     "resolveJsonModule": true
   },

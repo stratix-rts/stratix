@@ -6,10 +6,10 @@
  *   ② 认领锁孤儿接管（心跳过期 ⇒ 可接管）；
  *   ③ 认领锁父子继承（父锁在办 ⇒ 子任务不许被单独抢；发布后可领）。
  *
- * 判据本身在 @stratix/task-engine 的 claim-lock.ts（纯函数），这里只测 IO 侧的行为与审计。
+ * 判据本身在 @stratix-rts/task-engine 的 claim-lock.ts（纯函数），这里只测 IO 侧的行为与审计。
  */
 
-import { TASK_CLAIM_LOCK_ORPHAN_THRESHOLD_MS } from '@stratix/task-engine';
+import { TASK_CLAIM_LOCK_ORPHAN_THRESHOLD_MS } from '@stratix-rts/task-engine';
 
 import {
   createTaskClaimLockService,

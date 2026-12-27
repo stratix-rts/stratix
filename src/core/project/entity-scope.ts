@@ -1,7 +1,7 @@
 /**
  * 文件职责：**薄 shim**（@since task-engine-extract-s2）—— 实体层的副本归属（scope）口径。
  *
- *   实现已原样迁入 @stratix/task-engine（packages/task-engine/src/entity-scope.ts）；
+ *   实现已原样迁入 @stratix-rts/task-engine（packages/task-engine/src/entity-scope.ts）；
  *   本文件只做**再导出**：对外导出面（名字 / 类型 / 取值）逐字不变，
  *   29 处消费方（core/managers、app/services、hud/panels、gateway/mcp）的 import 路径一行未改。
  *
@@ -16,5 +16,5 @@ export {
   inInstanceScope,
   mergeScopedTrim,
   scopeOf,
-} from '@stratix/task-engine';
-export type { InstanceScopedEntity } from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
+export type { InstanceScopedEntity } from '@stratix-rts/task-engine';

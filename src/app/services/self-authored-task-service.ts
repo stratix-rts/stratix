@@ -5,7 +5,7 @@
  * 输入：提案（父目标 id / 理由 / 证据 / 创建者）、确认 / 驳回（审批者 id）。
  * 输出：提案裁决、待确认队列快照、确认后的记录。
  * 禁止事项：
- *   1. 自己造准入判据 —— 判据只有一份，在 @stratix/task-engine 的 self-authored-task.ts；
+ *   1. 自己造准入判据 —— 判据只有一份，在 @stratix-rts/task-engine 的 self-authored-task.ts；
  *   2. 让创建者自批 —— 确认口显式比对 creatorId 与 reviewerId；
  *   3. 未确认就执行 —— 未确认的记录 canSelfAuthoredTaskRun 恒 false（认领口据此拒领）。
  *
@@ -21,7 +21,7 @@ import {
   SELF_AUTHORED_TASK_PENDING_STATUS,
   type SelfAuthoredTaskGateResult,
   type SelfAuthoredTaskRecord,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /** 台账最多留多少条提案（超出丢最旧的已决条目；待确认条目不丢）。 */
 export const SELF_AUTHORED_TASK_MAX_RECORDS = 256;

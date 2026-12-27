@@ -53,7 +53,7 @@ $ git diff --stat
    `allowedPaths ∪ forbiddenPaths` 归一化前缀内的文件 = 交集；复用同文件既有
    `isPathPrefix`（与 G2 `matchesPathPrefix` 同语义）；audit 返回值里的前缀已是
    归一化合同，零重复归一化。类型 `TaskDeliveryWriteScopeAudit` 补进
-   `@stratix/task-engine` import 块（type import，typecheck 前缺，已补）。
+   `@stratix-rts/task-engine` import 块（type import，typecheck 前缺，已补）。
 2. 预检裁决块重写：`contractTouched`（交集）与 `violations`（audit 全量越界结论）
    双读数；`ridingTheLine = 交集非空 ∧ violations 非空`；拒收 throw / warn /
    allowed_foreign 回执全部挂在骑线混合上；零交集 ⇒ `wipPreflight` 保持 null 且

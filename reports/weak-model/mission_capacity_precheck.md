@@ -67,7 +67,7 @@ if (keptMissions.length >= MAX_MISSIONS) {
 | 满了的判据 | `:330` `kept.length >= this.maxMissions` → `:331` `limit-exceeded` | `:291` `keptMissions.length >= MAX_MISSIONS` → 抛错 | ✅ |
 
 - 错误码不变（`mission_capacity_exceeded`）；`retryable` 未显式传、仍取错误目录缺省（`envelope.ts:178`），用例断言为 `true`；hint 逐字不变；message 按合同补「全是在办任务，腾不出位置」。
-- **导入来源**：`dropSettledMissions` 加在既有的 core/mission 统一出口导入里（`mission.ts:61`；链路 `core/mission/index.ts:12` `export * from './machine'` → `machine.ts:7` → `@stratix/task-engine` 的 `mission-machine.ts:276`），与 core 用的是**同一个函数**；终态定义只有包里那一份（`mission-machine.ts:29` `TERMINAL_PHASES = ['done', 'cancelled']`），本单没有另写。`filterInstanceScope` / `scopeOf` 取自 `core/project/entity-scope`（`mission.ts:71`），与 `task.ts:64` 同一条依赖边。没有新增依赖、没有改 `src/core/`。
+- **导入来源**：`dropSettledMissions` 加在既有的 core/mission 统一出口导入里（`mission.ts:61`；链路 `core/mission/index.ts:12` `export * from './machine'` → `machine.ts:7` → `@stratix-rts/task-engine` 的 `mission-machine.ts:276`），与 core 用的是**同一个函数**；终态定义只有包里那一份（`mission-machine.ts:29` `TERMINAL_PHASES = ['done', 'cancelled']`），本单没有另写。`filterInstanceScope` / `scopeOf` 取自 `core/project/entity-scope`（`mission.ts:71`），与 `task.ts:64` 同一条依赖边。没有新增依赖、没有改 `src/core/`。
 - 头注释补了一条 `@since`（`mission.ts:40-43`），沿用该文件每次行为变更都登记的惯例。
 
 ### B. 用例（`src/stratix-gateway/mcp/__tests__/mission.test.ts:520` 起，独立 describe 块）

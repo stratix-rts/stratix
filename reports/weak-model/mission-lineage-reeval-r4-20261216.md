@@ -89,7 +89,7 @@ R3 的**缺口**（本单补）：
 
 - **判据表（新增模块，纯函数、零 IO）**：`src/core/mission/reevaluation.ts:105`
   `findUnsettledMissionTasks(tasks, missionId)` —— 判据**单源** `isTerminalTaskStatus`
-  （`@stratix/task-engine`，与「已结算 / 结清」口径同源，见 docs/UBIQUITOUS-LANGUAGE.md）。
+  （`@stratix-rts/task-engine`，与「已结算 / 结清」口径同源，见 docs/UBIQUITOUS-LANGUAGE.md）。
 - **接线**：`src/core/mission/manager.ts:894`，作为**第三道门**（排在相位门、血统检查点门之后）。
   命中 ⇒ 结局码 `tasks-not-settled`（新增结局码，**不是新相位**），
   相位原样不动，detail 点名未结算的任务 id。

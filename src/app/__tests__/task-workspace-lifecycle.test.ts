@@ -81,7 +81,7 @@ async function makeRepo(): Promise<string> {
   await mkdir(path.join(repo, 'packages', 'task-engine'), { recursive: true });
   await writeFile(
     path.join(repo, 'packages', 'task-engine', 'package.json'),
-    '{"name":"@stratix/task-engine"}\n',
+    '{"name":"@stratix-rts/task-engine"}\n',
     'utf8',
   );
   git(repo, 'add', '.gitignore', '.worktreeinclude', 'tracked.txt', 'packages/task-engine/package.json');
@@ -324,7 +324,7 @@ test('本地 overlay 形态的实目录 ⇒ 复核前取证登记豁免，G2 放
   });
 
   // 事故形态（task_1797268131392_88 / task_1797271373430_111）：顶层 node_modules 由软链改成实目录，
-  // 顶层条目逐个软链回共享，@stratix/task-engine 指向工作区自己的 packages/task-engine。
+  // 顶层条目逐个软链回共享，@stratix-rts/task-engine 指向工作区自己的 packages/task-engine。
   const sharedModules = await realpath(path.join(repo, 'node_modules'));
   const modulesDir = path.join(lease.cwd, 'node_modules');
   await unlink(modulesDir);
@@ -438,7 +438,7 @@ test.each(['task-workspace', 'broken', 'missing'] as const)(
     expect(resolvedSharedLink).toBe(sourcePackage);
     expect(resolvedSharedLink.split(path.sep)).not.toContain('task-workspaces');
     expect((await lstat(sharedLink)).isSymbolicLink()).toBe(true);
-    const repairLogs = logs.filter((line) => line.includes('共享 @stratix/task-engine 链已纠正'));
+    const repairLogs = logs.filter((line) => line.includes('共享 @stratix-rts/task-engine 链已纠正'));
     expect(repairLogs).toHaveLength(1);
     expect(repairLogs[0]).toContain(scenario === 'missing' ? '<missing>' : poisonedPackage);
     expect(repairLogs[0]).toContain(sourcePackage);
@@ -475,7 +475,7 @@ test('共享引擎链已是相对链时 prepare 不重写也不记纠正日志',
 
   await expect(readlink(sharedLink)).resolves.toBe(originalTarget);
   await expect(realpath(sharedLink)).resolves.toBe(sourcePackage);
-  expect(logs.filter((line) => line.includes('共享 @stratix/task-engine 链已纠正'))).toEqual([]);
+  expect(logs.filter((line) => line.includes('共享 @stratix-rts/task-engine 链已纠正'))).toEqual([]);
   await expect(realpath(path.join(lease.cwd, 'node_modules'))).resolves.toBe(
     await realpath(path.join(repo, 'node_modules')),
   );
@@ -504,7 +504,7 @@ test('共享引擎链是绝对链时 prepare 自愈为相对链（不再指向�
   // 绝对链 ⇒ 重建为相对本检出的相对链（目录搬家后仍指着自家包）。
   await expect(readlink(sharedLink)).resolves.toBe('../../packages/task-engine');
   await expect(realpath(sharedLink)).resolves.toBe(sourcePackage);
-  const repairLogs = logs.filter((line) => line.includes('共享 @stratix/task-engine 链已纠正'));
+  const repairLogs = logs.filter((line) => line.includes('共享 @stratix-rts/task-engine 链已纠正'));
   expect(repairLogs).toHaveLength(1);
   expect(repairLogs[0]).toContain(sourcePackage);
 });
@@ -1266,7 +1266,7 @@ test('WIP 快照剥离 .gitignore 覆盖路径：软链/散文件不进册，正
   });
 
   // 复刻事故现场：prepare 自动搭好的 task-engine 软链 + 一份被忽略的散文件。
-  const engineLink = path.join(lease.cwd, 'src/node_modules/@stratix/task-engine');
+  const engineLink = path.join(lease.cwd, 'src/node_modules/@stratix-rts/task-engine');
   expect((await lstat(engineLink)).isSymbolicLink()).toBe(true);
   expect(await readlink(engineLink)).toBe('../../../packages/task-engine');
   await writeFile(path.join(lease.cwd, 'src/node_modules/stray.txt'), 'ignored stray\n', 'utf8');

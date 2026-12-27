@@ -97,7 +97,7 @@ $ curl -s -w "\nHTTP_STATUS=%{http_code}\n" --max-time 10 http://127.0.0.1:7724/
 {"status":"ok","timestamp":1796498153275,"mode":"standalone",
  "services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},
  "commit":"873e268640e57ced8975c3a4bc526de5faa7297e","startedAt":1796498048853,
- "build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,
+ "build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,
    "sourceFingerprint":"968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16",
    "distFingerprint":"968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16",
    "packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine",

@@ -97,7 +97,7 @@ R1（task_1797701905391_10）已落 #223 files 显式化 + #224 探针修复（�
 
 > 参考既有单进展：源码仓/CI 侧继续钉 23.x（仓库 `.nvmrc` / CI 矩阵照旧）；npm 分发面的 engines 放宽属发版口径调整，按 repo-split PLAN 的 M1 发包单排期处理，不在 0.1.2 修复包内。
 
-### #226（@stratix/task-engine 未随包，package-unresolved）
+### #226（@stratix-rts/task-engine 未随包，package-unresolved）
 
 > 0.1.2 装包形态已修：父包 `packages/task-engine/` 随包发 `dist/cjs` + `package.json`（无 src，符合装包拓扑），gateway 由编译入口（`dist/stratix-gateway/index.js`，与 `stratix start` 同一入口）注入模块目录定位器，装包环境 /health 的 `build.taskEngine` 从 `package-unresolved` 变为 `source-missing / fresh=null`——定位到包目录、无 src 无法核实构建新鲜度，**不冒充 fresh**（task_238 语义：核实门按 fresh!==true 拒绝）。集成测试复刻装包布局起真 gateway 断言该终态。注意点：装包只发 cjs（esm 未随包），ESM import 消费者暂不支持（当前无此类消费者）；issue 建议的「发 npm + 进 dependencies / doctor 引导」属 M1 拆仓发包排期（与 issue 背景一致）。
 

@@ -24,7 +24,7 @@
  * 输出：jest 断言。
  */
 
-import { missionSettleDecision } from '@stratix/task-engine';
+import { missionSettleDecision } from '@stratix-rts/task-engine';
 
 import { createMissionManager, type MissionManager } from '../index';
 import { createStore, type CoreStore } from '../../store';
@@ -73,7 +73,7 @@ describe('进待复核的任务凭据 · 现行行为复现钉（mission_1798134
   }
 
   it('现行行为：零挂载 + 零 checkpoint 编组走完可疑路径（settle）⇒ 落待复核、放行口径未收紧', () => {
-    // 判据表（单一出处 @stratix/task-engine）：零挂载 ⇒ **没有**任务凭据。
+    // 判据表（单一出处 @stratix-rts/task-engine）：零挂载 ⇒ **没有**任务凭据。
     expect(missionSettleDecision({ phase: 'running', mountedTaskCount: 0 })).toBe('no');
     // 但现行放行口径不动：running 上的 settle 仍落待复核（既有语义，本单不改）。
     const mission = runningMission('零挂载单');

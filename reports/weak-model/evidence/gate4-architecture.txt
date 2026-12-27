@@ -17,7 +17,7 @@ PASS src/architecture/__tests__/architecture-laws.test.ts (5.275 s)
     ✓ 豁免账本没有重复键
 
 PASS src/architecture/__tests__/task-engine-boundary.test.ts
-  @stratix/task-engine architecture boundary
+  @stratix-rts/task-engine architecture boundary
     ✓ contains no platform, DOM, IO or other Stratix layer dependency (27 ms)
     ✓ re-exports the same task and mission machine implementations (1 ms)
     ✓ reuses package delivery gates and result parsing in app compatibility exports

@@ -13,7 +13,7 @@ stratix/task_1797114674177_65
 
 ## 裁决层级与代码事实
 
-规格给出的 `src/core/mission/mission-machine.ts` 在当前工作区不存在；实际 core 出口是 `src/core/mission/machine.ts`，原文件第 1-21 行只再导出 `@stratix/task-engine`。引擎相位词表与合法迁移位于 `packages/task-engine/src/mission-machine.ts:15-49`、`packages/task-engine/src/mission-machine.ts:190-246`：终态仅 done / cancelled，检查点由 `appendMissionCheckpoint` 追加且不改相位。
+规格给出的 `src/core/mission/mission-machine.ts` 在当前工作区不存在；实际 core 出口是 `src/core/mission/machine.ts`，原文件第 1-21 行只再导出 `@stratix-rts/task-engine`。引擎相位词表与合法迁移位于 `packages/task-engine/src/mission-machine.ts:15-49`、`packages/task-engine/src/mission-machine.ts:190-246`：终态仅 done / cancelled，检查点由 `appendMissionCheckpoint` 追加且不改相位。
 
 裁决放在 core/mission 的纯函数层，依据是 `src/core/mission/manager.ts:4` 与 `src/core/mission/manager.ts:11` 已明确“相位裁决全在 machine.ts，manager 不判相位合法性”。本单在 `src/core/mission/machine.ts:7-19` 新增 `noteMissionTaskFailure`：仅 running 放行，其余相位返回 `illegal-transition`；放行后复用 `appendMissionCheckpoint`，不新增相位、不改迁移表。
 
@@ -61,7 +61,7 @@ stratix/task_1797114674177_65
 
 ```text
 npm run typecheck
-PASS（含 @stratix/task-engine 构建与 tsc --noEmit）
+PASS（含 @stratix-rts/task-engine 构建与 tsc --noEmit）
 
 npx jest src/core/__tests__ --silent
 PASS：46 个测试套件，980 个用例，0 失败

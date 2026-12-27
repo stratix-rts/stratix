@@ -11,7 +11,7 @@
  * 输出：jest 断言。
  * 禁止事项：
  *   1. 不打桩 core —— 拒收路径也要真过一遍 core 总线前的工具 handler（否则测的是"抛了个错"）；
- *   2. 不动相位机 —— 判据只有 missionBlocksTaskMount（@stratix/task-engine）一份；
+ *   2. 不动相位机 —— 判据只有 missionBlocksTaskMount（@stratix-rts/task-engine）一份；
  *   3. 不复用全局 worldStore —— 每个用例一份隔离 store。
  */
 
@@ -19,7 +19,7 @@ import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import type { WorldState } from '../../../core/types';
-import { missionBlocksTaskMount, missionTerminalMountRejection } from '@stratix/task-engine';
+import { missionBlocksTaskMount, missionTerminalMountRejection } from '@stratix-rts/task-engine';
 import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
 import { taskAssignTool } from '../tools/task';

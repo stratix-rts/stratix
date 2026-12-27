@@ -11,7 +11,7 @@
  *   3. 耗尽：三连崩（候选明明存在）⇒ 防风暴上限（合计 ≤ 2）⇒ failed，
  *      失败原因以 `CLI 启动崩溃：` 开头 ⇒ `taskFailureCode` 反推 `boot_crash` 码。
  *
- * 判据件唯一出处：`@stratix/task-engine` 的 boot-crash（纯函数；本测试只测接线，
+ * 判据件唯一出处：`@stratix-rts/task-engine` 的 boot-crash（纯函数；本测试只测接线，
  * 判据自身的逐例判定由引擎包测试覆盖）。
  */
 
@@ -30,7 +30,7 @@ import {
   BOOT_CRASH_RETRY_STEP_LABEL,
   BOOT_CRASH_REROUTE_STEP_LABEL,
   taskFailureCode,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
 import {
   RATE_LIMIT_HEARTBEAT_PROMPT,

@@ -6,9 +6,9 @@ export {
   isActiveTaskStatus,
   isTerminalTaskStatus,
   summarizeTaskOutput,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 export type {
   TaskAction,
   TaskErrorCode,
   TaskTransition,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';

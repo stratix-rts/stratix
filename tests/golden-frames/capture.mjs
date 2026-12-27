@@ -296,7 +296,7 @@ export default defineConfig(async (env) => {
     resolve: mergeConfig(base.resolve ?? {}, {
       alias: {
         // node_modules 里那条软链指向**别的检出**（仓外）⇒ vite 的 fs.allow 会拒它。
-        '@stratix/task-engine': ROOT + '/packages/task-engine/src/index.ts',
+        '@stratix-rts/task-engine': ROOT + '/packages/task-engine/src/index.ts',
       },
     }),
     server: {

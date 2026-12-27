@@ -64,9 +64,9 @@ SPEC 背景写的是「根 jest 540 个文件、引擎 7 套 89 例」。**开�
 `__dirname` 都可用），不会因为换 runner 而丢东西；引擎更严的那份配置仍由引擎自有 runner 继续把守。
 
 **源码位映射**：根 `jest.config.js` 的 `moduleNameMapper` 本来就有
-`'^@stratix/task-engine$': '<rootDir>/packages/task-engine/src/index.ts'` ⇒ 根配置下引擎用例编译的是**真源码**，
+`'^@stratix-rts/task-engine$': '<rootDir>/packages/task-engine/src/index.ts'` ⇒ 根配置下引擎用例编译的是**真源码**，
 不是 `dist`（这一点被钉子用例第 2 条钉住）。顺带绕开了本 worktree 的已知坑：
-`node_modules/@stratix/task-engine` 是指向**别的** task worktree 的软链（`task_1797096446632_29`），
+`node_modules/@stratix-rts/task-engine` 是指向**别的** task worktree 的软链（`task_1797096446632_29`），
 `npm ls` 报 `invalid: "file:packages/task-engine" -> ./../../task_1797096446632_29/worktree/packages/task-engine`；
 根 jest 的 mapper 直接指源码，不吃这个软链。
 
@@ -273,7 +273,7 @@ scripts/stratix-dispatch.py（= 仓外真源 /home/hotjp/Work/stratix-autopilot/
 >
 > 引擎用例（`packages/task-engine/tests`）此前只在引擎包自己的 runner 里跑，根 `npx jest` 与 CI 都不覆盖它
 > —— 改引擎时交付验收命令与全量 jest 一条都不会执行引擎自己的用例。现已收编：根 `jest.config.js` 的
-> `roots` 追加 `packages/task-engine/tests`（根配置把 `@stratix/task-engine` 映射到源码位，不是 dist），
+> `roots` 追加 `packages/task-engine/tests`（根配置把 `@stratix-rts/task-engine` 映射到源码位，不是 dist），
 > 故全量 `npx jest` 与 CI 的引擎切片都覆盖引擎用例；CI 另跑 `npx jest packages/task-engine --runInBand`
 > 与 `npm --prefix packages/task-engine run test`（后者即派单合同要追加的那条显式命令）。
 
@@ -298,7 +298,7 @@ Time:        97.858 s
 ### 7.1 钉子用例非空洞（负向验证）
 
 `packages/task-engine/tests/gate-consolidation.test.ts` 钉三件事实：① 根 jest 的 `roots` 收编了引擎用例目录；
-② 根 jest 把 `@stratix/task-engine` 映射到**源码位**；③ CI 真跑引擎用例（根配置一条 + 引擎 runner 一条）。
+② 根 jest 把 `@stratix-rts/task-engine` 映射到**源码位**；③ CI 真跑引擎用例（根配置一条 + 引擎 runner 一条）。
 
 逐条做过负向验证（改坏 → 断言必须红 → 还原）：
 

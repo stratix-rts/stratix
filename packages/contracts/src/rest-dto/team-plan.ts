@@ -4,7 +4,7 @@
  * 边界（合同）：
  * - 纯函数 + 窄 service：零 IO、零 dispatch —— 生成计划不等于开工，绝不发
  *   mission.create / mission.decompose / mission.confirm / eval loop.start。
- * - 复用既有机制，不另造工作流引擎：子任务合同直接映射 @stratix/task-engine 的
+ * - 复用既有机制，不另造工作流引擎：子任务合同直接映射 @stratix-rts/task-engine 的
  *   MissionDecompositionSpec，并用**同一份** validateMissionDecomposition 校验 DAG
  *   （不是自称兼容）；护栏复用 eval-optimize-loop 与 core/task-engine 的既有常量；
  *   一键停止指向既有 evaluation halt 能力，只描述、不新造停止状态机。
@@ -21,7 +21,7 @@ import {
   validateMissionDecomposition,
   type MissionBrief,
   type MissionDecompositionSpec,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { CharacterView, UnitView } from '../core/types';
 

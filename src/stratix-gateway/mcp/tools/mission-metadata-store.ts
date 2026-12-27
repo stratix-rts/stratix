@@ -31,7 +31,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { MISSION_BRIEF_FIELDS, type MissionBrief, type MissionPriority, type MissionView } from '@stratix/task-engine';
+import { MISSION_BRIEF_FIELDS, type MissionBrief, type MissionPriority, type MissionView } from '@stratix-rts/task-engine';
 
 import { McpToolError } from '../envelope';
 

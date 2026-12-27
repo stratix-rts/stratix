@@ -6,7 +6,7 @@
  *   npx tsx src/app/services/task-workspace-reclaim-cli.ts [--dry-run|--execute] [--data-dir <目录>]
  *
  * 口径：
- *   - 回收判据只有一条（@stratix/task-engine 的 `decideWorkspaceReclaim`）：
+ *   - 回收判据只有一条（@stratix-rts/task-engine 的 `decideWorkspaceReclaim`）：
  *     任务终态 且（结果信封已被读走 或 超过保留期）且 非显式 retain 且 无在途租约；
  *   - 分支已合并进 base ⇒ 连分支一起删；未合并 ⇒ 只删工作区，分支留着；
  *   - 回收前把现场保存物（结果信封快照 / workspace.diff / session.log）留在

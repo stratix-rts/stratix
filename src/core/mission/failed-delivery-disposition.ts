@@ -15,7 +15,7 @@
  *
  * why 要补这一维：既有判据**只看失败分类码**（答「谁的责任」），看不见**交付状态**
  *   （答「留下了什么」）—— 两维合起来才是完整的相位判据：
- *   - **分类码维**（既有，逐字不变）：`@stratix/task-engine` 的 `missionDispositionForTaskFailure`
+ *   - **分类码维**（既有，逐字不变）：`@stratix-rts/task-engine` 的 `missionDispositionForTaskFailure`
  *     （崩溃改判 / idle 通道病改道 / hold 名单 / abort 兜底）与 `mission-deferral.ts` 的
  *     运营死因名单（回 `pending` 可重派）。本文件**只读**它们的结论，不另抄一份；
  *   - **交付状态维**（本文件）：零交付 ⇒ 没有可复核的东西 ⇒ 编组**不收尾**（回 `pending` 可重派）；
@@ -46,7 +46,7 @@ import {
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
   ZERO_CHANGE_FAILURE_CODE,
   isOperationalFailureCode,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /** 失败任务留下的交付状态（交付状态维的取值）。 */
 export type FailedDeliveryState =
@@ -121,7 +121,7 @@ export const RATE_LIMITED_FAILURE_CODE = PACKAGED_RATE_LIMITED_FAILURE_CODE;
 
 /**
  * **运营死因名单（src 侧别名）** = **包内那份名单本身**（@since task_1797882798390_22：
- * 第四类「上游限流」已收编进包内 ⇒ 单一出处回到 `@stratix/task-engine`；
+ * 第四类「上游限流」已收编进包内 ⇒ 单一出处回到 `@stratix-rts/task-engine`；
  * 本文件的导出名保留，消费面 import 面一个字不改）。
  *
  * what：失败分类码 ∈ 这份名单 ⇒ 归因在**车道 / 预算 / 时序 / 上游容量**，不在「这单做砸了」

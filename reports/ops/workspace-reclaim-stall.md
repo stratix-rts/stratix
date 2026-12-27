@@ -182,7 +182,7 @@ $ npx tsx --tsconfig tsconfig.test.json scripts/workspace-reclaim-probe.ts --out
     `src/stratix-gateway/index.ts` **从不传 `retainedWorkspaceReclaim`** ⇒ 真机恒为缺省 true
     ⇒ 开关是死代码（全仓 grep：只有 `boot.ts` 与它的测试引用）。
   - 既有的 `src/app/services/task-workspace-reclaim-cli.ts` 用的是**另一把尺**
-    （`@stratix/task-engine` 的 `decideWorkspaceReclaim`，`packages/task-engine/src/workspace-reclaim.ts:134`
+    （`@stratix-rts/task-engine` 的 `decideWorkspaceReclaim`，`packages/task-engine/src/workspace-reclaim.ts:134`
     对 `retainExplicit` 硬拦 ⇒ `retain_requested`）⇒ 它也清不掉这 465 条。
 - **量化预期（本次探针实测，dryRun，2026-12-18 17:2x，登记册 1123 条 / retained 478 条）**：
 

@@ -94,7 +94,7 @@ $ git cherry-pick 3ccf96a9
 
 | 项 | 内容 |
 |---|---|
-| **改了什么** | `src/core/types.ts:2291`（`ReplayBeat.pose`）、`:2301`（`UnitPoseSource`）、`:2307`（`UnitPose`）、`:2319`（`CharacterPose`）、`:2328`（`ReplayPoseSnapshot`）、`:2339`（`ReplaySampleFrame`）、`:416`（`TaskStatus` 由 `export type { TaskStatus } from '@stratix/task-engine'` 改为值导入后本地再导出） |
+| **改了什么** | `src/core/types.ts:2291`（`ReplayBeat.pose`）、`:2301`（`UnitPoseSource`）、`:2307`（`UnitPose`）、`:2319`（`CharacterPose`）、`:2328`（`ReplayPoseSnapshot`）、`:2339`（`ReplaySampleFrame`）、`:416`（`TaskStatus` 由 `export type { TaskStatus } from '@stratix-rts/task-engine'` 改为值导入后本地再导出） |
 | **为什么必须动** | 投影的**实现**住在 `src/world/objects/pose-projection.ts`，但投影的**产物**要穿过 `hud`（回放控制器消费）与 `world`（ReplayBoard / BattlefieldScene 消费）两层。`hud ↔ world` 互相不许 import（LAW-1，`src/architecture/law-scanner.ts`）⇒ 跨层传递的载荷形状**只能落 core**。仓内既有口径：core/types.ts 是跨层契约的唯一事实源（LAW-5，本单 `npm run arch:scan` 实测未豁免违规 0 条）。 |
 | **不动的后果** | 载荷形状只能二选一：定义在 world ⇒ hud 必须 import world（**犯 LAW-1**）；定义在 hud ⇒ world 必须 import hud（**同样犯 LAW-1**）。两条路都被架构铁律堵死。 |
 | **改动性质** | **只加不改**：既有契约一字未动（`TaskStatus` 那处是「改写法不改语义」——原本就 re-export，改为值导入 + 本地 `export type { TaskStatus }`，对外仍是同一个类型）。 |
@@ -273,7 +273,7 @@ $ npx eslint --cache --max-warnings 200 <10 个非测试改动文件>
 
 ### 5.2 环境修缮（不算改动，是必要的环境修复）
 
-仓内 `node_modules/@stratix/task-engine` 的软链**原本指向别的任务工作区**
+仓内 `node_modules/@stratix-rts/task-engine` 的软链**原本指向别的任务工作区**
 （`task_1797091811197_5/worktree`）⇒ 按惯例重指到本检出并重建
 （`ln -sfn … && npm --prefix packages/task-engine run build`）后才跑的验收。
 这是**软链指向问题**，不是本单代码问题（`node_modules/` 不在版本控制面内）。

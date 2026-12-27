@@ -8,7 +8,7 @@
  *
  * ============ 契约类型为什么留在上层（本包用结构化形状承接）============
  *   PipelineSpec / PipelineStepSpec 的**类型**声明在 @stratix/contracts（跨层契约面），
- *   而 @stratix/contracts **依赖** @stratix/task-engine（本包）⇒ 本包不能反向 import 它
+ *   而 @stratix/contracts **依赖** @stratix-rts/task-engine（本包）⇒ 本包不能反向 import 它
  *   （那就是环）。因此本包用**结构化形状**（`PipelineSpecLike` / `PipelineStepSpecLike` /
  *   `PipelineCharacterLike`）承接这三个形状：字段逐个一致，上层的具体类型
  *   （PipelineSpec / PipelineStepSpec / CharacterView）天然可赋值给它们 ⇒ 判定逻辑逐字不变，

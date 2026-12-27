@@ -2,12 +2,12 @@
  * 文件职责：**薄 shim**（@since task-engine-extract-s2）—— 多 agent 流水线的纯模型。
  *
  *   四个纯函数（模板渲染 / 前序输出截断 / 承接人解析 / 规格校验）已原样迁入
- *   @stratix/task-engine（packages/task-engine/src/pipeline.ts）；本文件只做**再导出**与
+ *   @stratix-rts/task-engine（packages/task-engine/src/pipeline.ts）；本文件只做**再导出**与
  *   两处**薄转发**（类型签名保持上层的具体契约类型）。
  *
  *   why 两处要转发而不是直接再导出：
  *     - 契约**类型**（PipelineSpec / PipelineStepSpec / CharacterView）声明在 @stratix/contracts，
- *       而 @stratix/contracts **依赖** @stratix/task-engine ⇒ 包内不能反向 import（那是环），
+ *       而 @stratix/contracts **依赖** @stratix-rts/task-engine ⇒ 包内不能反向 import（那是环），
  *       包内改用结构化形状（PipelineSpecLike / PipelineCharacterLike）承接；
  *     - core 侧保留原类型签名做转发 ⇒ 对外导出面（名字 / 参数类型 / 返回类型）逐字不变，
  *       消费方（app/services/pipeline-service.ts、hud/panels/pipeline-catalog.ts）零改动。
@@ -25,14 +25,14 @@ import {
   resolvePipelineStepInstanceId as resolvePipelineStepInstanceIdInEngine,
   resolvePipelineStepCharacter as resolvePipelineStepCharacterInEngine,
   validatePipelineSpec as validatePipelineSpecInEngine,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import {
   DEFAULT_PIPELINE_REPO_ID,
   PIPELINE_REPO_IDS,
   WORLD_PIPELINE_REPO_ID,
   type PipelineRepoId,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { CharacterView, PipelineSpec, PipelineStepSpec } from '../types';
 
@@ -46,7 +46,7 @@ export {
   PREV_OUTPUT_MAX,
 } from '../types';
 
-// 纯函数再导出（实现见 @stratix/task-engine）。
+// 纯函数再导出（实现见 @stratix-rts/task-engine）。
 export {
   PREV_OUTPUT_TRUNCATION_NOTE,
   isPipelineRepoId,
@@ -54,7 +54,7 @@ export {
   truncatePrevOutput,
   validatePipelineIssue,
   validatePipelineRepo,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 // 仓词表 / 缺省值（@since mission_1798216997307_34）：值域在包内，core 原样再导出
 // （上面 import 进来只为类型引用；再导出取同一份符号 —— 单一事实源不变）。

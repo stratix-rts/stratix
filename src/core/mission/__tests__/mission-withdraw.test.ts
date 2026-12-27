@@ -25,7 +25,7 @@ import { createStore, type CoreStore } from '../../store';
 import type { CoreCommandRejection } from '../../command-rejection';
 import type { CharacterTask, MissionPhase, MissionView, TaskStatus, UnitView } from '../../types';
 // WIP 断言走两个真相源：计数（引擎 buildMissionQueue）与可读明细（core buildWipOccupancy）。
-import { buildMissionQueue, isTerminalPhase } from '@stratix/task-engine';
+import { buildMissionQueue, isTerminalPhase } from '@stratix-rts/task-engine';
 import { buildWipOccupancy } from '../wip';
 
 const UNITS: UnitView[] = [

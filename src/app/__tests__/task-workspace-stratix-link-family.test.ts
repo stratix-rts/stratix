@@ -84,7 +84,7 @@ async function writePackage(root: string, directory: string, name: string): Prom
 /** 一个最小检出：packages 下两个 @stratix/ 包 + 一个不带前缀的包。 */
 async function makeCheckout(prefix: string): Promise<string> {
   const root = await tempDir(prefix);
-  await writePackage(root, 'task-engine', '@stratix/task-engine');
+  await writePackage(root, 'task-engine', '@stratix-rts/task-engine');
   await writePackage(root, 'contracts', '@stratix/contracts');
   await writePackage(root, 'not-scoped', 'plain-helper');
   return root;
@@ -110,7 +110,7 @@ describe('@stratix 软链族：必需集合动态推导', () => {
 
     const packages = await listStratixScopePackages(root);
 
-    expect(packages.map((item) => item.name)).toEqual(['@stratix/contracts', '@stratix/task-engine']);
+    expect(packages.map((item) => item.name)).toEqual(['@stratix/contracts', '@stratix-rts/task-engine']);
     expect(packages.map((item) => item.shortName)).toEqual(['contracts', 'task-engine']);
     expect(packages.map((item) => item.packageDir)).toEqual(['contracts', 'task-engine']);
   });
@@ -172,7 +172,7 @@ describe('@stratix 软链族：相对链接形态', () => {
       );
     }
     // worktree 内解析到的是 **worktree 自己**的包（不是共享检出的）。
-    const resolved = require.resolve('@stratix/task-engine/package.json', {
+    const resolved = require.resolve('@stratix-rts/task-engine/package.json', {
       paths: [path.join(directory, 'src')],
     });
     expect(resolved).toBe(path.join(directory, 'packages', 'task-engine', 'package.json'));
@@ -320,7 +320,7 @@ describe('@stratix 软链族：经真实供给路径（prepareWorktreeIgnoredFil
   it('共享检出侧的绝对链（真机事故形态）在供给时自愈为相对链', async () => {
     const sourceRoot = await makeCheckout('stratix-family-prepare-shared-');
     const directory = await makeCheckout('stratix-family-prepare-shared-wt-');
-    // 事故形态：共享检出的 @stratix/task-engine 是**绝对链**，指着共享检出自己的 packages。
+    // 事故形态：共享检出的 @stratix-rts/task-engine 是**绝对链**，指着共享检出自己的 packages。
     await fs.mkdir(path.join(sourceRoot, 'node_modules', '@stratix'), { recursive: true });
     await fs.symlink(
       path.join(sourceRoot, 'packages', 'task-engine'),
@@ -336,7 +336,7 @@ describe('@stratix 软链族：经真实供给路径（prepareWorktreeIgnoredFil
     await expect(fs.realpath(scopeLink(sourceRoot, 'root', 'task-engine'))).resolves.toBe(
       await fs.realpath(path.join(sourceRoot, 'packages', 'task-engine')),
     );
-    expect(logs.some((line) => line.includes('共享 @stratix/task-engine 链已纠正'))).toBe(true);
+    expect(logs.some((line) => line.includes('共享 @stratix-rts/task-engine 链已纠正'))).toBe(true);
   });
 
   it('工作区 src 级的绝对链与坏链在供给时自愈为相对链（../../../packages/<目录>）', async () => {

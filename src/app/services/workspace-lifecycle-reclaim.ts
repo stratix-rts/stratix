@@ -6,7 +6,7 @@
  *     「终态转换处即时回收」与「兜底清扫」，两者不可能漂移。
  *   - **事实与动作**在 `workspace-lifecycle-reclaim-node.ts`（git + 盘 + 登记处）。
  *
- * why 判据不落在 @stratix/task-engine：包里那份 `decideWorkspaceReclaim` 的口径是
+ * why 判据不落在 @stratix-rts/task-engine：包里那份 `decideWorkspaceReclaim` 的口径是
  *   「终态 **且**（信封已被读走 **或** 超过保留期）」—— 那是**阈值清扫**口径（到期才清）。
  *   本单的口径是「终态**由生命周期驱动**，编组收口 / 验尸与 R2 决策落地后**立即**回收」，
  *   两者时点不同 ⇒ 不复用包里的判据（详见交付报告「需要包侧改什么」一节）。
@@ -35,7 +35,7 @@ export type WorkspaceLifecycleTrigger = 'completed' | 'failed' | 'cancelled' | '
 /**
  * 回收动作。
  *
- * why 前三个沿用 @stratix/task-engine 的 `WorkspaceReclaimAction` 词表（同一批动作名），
+ * why 前三个沿用 @stratix-rts/task-engine 的 `WorkspaceReclaimAction` 词表（同一批动作名），
  *   后三个是生命周期特有的：`defer`（保护窗内延后）/ `reconcile`（进对账名单）/ `skip`。
  */
 export type WorkspaceLifecycleReclaimAction =
@@ -117,7 +117,7 @@ export interface WorkspaceLifecycleReclaimDecision {
   readonly detail?: string;
 }
 
-/** 终态口径：与 @stratix/task-engine 的终态表同源（completed / failed / cancelled）。 */
+/** 终态口径：与 @stratix-rts/task-engine 的终态表同源（completed / failed / cancelled）。 */
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled']);
 
 /**

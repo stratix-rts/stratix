@@ -15,7 +15,7 @@ import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { taskTimelineDay, type TaskTimelineEntry } from '@stratix/task-engine';
+import { taskTimelineDay, type TaskTimelineEntry } from '@stratix-rts/task-engine';
 
 import { StratixDatabase } from '../../../stratix-database/StratixDatabase';
 import { Database } from '../../../stratix-database/sqlite-adapter';

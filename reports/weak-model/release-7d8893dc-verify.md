@@ -30,7 +30,7 @@ $ curl -s http://127.0.0.1:7724/health
  "services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},
  "commit":"7d8893dca9ec6dc450dfe82e269111ab05d9050f",
  "startedAt":1796724843869,
- "build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,
+ "build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,
    "sourceFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966",
    "distFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966",
    "packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine",

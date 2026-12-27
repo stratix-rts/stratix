@@ -1,4 +1,4 @@
-# @stratix/task-engine
+# @stratix-rts/task-engine
 
 Stratix 任务域的纯 TypeScript 包。包含 task/mission 状态机、mission brief 与依赖判定、动态拆解（父任务 → 子任务 DAG）、副本隔离、优先级/WIP 就绪队列、G1 写范围合同归一、G2 纯写范围审计，以及 Agent 结果信封和既有测试计数解析。
 
@@ -12,7 +12,7 @@ npm run typecheck
 npm run build
 ```
 
-测试全部从 `@stratix/task-engine` public entry 导入；Jest 映射到本包源码，因此不需要预先存在 `dist`。`npm run build` 同时产出 `dist/cjs`（Node/backend）与 `dist/esm`（Vite/frontend），声明文件在两处生成。根构建与类型检查脚本会显式先构建本包，根 Jest 同样映射到源码。
+测试全部从 `@stratix-rts/task-engine` public entry 导入；Jest 映射到本包源码，因此不需要预先存在 `dist`。`npm run build` 同时产出 `dist/cjs`（Node/backend）与 `dist/esm`（Vite/frontend），声明文件在两处生成。根构建与类型检查脚本会显式先构建本包，根 Jest 同样映射到源码。
 
 ## 边界
 
@@ -41,7 +41,7 @@ import {
   evaluateParentMissionCompletion,
   materializeMissionDecomposition,
   validateMissionDecomposition,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 // 1) 拆解合同校验：2..6 个子任务；key 稳定唯一、title 非空、四段 brief（
 //    requirements/acceptance/deliverables/constraints）trim 后全非空；

@@ -14,7 +14,7 @@
 
 - **通道**：Claude Code（MiniMax-M3.1-Flash）· 拾薪 · 独立 worktree
 - **R1** task_1797009318241_10：实现完成（45 文件 +2400/-142，completed→awaiting_review→done 显式关单全链），但 **G2 写范围审计拦为越界（22 个必经文件父会话没写进 G1 合同）**，七条验证一条没跑即 failed。失败责任在合同：worker 禁区（task.ts/pull.ts）一字未碰且如实声明了 6 类越界与 task.ts:228 文案欠账。**教训已按 skill 记录：相位状态机类跨层改动，接线文件、HUD 标签表、世界态暴露、钉旧行为的既有测试必须在动笔前 grep 列全**。
-- **R2** task_1797014500491_34（写范围重开 + 七条验证补全）：一次通过。且主动发现并修复环境坑：**根 node_modules 软链把 @stratix/task-engine 指向主检出旧 dist，tsc 与 jest 读两套引擎**——按软链钉子自建 worktree 本地软链后才统一。改动面极小（4 文件 11+/10-，纯注释/文案口径）。六条验证全绿：引擎 100、gateway 七件、架构铁律、typecheck:app、受影响 8 文件 488 测试。
+- **R2** task_1797014500491_34（写范围重开 + 七条验证补全）：一次通过。且主动发现并修复环境坑：**根 node_modules 软链把 @stratix-rts/task-engine 指向主检出旧 dist，tsc 与 jest 读两套引擎**——按软链钉子自建 worktree 本地软链后才统一。改动面极小（4 文件 11+/10-，纯注释/文案口径）。六条验证全绿：引擎 100、gateway 七件、架构铁律、typecheck:app、受影响 8 文件 488 测试。
 - **父会话复核**：全量 jest 10859 通过 0 失败（.stratix/ 污染移除后）；diff --check 干净。合并 d8d71da9 已 push origin/master。**发版重启实跑验证推迟**：并行班次有 1 running + 2 queued 在途，按「不在途时才重启」纪律留给下轮。
 - **指标**：一次通过 0/2；返修轮数 1（合同缺陷，非模型）；越界 0（禁区零触碰）。
 

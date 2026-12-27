@@ -56,7 +56,7 @@ import {
 } from './task-delivery-base-stale-disk';
 import { ensureStratixLinkFamily } from './task-workspace-stratix-links-node';
 // 预置目录排除的纯判定件（@since task_1798177939438_15）：包内唯一出处，经包索引引用。
-import { excludePresetPaths } from '@stratix/task-engine';
+import { excludePresetPaths } from '@stratix-rts/task-engine';
 
 /**
  * 磁盘满分类码的重导出（门禁调用侧从此处取码，与复核本体的依赖同源 —— 不复制第二份 import）。

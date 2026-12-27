@@ -33,7 +33,7 @@ import {
   RESTART_RECONCILED_FAILURE_PREFIX,
   type CharacterTask,
   type TaskStatus,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
 import {

@@ -126,7 +126,7 @@ export function extractImportSpecifiers(sourceText: string): readonly string[] {
  * 说明符 → 仓内路径映射（依据 tsconfig paths + jest moduleNameMapper 同口径）：
  *   - `@/*` → `src/*`；
  *   - `@stratix-core/*` → `src/stratix-core/*`；
- *   - `@stratix/task-engine` → `packages/task-engine/src/index.ts`；
+ *   - `@stratix-rts/task-engine` → `packages/task-engine/src/index.ts`；
  *   - 相对说明符（`./` `../`）原样返回（由调用方按 importer 目录拼）；
  *   - 裸包名（npm 包 / `node:` 前缀）→ null（不可能指向仓内文件）。
  */
@@ -137,7 +137,7 @@ export function resolveImportSpecifierToRepoPath(specifier: string): string | nu
   if (value.startsWith('@stratix-core/')) {
     return `src/stratix-core/${value.slice('@stratix-core/'.length)}`;
   }
-  if (value === '@stratix/task-engine') return 'packages/task-engine/src/index.ts';
+  if (value === '@stratix-rts/task-engine') return 'packages/task-engine/src/index.ts';
   if (value.startsWith('./') || value.startsWith('../')) return value;
   return null;
 }

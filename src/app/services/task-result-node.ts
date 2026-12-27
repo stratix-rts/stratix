@@ -4,7 +4,7 @@ import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
 
-import { deriveGoalTitle, taskResultTiming } from '@stratix/task-engine';
+import { deriveGoalTitle, taskResultTiming } from '@stratix-rts/task-engine';
 
 import type { CoreStore } from '../../core/store';
 import { taskQueueReasonOf, type TaskQueueReasonResult } from '../../core/task';

@@ -34,8 +34,8 @@ $ git log --oneline -1
 ### 拓扑说明（影响 §4 失败用例的可复现性）
 
 本 worktree 的 `node_modules` 是指向主检出 `node_modules` 的**软链**（`node_modules -> /home/hotjp/Work/stratix-autopilot/node_modules`），
-其中 `node_modules/@stratix/task-engine -> ../../packages/task-engine` 落在**主检出**。
-因此运行期 `require.resolve('@stratix/task-engine/package.json')` 定位到
+其中 `node_modules/@stratix-rts/task-engine -> ../../packages/task-engine` 落在**主检出**。
+因此运行期 `require.resolve('@stratix-rts/task-engine/package.json')` 定位到
 `/home/hotjp/Work/stratix-autopilot/packages/task-engine`（主检出，**已构建 dist**，含 `dist/build-manifest.json`）。
 这正是 task_238 报告里已记载的「软链穿透到主检出」拓扑，本报告的失败用例根因分析建立在该事实之上。
 
@@ -58,7 +58,7 @@ $ curl -sS --max-time 15 http://127.0.0.1:7724/health
 | `services.http` / `websocket` / `dataStore` / `sqlite` | `running` / `running` / `initialized` / `initialized` |
 | `commit` | `90c99fba9bacf374dceef3b66750364493da735c` |
 | `startedAt` | `1796483820605` |
-| `build.taskEngine.packageName` | `@stratix/task-engine` |
+| `build.taskEngine.packageName` | `@stratix-rts/task-engine` |
 | `build.taskEngine.status` | `fresh` |
 | `build.taskEngine.fresh` | `true` |
 | `build.taskEngine.sourceFingerprint` | `968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16` |

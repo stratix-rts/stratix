@@ -11,7 +11,7 @@
  * goal.phase 是独立字段，绝不许把 goal 相位值混进任务相位词表（铁律）。
  */
 
-import { GOAL_PHASES, MAX_GOAL_TEXT_LEN, isGoalPhase, type TaskGoal } from '@stratix/task-engine';
+import { GOAL_PHASES, MAX_GOAL_TEXT_LEN, isGoalPhase, type TaskGoal } from '@stratix-rts/task-engine';
 
 import {
   abortGoalRound,

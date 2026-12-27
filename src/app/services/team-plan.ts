@@ -4,7 +4,7 @@
  * 边界（合同）：
  * - 纯函数 + 窄 service：零 IO、零 dispatch —— 生成计划不等于开工，绝不发
  *   mission.create / mission.decompose / mission.confirm / eval loop.start。
- * - 复用既有机制，不另造工作流引擎：子任务合同直接映射 @stratix/task-engine 的
+ * - 复用既有机制，不另造工作流引擎：子任务合同直接映射 @stratix-rts/task-engine 的
  *   MissionDecompositionSpec，并用**同一份** validateMissionDecomposition 校验 DAG
  *   （不是自称兼容）；护栏复用 eval-optimize-loop 与 core/task-engine 的既有常量；
  *   一键停止指向既有 evaluation halt 能力，只描述、不新造停止状态机。
@@ -21,7 +21,7 @@ import {
   validateMissionDecomposition,
   type MissionBrief,
   type MissionDecompositionSpec,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import { scopeOf } from '../../core/project/entity-scope';
 import { DEFAULT_TASK_MAX_OUTPUT_EVENTS, type CharacterView, type UnitView } from '../../core/types';
@@ -654,7 +654,7 @@ export function generateTeamPlan(
   if (!/^[A-Za-z0-9_-]+$/.test(planId)) throw new Error('planId 含非法字符');
   const notes: readonly string[] = [
     '草稿计划：仅生成合同，未派发任何 core 命令 —— mission.create / mission.decompose / mission.confirm 与 eval loop.start 都没有执行，每一步 executed=false。',
-    `子任务合同已通过 @stratix/task-engine 的 validateMissionDecomposition 校验（${subtasks.length} 个节点 ∈ 2..6，四段 brief 齐全，DAG 无环）。`,
+    `子任务合同已通过 @stratix-rts/task-engine 的 validateMissionDecomposition 校验（${subtasks.length} 个节点 ∈ 2..6，四段 brief 齐全，DAG 无环）。`,
     `真实验证（${commands.length} 条命令）与独立复核（${reviewer.name} ≠ 实施者 ${implementer.name}）已纳入 DAG，不允许“写完就完成”。`,
     `合并、超预算、超轮次由当前活跃 driver「${activeDriver}」确认；自循环不得自行 merge。`,
     '一键停止：POST /api/tasks/:taskId/evaluation/halt（既有 evaluation halt 能力，保留现场与已产出）。本合同只描述既有能力，不新造停止状态机。',

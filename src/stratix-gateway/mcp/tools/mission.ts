@@ -21,7 +21,7 @@
  * @since task_201_03 新增 `stratix_mission_decompose`（task_201_02 已在 core 交付原子拆解命令
  *   mission.decompose，本单把它接进 MCP 工具面）：实际写入**只发一条**
  *   `host.dispatchCommand({ type: 'mission.decompose', ... })`，合同 / DAG / 物化 / 父聚合规则
- *   全部在 core 与 `@stratix/task-engine`（dispatch 前的领域预校验也只调**同一份**包纯函数，
+ *   全部在 core 与 `@stratix-rts/task-engine`（dispatch 前的领域预校验也只调**同一份**包纯函数，
  *   不在 MCP 复制规则）；同时 mission_status 单条模式补齐父子关系的**审计读回面**
  *   （parent_id / instance_id / decomposition / children / aggregation）。
  * @since v3.6（task_120）补上编组任务的**生命周期收尾**（确认 / 撤掉）：
@@ -65,11 +65,11 @@
  *   早于保留期的历史被挤出后回 mission_not_found（错误文案与 hint 说清这一条，不再让调用方猜）。
  */
 
-// 任务域「什么算终态」只有 @stratix/task-engine 那一份（isTerminalTaskStatus）—— 与 task.ts 取
+// 任务域「什么算终态」只有 @stratix-rts/task-engine 那一份（isTerminalTaskStatus）—— 与 task.ts 取
 //   dropSettledTasks 同一个源头：受控释放口（R1d）要判「挂载任务结清没」，工具层抄一份必然漂移
 //   （core 丢终态、工具不丢 ⇒ 明明收尾的活儿被当成在跑，释放口永远不放行）。
 // 需求门依赖的判定口径（task_1797091811197_5）：「门依赖只有 done 才算满足」这条判据在
-//   @stratix/task-engine 的 mission-machine 里（可选参数，缺省 = 旧行为一字不变），
+//   @stratix-rts/task-engine 的 mission-machine 里（可选参数，缺省 = 旧行为一字不变），
 //   「哪些依赖是门」只有需求门账本知道 —— 工具层从账本读出门依赖的 id / kind 喂进去。
 import {
   applyMissionMetadata,
@@ -87,7 +87,7 @@ import {
   type MissionTokenBudget,
   type MissionTokenEstimate,
   type TaskStatus,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 // 需求门（mission_1796617749310_16 R2）：gate 的取值词表与合法性判定用账本模块的同一份 ——
 //   不在 MCP 复制第二份词表（两处词表一漂移，工具收下的 gate 就会被账本拒）。
@@ -112,7 +112,7 @@ import { validateLabels } from '../../../core/labels';
 //   reconcileAssignedUnits 是 core 建档时的**名单对账口径**（去重、剔未知单位、截断）——
 //   先验后建要用**同一份**口径判"有效名单是不是空的"，另写一份必然漂移。
 // ★ dropSettledMissions 同样从这个出口取（与 task.ts 取 dropSettledTasks 同一个源头）：编组域「什么算终态」
-//   只有 @stratix/task-engine 那一份定义，core/mission 的 machine.ts 原样转出 —— 容量守门与 core 的
+//   只有 @stratix-rts/task-engine 那一份定义，core/mission 的 machine.ts 原样转出 —— 容量守门与 core 的
 //   createMission 用**同一个函数**腾位子，不在这里另写一份终态判定（抄一份必然漂移：core 丢终态、工具不丢）。
 import {
   checkDualTrackSynthesisReady,
@@ -190,7 +190,7 @@ import {
 } from './mission-metadata-store';
 // 孤儿挂载任务的级联收尾（@since task_1797792082052_2 · mission_103 SPEC P1）：
 //   worker 进程死亡 ⇒ 挂载任务永远 running ⇒ 编组任务撤不掉（死锁）。
-//   判据在 @stratix/task-engine（planMissionCancelCascade）；本模块只喂事实与收尾动作。
+//   判据在 @stratix-rts/task-engine（planMissionCancelCascade）；本模块只喂事实与收尾动作。
 import { settleOrphanMountedTasks } from './orphan-settle';
 // units 入参解析（mission_1797351184284_76）：角色 id → 战场单位 id 的确定性映射 + 明确拒绝。
 import { resolveUnitsArgument, type ResolvedUnits } from './unit-roster';
@@ -431,7 +431,7 @@ export const missionCreateTool: ToolSpec = {
     //   ⇒ 自动驾驶发现缺口立不了单、板空也补不了单。
     //   判定积木与 core 逐条同源（scopeOf(state.activeInstanceId) → filterInstanceScope →
     //   dropSettledMissions(scoped, MAX_MISSIONS - 1) → kept.length >= MAX_MISSIONS 才算真满了），
-    //   「什么算终态」不在这里另写一份（那份定义在 @stratix/task-engine，经 core/mission 出口转出）。
+    //   「什么算终态」不在这里另写一份（那份定义在 @stratix-rts/task-engine，经 core/mission 出口转出）。
     //   副本口径：上限是**每副本**的 —— 别的副本的编组任务不占本副本的位子（design §1.4 B4a）。
     const capacityScope = scopeOf(state.activeInstanceId);
     const scopedMissions = filterInstanceScope(state.missions ?? [], capacityScope);
@@ -666,7 +666,7 @@ export const missionCreateTool: ToolSpec = {
  *   的子任务（task_201_03；core 侧的原子拆解命令由 task_201_02 交付）。
  *
  * why 只发一条命令：拆解的合同校验、DAG 判定、物化、每副本容量与原子写入**全部**在 core
- *   （manager.decomposeMission → @stratix/task-engine 的 validate / materialize 纯函数）——
+ *   （manager.decomposeMission → @stratix-rts/task-engine 的 validate / materialize 纯函数）——
  *   MCP 在这里重写任何一条规则都会造出第二份真相（§3.1 投影而非新功能层）。
  *   dispatch 前的领域预校验调的是**同一份**包纯函数（validateMissionDecomposition），
  *   只为把"不可能合法"的合同挡在零副作用处，规则本身没有第二份。
@@ -3075,7 +3075,7 @@ export const missionConfirmTool: ToolSpec = {
  * 挂载任务结清判定（受控释放口 R1d 的唯一判据）。
  *
  * 「挂载」= 角色任务带 mission_id 派发（那条 id 是终态回报链的钥匙）；「结清」= 名下**没有任何非终态**
- * 的挂载任务（终态口径取 @stratix/task-engine 的 isTerminalTaskStatus —— 任务域只有那一份定义）。
+ * 的挂载任务（终态口径取 @stratix-rts/task-engine 的 isTerminalTaskStatus —— 任务域只有那一份定义）。
  * why 在工具层判：core 的相位机只认 mission 自己的相位，不认识挂载任务（core 零 IO 铁律）；
  *   而「这条单还有没有活儿在跑」正是释放口该不该放行的唯一问题。
  */
@@ -3432,7 +3432,7 @@ export const missionCancelTool: ToolSpec = {
  *   任何工作），有挂载 = 活儿在跑（挡门）。这两道裁决在 core 的 manager 与引擎判据
  *   （missionWithdrawDecision，task_1797796910300_1）里，
  *   （findUnsettledMissionTasks，判据单源 isTerminalTaskStatus），工具不另写一套；
- *   相位合法性（只认 confirmed）在 @stratix/task-engine 的相位机 —— 同样不另写一套。
+ *   相位合法性（只认 confirmed）在 @stratix-rts/task-engine 的相位机 —— 同样不另写一套。
  *
  * why 不设 driver 闸：与 mission 域既有工具（create / confirm / cancel / complete / halt）同一口径。
  */

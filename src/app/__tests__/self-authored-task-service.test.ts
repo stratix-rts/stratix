@@ -6,13 +6,13 @@
  *   ② 未确认的自造任务不执行（canRun = false）；副驾确认后才可执行；
  *   ③ 创建者不得自审自批（提案口与确认口两处都拒）。
  *
- * 判据本身在 @stratix/task-engine 的 self-authored-task.ts（纯函数），这里只测 IO 侧的行为。
+ * 判据本身在 @stratix-rts/task-engine 的 self-authored-task.ts（纯函数），这里只测 IO 侧的行为。
  */
 
 import {
   SELF_AUTHORED_TASK_CONFIRMED_STATUS,
   SELF_AUTHORED_TASK_PENDING_STATUS,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import { createSelfAuthoredTaskService } from '../services/self-authored-task-service';
 

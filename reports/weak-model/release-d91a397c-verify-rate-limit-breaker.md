@@ -31,7 +31,7 @@ autopilot/release-d91a397c-verify-rate-limit-breaker
 $ date -u +"%Y-%m-%dT%H:%M:%SZ"
 2026-12-08T19:39:21Z
 $ curl -s http://127.0.0.1:7724/health
-{"status":"ok","timestamp":1796758761230,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"d91a397cbffe7263f79dda1030f488426cb10783","startedAt":1796758168291,"build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","distFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966"}}}
+{"status":"ok","timestamp":1796758761230,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"d91a397cbffe7263f79dda1030f488426cb10783","startedAt":1796758168291,"build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","distFingerprint":"96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966"}}}
 $ git -C /home/hotjp/Work/stratix-autopilot merge-base --is-ancestor 88e1f9141dd4 HEAD && echo contains-fix
 contains-fix
 $ git -C /home/hotjp/Work/stratix-autopilot rev-parse HEAD && git -C /home/hotjp/Work/stratix-autopilot rev-parse --abbrev-ref HEAD

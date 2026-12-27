@@ -32,7 +32,7 @@
 
 1. **dev 侧量错进程（核心发现，非本单造成）**：M0 用 `pgrep … | head -n1` 取 dev 样本，命中 tsx CLI 包装进程（66.7 MiB），漏掉其子进程（tsx worker，6 轮中位 177.8 MiB，比生产中位 172.2 MiB 还高）。本单改进程组枚举逐个采样；tsx v4.21.0 `dist/cli.mjs` 源码确认其以 `spawnProcess` 起子进程并常驻监督（restart/kill 逻辑）。**建议 M0 的 dev 基线作废重采；生产基线经本单复现有效。**
 2. **测量脚本的 `pkill -f` 误伤调用方 shell**：模式串命中调用脚本的 shell 自身命令行 → 作业被 SIGTERM 打断（退出码 143/144）。已改为只按 PGID 回收；事后核查真机常驻 gateway（7723/7724/7725）未受影响（`/api/health` 仍 `booted:true`）。
-3. **worktree 的 `src/node_modules/@stratix/task-engine` 指向未构建的 `packages/task-engine`**（无 `dist/`）→ dev 侧 tsx 启动 `MODULE_NOT_FOUND`。因 G1 禁止写 `packages/**`，改为在 `/tmp/m1/dev-src`（worktree `src/` 逐字节副本，`diff -r` 核对）运行并把软链指向已构建的同名包。
+3. **worktree 的 `src/node_modules/@stratix-rts/task-engine` 指向未构建的 `packages/task-engine`**（无 `dist/`）→ dev 侧 tsx 启动 `MODULE_NOT_FOUND`。因 G1 禁止写 `packages/**`，改为在 `/tmp/m1/dev-src`（worktree `src/` 逐字节副本，`diff -r` 核对）运行并把软链指向已构建的同名包。
 4. **`better-sqlite3` 原生绑定 ABI 不匹配**（node 23 vs 预编译 node 24）→「换 native SQLite 替掉 sql.js(WASM)」这条候选无法实测，如实标「定性/未实测」，不进 top-3 收益表。
 5. **产物里的 `source-map` npm 包由 `handlebars` 拉入**（11 模块）——与本单主题无关，量级 ≈0，记录以免被误判为 sourcemap 开关的副作用。
 6. **dev 包装进程与 M0 同款 cmdline 的 RSS 差 ~6.7 MiB**（75,068 vs 68,344 kB）：探针（`--require`）与工作目录差异所致，不改变结论（包装进程 ~67–75 MiB ≪ worker 171–176 MiB）。

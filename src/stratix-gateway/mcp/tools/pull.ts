@@ -27,7 +27,7 @@
  */
 
 // 任务域的终态口径与标题上限只有包里那一份（与 tools/task.ts 同源）—— 这里不另抄。
-import { dropSettledTasks, GOAL_TITLE_MAX, MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
+import { dropSettledTasks, GOAL_TITLE_MAX, MAX_TASK_SUMMARY_LEN } from '@stratix-rts/task-engine';
 
 import {
   crossInstancePoolUsage,
@@ -206,7 +206,7 @@ function optionalNames(args: Args, key: string): readonly string[] | undefined {
  * 交付合同（delivery 子对象）—— 必填规则与 task_assign 逐条同款（allowedPaths / verificationCommands 非空）；
  * 路径条目的空白检查与泵共用 core/dispatch 的谓词，其余路径规则过包里同一个归一。
  * why 本地一份而不从 tools/task.ts 导出：那边是模块私有函数，为新工具去改它的导出面 = 动既有工具的文件；
- *   两处同取 @stratix/task-engine 的 normalizeTaskDeliveryContract，判定不会分叉。
+ *   两处同取 @stratix-rts/task-engine 的 normalizeTaskDeliveryContract，判定不会分叉。
  */
 function requiredDelivery(value: Args): TaskDeliveryContract {
   const allowedPaths = optionalStringArray(value, 'allowedPaths');

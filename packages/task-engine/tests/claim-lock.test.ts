@@ -16,7 +16,7 @@ import {
   revokeTaskClaimLock,
   TASK_CLAIM_LOCK_ORPHAN_THRESHOLD_MS,
   type TaskClaimLock,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 const NOW = 1_000_000;
 

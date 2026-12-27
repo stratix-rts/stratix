@@ -151,7 +151,7 @@ build-new:      js_files=885 js_bytes=10909116 map_files=0 inline_map_files=0
 
 ## 九、事故与判断记录
 
-1. **基线暂存编译失败**：第一次搭对照变体时，`@stratix/task-engine` 软链指到了主检出的包，那份是 G2 体积守卫合并**之前**的旧包（`src/delivery-gates.ts` 里 0 处 `TaskDeliverySizeAudit`）⇒ 编译报 `has no exported member named 'TaskDeliverySizeAudit'`。**处置**：软链改指本工作区自建的 `packages/task-engine`（`npm run build:task-engine` 已构建，17 文件，指纹 `8dbcb651…`）。
+1. **基线暂存编译失败**：第一次搭对照变体时，`@stratix-rts/task-engine` 软链指到了主检出的包，那份是 G2 体积守卫合并**之前**的旧包（`src/delivery-gates.ts` 里 0 处 `TaskDeliverySizeAudit`）⇒ 编译报 `has no exported member named 'TaskDeliverySizeAudit'`。**处置**：软链改指本工作区自建的 `packages/task-engine`（`npm run build:task-engine` 已构建，17 文件，指纹 `8dbcb651…`）。
 2. **`setsid` 权限不够**：新建的 `launch.sh` 落盘是 644，`setsid` 无法 exec ⇒ 每格 `session_leader_pgid=` 为空。**处置**：`chmod +x` 三个脚本后重跑，并清掉了上一次失败留下的空产物与残留进程。
 3. **`/tmp/m2` 与另一单共享**：另一 agent（`task_1797391540297_5`，node v26.14.0）在 11:44–11:51 用过同一 `/tmp/m2`，留了 `prod-m2-r{1..4}.log` / `prod-old-r{1,2}.log`。**处置**：本单文件名一律带 `m2-baseline-` / `m2-new-` 前缀，与对方的 `prod-*` 无碰撞（对方产物未被覆盖）；端口段对方用 7544/7546/7548，时间上不重叠且我方端口逐格唯一。
 4. **`launch.sh` 的 `$$` 语义**：`exec bash -c "$CMD_STR"` 之前必须先写下 `$$`，否则被测命令的 PGID 拿不到；这个坑与 M1 一致，脚本注释里留了记录。

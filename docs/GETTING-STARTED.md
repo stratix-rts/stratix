@@ -51,7 +51,7 @@ npm run doctor     # 工具链自检（端口 / 依赖 / 目录）
 
 > 本手册写作时的检出是用 `cp -al` 从主检出硬链接复制的 `node_modules`（没有重新 `npm ci`）；
 > `npm ci` 全新安装这条没在走查里跑过，但它是仓库 Quick Start 的标准入口。
-> 注意克隆 / 硬链接来的 `node_modules/@stratix/task-engine` 可能仍是指向源检出的软链 ——
+> 注意克隆 / 硬链接来的 `node_modules/@stratix-rts/task-engine` 可能仍是指向源检出的软链 ——
 > typecheck 会读别家的陈旧 dist，重指到本检出再 `npm run build:task-engine`。
 
 ### 1.2 开发形态（⏳ 未在走查中启动；端口与数据目录口径已核对启动器源码 ✅）

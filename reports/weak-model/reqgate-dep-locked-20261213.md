@@ -147,7 +147,7 @@ $ npm run typecheck                            → 0 错（build:task-engine + t
 $ npx eslint <4 个改动的源文件>                 → 0 problem
 ```
 
-- **软链环境**：本 worktree 的 `node_modules/@stratix/task-engine` 原先指向**别的 worktree**
+- **软链环境**：本 worktree 的 `node_modules/@stratix-rts/task-engine` 原先指向**别的 worktree**
   （`task_1797090042421_1`）的包 —— 已按惯例 `ln -sfn` 指回本检出 `packages/task-engine`，
   并 `npm --prefix packages/task-engine run build` 重建（jest 另有 moduleNameMapper 直指源码，
   typecheck 走的是 dist，两条都要对）。

@@ -51,7 +51,7 @@
 
 import type { MissionView } from '../types';
 
-/** 子任务收尾相位的词表 —— 与 `@stratix/task-engine` 的 TERMINAL_PHASES（done / cancelled）同源。 */
+/** 子任务收尾相位的词表 —— 与 `@stratix-rts/task-engine` 的 TERMINAL_PHASES（done / cancelled）同源。 */
 export type MissionSettlementPhase = 'done' | 'cancelled';
 
 /** 台账里的一条收尾记录（core 侧只定义**形状**，序列化与落盘归注入方）。 */

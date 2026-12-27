@@ -31,16 +31,16 @@
  * @since task_1797294485098_1（worldAt(t) 纯函数回放 + 快照兜底优先级 R3）。
  * @since task_1797695801906_4（G2 拆仓下沉）：本体自 src/world/objects/replay-priority.ts
  *   迁入 @stratix/contracts（服务端闭包跨到它，见 reports/design/split-m2/build-face.md
- *   §3.4）；`TaskTimelineEntry` 类型改从同仓 `@stratix/task-engine` 取（contracts 的
+ *   §3.4）；`TaskTimelineEntry` 类型改从同仓 `@stratix-rts/task-engine` 取（contracts 的
  *   core/types.ts 已是同一口径）；原路径只留兼容 shim。
  */
 
-import type { TaskTimelineEntry } from '@stratix/task-engine';
+import type { TaskTimelineEntry } from '@stratix-rts/task-engine';
 
 import { BUILDING_COMPOSER_VERSION } from './building-composer-version';
 
 /**
- * 包版本号（`@stratix/task-engine` 的版本，packages/task-engine/package.json 的 `version`）。
+ * 包版本号（`@stratix-rts/task-engine` 的版本，packages/task-engine/package.json 的 `version`）。
  *
  * why 白名单内声明常量而不是运行时读 package.json：铁律 2 —— 版本是**事实源声明**，
  *   改包版本时这里同步 bump（漏 bump 会被本文件的表驱动测试钉住吗？不会自动，

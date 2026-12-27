@@ -22,7 +22,7 @@
  * @since mission_1797356576012_7 · R4
  */
 
-import { isTerminalTaskStatus, matchesPathPrefix } from '@stratix/task-engine';
+import { isTerminalTaskStatus, matchesPathPrefix } from '@stratix-rts/task-engine';
 
 import type { CharacterTask } from '../types';
 
@@ -109,7 +109,7 @@ export interface MissionLineageReevaluationResult {
  * 名下**还没结算**的角色任务 id（@since mission_1797356576012_7 · R4）。
  *
  * why 判据单源 `isTerminalTaskStatus`：终态词表（completed / failed / cancelled）
- *   在 `@stratix/task-engine` 里是**唯一事实源**（与「已结算」口径同源，见
+ *   在 `@stratix-rts/task-engine` 里是**唯一事实源**（与「已结算」口径同源，见
  *   docs/UBIQUITOUS-LANGUAGE.md 的「收尾」「聚合验收门」）—— 本文件不再另抄一份。
  *
  * why 名下零任务按「没有未结算任务」处理（空集）：真实链路上**有**血统检查点
@@ -317,7 +317,7 @@ export function decideLineageProbeOutcome(
  * 合同声明的**素材落点**（core 侧判据形状 · @since mission_1798260743354_41）。
  *
  * why 不是合同类型本身直接进判据：core 的判据面只认「任务 id ↔ 落点」这一层事实，
- *   合同类型住在 @stratix/task-engine（契约面），判据面住在 core（判定面）——
+ *   合同类型住在 @stratix-rts/task-engine（契约面），判据面住在 core（判定面）——
  *   两层各守其职，判定不直接吃合同类型。
  */
 export interface MissionAssetLandingDeclaration {

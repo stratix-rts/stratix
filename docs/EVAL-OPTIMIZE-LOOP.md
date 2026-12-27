@@ -77,7 +77,7 @@
 引擎用例（`packages/task-engine/tests`）此前只在引擎包自己的 runner 里跑，**根 `npx jest` 与 CI 都不覆盖它** ——
 改引擎时五条交付验收命令与全量 jest 一条都不会执行引擎自己的用例。现已收编：
 
-- 根 `jest.config.js` 的 `roots` 追加 `packages/task-engine/tests`（根配置把 `@stratix/task-engine` 映射到源码位，
+- 根 `jest.config.js` 的 `roots` 追加 `packages/task-engine/tests`（根配置把 `@stratix-rts/task-engine` 映射到源码位，
   不是 dist）⇒ 全量 `npx jest`（含本循环的 `verificationCommands` 里任何一条全量 jest）与 CI 的引擎切片都覆盖引擎用例；
 - CI（`.github/workflows/ci.yml`）另跑两条：`npx jest packages/task-engine --runInBand`（根配置，证明 roots 收编生效）
   与 `npm --prefix packages/task-engine run test`（引擎自带 runner，即派单合同要追加的那条显式命令）；

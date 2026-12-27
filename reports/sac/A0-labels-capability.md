@@ -194,21 +194,21 @@ $ bash /home/hotjp/.openclaw/workspace/tmp/sac/cpu-lock.sh bash -c 'set -e; npm 
 > npm run build:task-engine && tsc --noEmit
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-sac-a0/packages/task-engine/dist/build-manifest.json fingerprint=ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044 files=9
 > stratix@0.1.0 typecheck:app
 > npm run build:task-engine && tsc -p tsconfig.app.json --noEmit
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-sac-a0/packages/task-engine/dist/build-manifest.json fingerprint=ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044 files=9
 > stratix@0.1.0 typecheck:tests
 > npm run build:task-engine && tsc -p tsconfig.test.json --noEmit
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-sac-a0/packages/task-engine/dist/build-manifest.json fingerprint=ae8a857d2b1ca6fe959e2113faaa09316cdcf12495538e952e935b52daf84044 files=9
 [cpu-lock] 结束 exit=0：bash -c set -e; npm run typecheck && npm run typecheck:app && npm run typecheck:tests

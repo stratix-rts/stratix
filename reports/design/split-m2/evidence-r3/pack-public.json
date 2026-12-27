@@ -225,12 +225,12 @@
   "requireRewrites": [
     {
       "file": "packages/contracts/dist/cjs/core/types.js",
-      "from": "@stratix/task-engine",
+      "from": "@stratix-rts/task-engine",
       "to": "require(\"../../../../task-engine/dist/cjs/index.js\")"
     },
     {
       "file": "packages/contracts/dist/cjs/rest-dto/task-result.js",
-      "from": "@stratix/task-engine",
+      "from": "@stratix-rts/task-engine",
       "to": "require(\"../../../../task-engine/dist/cjs/index.js\")"
     }
   ],

@@ -29,7 +29,7 @@
  *   巡检周期注入小值（真机 5s → 80ms）把「到点前续期 / 到点收尸」压进 jest 预算。
  */
 
-import type { TaskDeliveryContract } from '@stratix/task-engine';
+import type { TaskDeliveryContract } from '@stratix-rts/task-engine';
 
 import { resetBus } from '../../core/bus';
 import { createStore, type CoreStore } from '../../core/store';

@@ -12,7 +12,7 @@ import {
   rankByPersonaAffinity,
   taskTypeTagsOf,
   type PersonaAffinable,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 function task(id: string, kind: string, createdAt = 1): PersonaAffinable {
   return { id, labels: { kind }, createdAt };

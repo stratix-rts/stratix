@@ -10,7 +10,7 @@ import {
   type EvalOptimizeLoopState,
   type UnmergedDeliveriesRequest,
  TaskResultEnvelope } from '@stratix/contracts';
-import { deriveGoalTitle } from '@stratix/task-engine';
+import { deriveGoalTitle } from '@stratix-rts/task-engine';
 
 // M1-a：契约类型改从 @stratix/contracts 读。
 // 未并回交付清单的请求契约与处置过滤口径（@since task_1797566363937_40）：
@@ -428,7 +428,7 @@ function wipOccupantsSection(
 /**
  * 在制计数口径的一句话说明（回执里带，便于调用方把数字解释给别人听）。
  *
- * why 要写进回执：计数本身在 `@stratix/task-engine` 的 `buildMissionQueue` 里
+ * why 要写进回执：计数本身在 `@stratix-rts/task-engine` 的 `buildMissionQueue` 里
  * （`inProgress` = 本副本 confirmed / running 的编组任务条数），工具层只**复述**它，
  * 不重算 —— 但口径得能被看到，否则「在制 2」是个没有解释的裸数字。
  */

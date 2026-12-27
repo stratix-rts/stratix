@@ -25,7 +25,7 @@ stratix/task-engine-s2
 ## 1. 做了什么（一句话）
 
 把 `src/core/task/` 下**六件**任务域纯逻辑（pipeline 形状与判据、拉取式认领裁决、run 工具面
-推导、唤醒票台、实例归属口径、幂等/码点守门）**原样搬进** `@stratix/task-engine`，
+推导、唤醒票台、实例归属口径、幂等/码点守门）**原样搬进** `@stratix-rts/task-engine`，
 core 侧只留薄再导出（对外导出面逐名不变），消费方 import 路径一行未改，运行时行为逐字不变；
 `src/core/task/driver.ts` **不迁**（原因见 §3.1，实测证据齐）。
 
@@ -63,7 +63,7 @@ core 侧只留薄再导出（对外导出面逐名不变），消费方 import �
 | `MAX_TASK_PROMPT_LEN` | `packages/task-engine/src/types.ts` |
 | `PREV_OUTPUT_MAX` / `MAX_PIPELINE_STEPS` / `MAX_PIPELINE_NAME_LEN` / `MAX_PIPELINE_TEMPLATE_LEN` / `MAX_PIPELINE_ISSUE_LEN` | `packages/task-engine/src/types.ts` |
 
-why 合法：`@stratix/contracts` 的 package.json 本就依赖 `@stratix/task-engine`（方向 contracts → task-engine）；
+why 合法：`@stratix/contracts` 的 package.json 本就依赖 `@stratix-rts/task-engine`（方向 contracts → task-engine）；
 反向（task-engine → contracts）会成环，故包内用**结构形状**（`PipelineSpecLike` / `PipelineCharacterLike`）
 承接，core 侧再用两个同名转发函数把**精确的契约类型签名**保住（见 §4.1）。
 
@@ -73,7 +73,7 @@ why 合法：`@stratix/contracts` 的 package.json 本就依赖 `@stratix/task-e
 
 ### 3.1 `src/core/task/driver.ts` —— 未迁（三条实测证据）
 
-**理由**：该文件被 **Node ESM** 的自检脚本静态 import；一旦把它改成「静态再导出 @stratix/task-engine」，
+**理由**：该文件被 **Node ESM** 的自检脚本静态 import；一旦把它改成「静态再导出 @stratix-rts/task-engine」，
 Node 的 ESM 解析会走包的 `"import"` 条件 ⇒ 指向 **`dist/esm/index.js`（构建产物，`dist/` 不入库）**，
 而该 ESM 产物有两个既有问题：
 
@@ -95,7 +95,7 @@ FAIL src/app/__tests__/minimax… 之外的 sac-doctor 套件
 
 # 步骤 2：迁移版 driver.ts + 整个 dist 移走
 Error [ERR_MODULE_NOT_FOUND]: Cannot find module
-  '…/worktree/src/node_modules/@stratix/task-engine/dist/esm/index.js'
+  '…/worktree/src/node_modules/@stratix-rts/task-engine/dist/esm/index.js'
   imported from …/worktree/src/core/task/driver.ts
   Test Suites: 1 failed, 1 total
 
@@ -106,7 +106,7 @@ Tests:       31 passed, 31 total
 
 ⇒ 结论：`driver.ts` 的 5 个导出（`DEFAULT_TASK_DRIVER` / `DEFAULT_EXTERNAL_TASK_DRIVER` /
 `MAX_TASK_DRIVER_LENGTH` / `hasTaskDriverControlCharacter` / `normalizeTaskDriver` / 类型 `ProjectDriverState`）
-**留在 core 原样**。**后续动作（不在本单写范围）**：先修 `@stratix/task-engine` 的 ESM 产物
+**留在 core 原样**。**后续动作（不在本单写范围）**：先修 `@stratix-rts/task-engine` 的 ESM 产物
 （构建后把相对说明符补成带扩展名），再迁 `driver.ts`；否则任何被 `.mjs` 脚本静态 import 的
 core 文件都不能静态依赖本包。
 
@@ -354,7 +354,7 @@ src/core/task/wake-ticket.ts                       | 261 +-----
 
 ## 9. grep 自证：运行时**不依赖** LRA 进程 / CLI
 
-`@stratix/task-engine` 是**纯域逻辑**包：它不启动 LRA 进程、不调 LRA CLI、不读 LRA 的文件。
+`@stratix-rts/task-engine` 是**纯域逻辑**包：它不启动 LRA 进程、不调 LRA CLI、不读 LRA 的文件。
 实测 grep（命令与输出原文）：
 
 ```bash
@@ -395,7 +395,7 @@ $ grep -rnE "from '(\.\./){2,}|src/core|/src/" packages/task-engine/src/ | grep 
 
 ## 10. 环境备注（复验须知）
 
-1. **worktree 的 `node_modules` 是主检出的软链** ⇒ `node_modules/@stratix/task-engine` 解析到
+1. **worktree 的 `node_modules` 是主检出的软链** ⇒ `node_modules/@stratix-rts/task-engine` 解析到
    **主检出的那份包**（陈旧 dist）。本单为此在 worktree 内补了指向本 worktree 包的软链：
    `src/node_modules/@stratix/{task-engine,contracts}` 与 `packages/contracts/node_modules/@stratix/{task-engine,contracts}`。
    这些是**环境修复**（`node_modules` 不入库），不是交付物；新工作区复验时 `npm ci` 会自动建出等价链接。
@@ -589,7 +589,7 @@ cherry-pick 内容之外**零改动**：`git status --porcelain` 干净（唯一
 `forbiddenPaths`（`vendor`、`package.json`）**未碰**。
 
 **环境修复（不入库，`node_modules` 被 `.gitignore` 排除）**：本 worktree 的 `node_modules` 是**主检出的软链**
-⇒ `node_modules/@stratix/task-engine` 会解析到主检出的那份陈旧包（`packages/task-engine/src/` 无本单新增文件）。
+⇒ `node_modules/@stratix-rts/task-engine` 会解析到主检出的那份陈旧包（`packages/task-engine/src/` 无本单新增文件）。
 本轮在 worktree 内补齐指向**本 worktree 包**的软链：
 `src/node_modules/@stratix/{task-engine,contracts}`（工作区建立时已在）与
 `packages/contracts/node_modules/@stratix/{task-engine,contracts}`（本轮补建 —— contracts 源码反向 import

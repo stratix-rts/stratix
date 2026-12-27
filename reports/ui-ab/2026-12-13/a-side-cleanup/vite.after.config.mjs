@@ -11,7 +11,7 @@
  *   /api 与 /textures 代理到**同一台后端** 7724、/ws 代理到 7725，
  *   于是「数据 / 视口 / 后端」三者与修前那一轮完全一致，**只有被测代码版本不同**。
  *
- * 本文件只做三件事：改端口、改代理目标、把 @stratix/task-engine 别名到本工作区；
+ * 本文件只做三件事：改端口、改代理目标、把 @stratix-rts/task-engine 别名到本工作区；
  * 其余全部继承仓库主配置（vite.config.ts）。
  *
  * why 是 .mjs 不是 .ts：reports/ 下的 .ts 不在 tsconfig.eslint.json 的 include 里，
@@ -30,15 +30,15 @@ export default async (env) => {
     '/ws': { target: 'ws://127.0.0.1:7725', changeOrigin: true, ws: true },
   };
   config.server = server;
-  // @stratix/task-engine 走**本工作区自己的包源码**：node_modules 里那条链接指向
+  // @stratix-rts/task-engine 走**本工作区自己的包源码**：node_modules 里那条链接指向
   // 另一份检出（/home/hotjp/Work/stratix-autopilot/packages/task-engine），它在
   // 本工作区的根之外 ⇒ vite 的 fs.allow 拒绝 ⇒ 运行期报
-  // 「Failed to resolve entry for package @stratix/task-engine」。
+  // 「Failed to resolve entry for package @stratix-rts/task-engine」。
   // 仓里只 import 裸说明符（无子路径），别名到 src/index.ts 即可（对齐 tsconfig.test.json 的 paths 口径）。
   const resolve = { ...(config.resolve ?? {}) };
   resolve.alias = {
     ...(resolve.alias ?? []),
-    '@stratix/task-engine': new URL('../../../../packages/task-engine/src/index.ts', import.meta.url).pathname,
+    '@stratix-rts/task-engine': new URL('../../../../packages/task-engine/src/index.ts', import.meta.url).pathname,
   };
   config.resolve = resolve;
   return config;

@@ -15,7 +15,7 @@
  *   2. 不复用全局 worldStore —— 每个用例一份隔离的 store，跑完即弃。
  */
 
-import { buildMissionQueue, type CharacterTask, type TaskStatus } from '@stratix/task-engine';
+import { buildMissionQueue, type CharacterTask, type TaskStatus } from '@stratix-rts/task-engine';
 
 import {
   createRequirementGateLedger,

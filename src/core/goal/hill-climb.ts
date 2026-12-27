@@ -31,7 +31,7 @@ import {
   MAX_GOAL_TEXT_LEN,
   type GoalPhase,
   type TaskGoal,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 import { GOAL_SCORE_MAX } from './score';
 

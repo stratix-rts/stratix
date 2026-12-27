@@ -6,7 +6,7 @@
  *   本单要求「本地实例用非默认端口」⇒ 自起一台 7731，root 指本 worktree。
  *
  * 只做三件事：改端口、把 /api 与 /textures 代理到同一台后端 7724、/ws 代理到 7725、
- *   把 @stratix/task-engine 别名到本 worktree 的包源码（node_modules 里那条软链指向另一份检出，
+ *   把 @stratix-rts/task-engine 别名到本 worktree 的包源码（node_modules 里那条软链指向另一份检出，
  *   vite 的 fs.allow 会拒掉仓外路径 ⇒ 运行期报「Failed to resolve entry for package」）。
  * 其余全部继承仓库主配置（含 fx 素材清单中间件 —— 少抄它 /fx/fx-bake-manifest.json 会落到 SPA 兜底）。
  *
@@ -31,7 +31,7 @@ export default async (env) => {
   const resolve = { ...(config.resolve ?? {}) };
   resolve.alias = {
     ...(resolve.alias ?? []),
-    '@stratix/task-engine': new URL('../../../../packages/task-engine/src/index.ts', import.meta.url).pathname,
+    '@stratix-rts/task-engine': new URL('../../../../packages/task-engine/src/index.ts', import.meta.url).pathname,
   };
   config.resolve = resolve;
   return config;

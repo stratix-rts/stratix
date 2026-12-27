@@ -10,7 +10,7 @@
  *   Pin A —— 双轨一轨 cancelled + 一轨 done：父任务可收尾（关单成功）；
  *   Pin B —— 全部 done：行为不变（父任务照常收尾）。
  *
- * @since task_1797652285353_5 收敛语义下沉回 @stratix/task-engine（cancelled 结算 +
+ * @since task_1797652285353_5 收敛语义下沉回 @stratix-rts/task-engine（cancelled 结算 +
  * supersededBy 回挂链）：包函数与裁决版对 cancelled 的结论**一致**（都放行），
  * 分岔点只剩 core 的台账兜底（missing 不当 done）。本文件相应改钉：
  *   - Pin A 的「证据如实挡、裁决放行」改钉「证据如实分账（cancelledChildIds）、结论一致放行」；

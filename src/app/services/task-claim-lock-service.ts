@@ -1,11 +1,11 @@
 /**
- * 文件职责：**认领锁台账**（服务侧 IO）—— 把 @stratix/task-engine 的锁判据（纯函数）落到一份
+ * 文件职责：**认领锁台账**（服务侧 IO）—— 把 @stratix-rts/task-engine 的锁判据（纯函数）落到一份
  *   进程内台账上：会话绑定、孤儿接管、父子继承、在制（WIP）上限、认领/收回审计。
  *   语义移植自 LRA（/home/hotjp/Work/long-run-agent/lra/locks_manager.py，只读参考；运行时不依赖 LRA 进程/CLI）。
  * 输入：认领请求（taskId / sessionId / workerId / 父任务 id / 子任务 id 列表）、心跳、释放 / 收回。
  * 输出：认领裁决（授予 / 拒绝 + 原因 + 持有者）、锁快照、审计条目。
  * 禁止事项：
- *   1. 自己造一套判据 —— 判据只有一份，在 @stratix/task-engine 的 claim-lock.ts；
+ *   1. 自己造一套判据 —— 判据只有一份，在 @stratix-rts/task-engine 的 claim-lock.ts；
  *   2. 无上限增长 —— 台账与审计都有条数上限，超出丢最旧；
  *   3. 跨进程写同一份文件 —— 这是**进程内**台账（认领的原子性由调用方的同步段保证，见 task-service 的认领段）；
  *   4. 替调用方改任务状态 —— 本台账只管锁，不碰任务相位。
@@ -26,7 +26,7 @@ import {
   type TaskClaimLock,
   type TaskClaimLockDecision,
   type TaskWipLimitDecision,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 
 /** 锁台账里最多留多少把锁（超出丢最旧的一把 —— 锁是短命的，审计才留长）。 */
 export const TASK_CLAIM_LOCK_MAX_LOCKS = 512;

@@ -61,7 +61,7 @@ G2 的验证、写范围与拒绝语义未改。不带 `verificationCommands` �
 > npm run build:task-engine && tsc --noEmit
 
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797117125016_84/worktree/packages/task-engine/dist/build-manifest.json fingerprint=a5218174ffd3ff915178d24ccc79554dfdc81f95cf954248562e0a7b01c6a7d2 files=9

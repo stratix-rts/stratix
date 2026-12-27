@@ -254,5 +254,5 @@ $ git merge-base origin/master HEAD
 - **未跑 jest、未启动应用**：本单是只读盘点（且按硬件保护纪律不做全量测试）。文中「已实现」= **代码路径存在且已接线**，不等于运行时验证通过。
 - **草案与旧规格不在 world 仓**：`docs/DEMO-PLAN.md`、`docs/DEMO-MODE.md`、`docs/DEPRECATION-atlas.md`、`docs/PERFORMANCE_GUIDELINES.md` 均**不在 world 仓检出里**（在主仓或拆仓前），本文引用以主仓副本为准。
 - **world 仓共享检出有并行脏文件**（w:packages/contracts/src/core/types.ts、w:src/app/__tests__/battlefield-play-layer.e2e.test.ts 等），本单只读、未碰、未回滚、未暂存。
-- **契约面未独立审计**：`TaskResultEnvelope` 定义在 `@stratix/task-engine` 包内（w:packages/task-engine/src/result.ts:124），本文据该文件源码判断「无 PR 字段」；包内是否存在别处定义的 PR 字段未做二次穷举（已用 grep 全仓 `pullRequest|prUrl|pr_url|mergeRequestUrl` 零命中交叉验证）。
+- **契约面未独立审计**：`TaskResultEnvelope` 定义在 `@stratix-rts/task-engine` 包内（w:packages/task-engine/src/result.ts:124），本文据该文件源码判断「无 PR 字段」；包内是否存在别处定义的 PR 字段未做二次穷举（已用 grep 全仓 `pullRequest|prUrl|pr_url|mergeRequestUrl` 零命中交叉验证）。
 - **草案 §3 的「一条 completed + 一条 failed 各回放一次」**在本单未实机复演（验收证据沿用 m:reports/demo-mode-m0/acceptance.json 的既有真机取证，本单未重跑）。

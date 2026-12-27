@@ -28,7 +28,7 @@ import {
   pipelineAfterSteerAnswer,
   type CharacterTask,
   type TaskPipeline,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 import { createStore, type CoreStore } from '../../../../core/store';
 import { destroyDatabase, initializeDatabase } from '../../../../stratix-database';
 

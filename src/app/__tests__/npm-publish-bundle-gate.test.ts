@@ -2,7 +2,7 @@
  * npm 发布面门禁（@since task_1798115759948_49；issue #226 bundleDependencies 口径）。
  *
  * 钉的语义（四条）：
- *   ① **file: 依赖必须被 bundleDependencies 收录** —— 仓内两个包（@stratix/task-engine /
+ *   ① **file: 依赖必须被 bundleDependencies 收录** —— 仓内两个包（@stratix-rts/task-engine /
  *      @stratix/contracts）以 `file:packages/*` 挂在根 manifest 上；不打进 tarball 的话，
  *      装出来就是「指向不存在目录的 file: 依赖」⇒ 服务起不来。
  *   ② 发布产物**不含 dist/frontend/**（owner 2026-12-24 20:22 拍板：npm 只发服务端面）。
@@ -83,10 +83,10 @@ function makeFixture(): string {
   write('packages/contracts/package.json', fs.readFileSync(path.join(root, 'packages/contracts/package.json'), 'utf8'));
 
   // 已安装形态的仓内包（bundleDependencies 从这里取内容；files 白名单用各自的真 manifest）
-  write('node_modules/@stratix/task-engine/package.json', fs.readFileSync(path.join(root, 'packages/task-engine/package.json'), 'utf8'));
-  write('node_modules/@stratix/task-engine/dist/cjs/index.js', '// 夹具：内嵌的仓内包产物\n');
-  write('node_modules/@stratix/task-engine/dist/cjs/index.js.map', '{}\n');
-  write('node_modules/@stratix/task-engine/dist/cjs/__tests__/index.test.js', '// 夹具：内嵌副本里的用例\n');
+  write('node_modules/@stratix-rts/task-engine/package.json', fs.readFileSync(path.join(root, 'packages/task-engine/package.json'), 'utf8'));
+  write('node_modules/@stratix-rts/task-engine/dist/cjs/index.js', '// 夹具：内嵌的仓内包产物\n');
+  write('node_modules/@stratix-rts/task-engine/dist/cjs/index.js.map', '{}\n');
+  write('node_modules/@stratix-rts/task-engine/dist/cjs/__tests__/index.test.js', '// 夹具：内嵌副本里的用例\n');
   write('node_modules/@stratix/contracts/package.json', fs.readFileSync(path.join(root, 'packages/contracts/package.json'), 'utf8'));
   write('node_modules/@stratix/contracts/dist/cjs/index.js', '// 夹具：内嵌的仓内包产物\n');
   write('node_modules/@stratix/contracts/dist/cjs/index.js.map', '{}\n');
@@ -103,7 +103,7 @@ describe('npm 发布面：内嵌依赖 + 产物洁净度', () => {
       .filter(([, spec]) => String(spec).startsWith('file:'))
       .map(([name]) => name);
 
-    expect(fileDeps.sort()).toEqual(['@stratix/contracts', '@stratix/task-engine']);
+    expect(fileDeps.sort()).toEqual(['@stratix-rts/task-engine', '@stratix/contracts']);
     for (const dep of fileDeps) {
       expect(manifest.bundleDependencies ?? []).toContain(dep);
     }
@@ -132,8 +132,8 @@ describe('npm 发布面：内嵌依赖 + 产物洁净度', () => {
     try {
       const files = await packDryRun(dir);
 
-      expect(files).toContain('node_modules/@stratix/task-engine/package.json');
-      expect(files).toContain('node_modules/@stratix/task-engine/dist/cjs/index.js');
+      expect(files).toContain('node_modules/@stratix-rts/task-engine/package.json');
+      expect(files).toContain('node_modules/@stratix-rts/task-engine/dist/cjs/index.js');
       expect(files).toContain('node_modules/@stratix/contracts/package.json');
       expect(files).toContain('node_modules/@stratix/contracts/dist/cjs/index.js');
     } finally {

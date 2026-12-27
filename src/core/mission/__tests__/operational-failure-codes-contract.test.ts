@@ -1,7 +1,7 @@
 /**
  * 文件职责：**运营死因名单的单一出处契约**（@since task_1797882798390_22）。
  *
- * what：钉住「什么算运营死因」只有**一份**出处 —— 包内 `@stratix/task-engine` 的
+ * what：钉住「什么算运营死因」只有**一份**出处 —— 包内 `@stratix-rts/task-engine` 的
  *   `OPERATIONAL_FAILURE_CODES`；src 侧那份 `OPERATIONAL_FAILURE_CODES_EXTENDED` 只是它的
  *   **别名**（消费面 import 面一个字不改）。
  *
@@ -22,7 +22,7 @@ import {
   RATE_LIMITED_FAILURE_CODE,
   isOperationalFailureCode,
   missionDeferralDecision,
-} from '@stratix/task-engine';
+} from '@stratix-rts/task-engine';
 import {
   isOperationalFailureCodeExtended,
   missionDispositionForFailedTask,

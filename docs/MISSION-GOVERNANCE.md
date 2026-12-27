@@ -454,7 +454,7 @@ diff，加上同名分支视角下已提交未合并的 WIP commit。
 
 **规则**：派单受理时探针枚举同 base 触点（只读：`git diff --name-only`、
 `git ls-files --others`、`git rev-parse`，零写入零引用变更），与本次 allowedPaths 逐文件
-比对（**与 G2 同一把尺子**：`@stratix/task-engine` 的 `auditTaskWriteScope`）。差集非空 ⇒
+比对（**与 G2 同一把尺子**：`@stratix-rts/task-engine` 的 `auditTaskWriteScope`）。差集非空 ⇒
 invalid_arguments **零副作用拒收**（不建单、不建工作区、不占角色、不起 CLI），
 details 逐文件点名越界触点。判据落在 `src/stratix-gateway/mcp/tools/task.ts` 的受理前
 守门段（容量守门之后、分支前置校验之前）；生产探针在
@@ -950,7 +950,7 @@ curl `/api/health` 对照 `git log` 才发现 ⇒「合并后第一空窗换新�
 编组任务被既有的 failed → cancelled 连坐语义整单中止 —— 那不是「这单做砸了」，是**通道**死了；
 真机形态见 mission_1797461048160_45（执行体空闲超时判死，编组被连坐取消）。
 
-**判据单源（引擎侧）**：`@stratix/task-engine` 的 `missionDispositionForTaskFailure` 新增
+**判据单源（引擎侧）**：`@stratix-rts/task-engine` 的 `missionDispositionForTaskFailure` 新增
 `reassign` 处置 —— 失败分类码等于 `IDLE_TIMEOUT_FAILURE_CODE`（`idle_timeout`，常量落
 mission-machine.ts；result.ts 是禁改区，前缀判据仍只有 result.ts 一份）⇒ `reassign`。
 崩溃改判优先级不变（`idle_timeout` 不在崩溃类枚举里，两者天然互斥）；`hold` 名单、
@@ -1034,7 +1034,7 @@ app 侧 `task-service.ts` / 组合根 `main-entry.ts`）都调它，没有第二
 | **`rate_limited`（第四类）** | **上游限流**（CC / openclaw 上游 429；计划级配额耗尽尾码 2056） | `task_1797858479300_30` / `task_1797691693486_44`（t44） |
 
 **口径（判据只有一份）**：失败分类码 ∈ **运营死因名单** ⇒ 这条失败**不连坐**编组任务。
-名单**只有一份**，在包内（`@stratix/task-engine`）：
+名单**只有一份**，在包内（`@stratix-rts/task-engine`）：
 
 | 名单 | 成员 | 出处（file:line 为准） |
 |---|---|---|
@@ -1057,7 +1057,7 @@ src 侧先请包内判、`not-operational` 时再补判（能跑，但两处各�
 编组相位**回 `pending`**（待确认），**保留 brief / units / labels** ⇒ 父会话可再次
 `stratix_mission_confirm` 重派（同一份需求、同一批人）。
 同编组下**还有**在办挂载任务 ⇒ **相位不动**（那批活儿还得干完；这一单只是死因不连坐）。
-判据与相位迁移都在 `@stratix/task-engine`（`missionDeferralDecision` / `applyMissionDeferral`），
+判据与相位迁移都在 `@stratix-rts/task-engine`（`missionDeferralDecision` / `applyMissionDeferral`），
 **编组账的写入只有一处**（core 的 mission manager）—— app 侧 `task-service.ts` 只做编排。
 
 **留痕（审计事件名 `mission_deferred`）**：改道成功 ⇒ 编组任务上记一条**检查点**，
@@ -1083,7 +1083,7 @@ src 侧先请包内判、`not-operational` 时再补判（能跑，但两处各�
 （`missionBlocksTaskMount`，见上面「pending 编组任务不可被挂 mission_id 角色」小节）⇒
 先 `stratix_mission_confirm`（`pending` → `running`），再派活重派。
 
-**本单的落点**：判据与文案在 `@stratix/task-engine`（`mission-deferral.ts` + `mission-machine.ts`），
+**本单的落点**：判据与文案在 `@stratix-rts/task-engine`（`mission-deferral.ts` + `mission-machine.ts`），
 写面在 `src/core/mission/manager.ts` 的 `deferMission`（编组账真相源），
 编排点在 `src/app/services/task-service.ts`（**不走** `onMissionSettled` —— 那一路会把编组打成 cancelled）。
 真实宿主（desktop / gateway）都把整个 core mission manager 当窄口传进 `missionReassign` 端口
@@ -1237,7 +1237,7 @@ why：相位回不去却先把新任务派下去，新任务就挂在还没回 `
 `stratix_mission_status` 单条回显全量 —— 检查点就是取消审计的既有介质，
 core 契约零改动。时间戳由检查点本体（`{at, note}`）携带，正文不重复盖章。
 
-**正文口径（单一真相源）**：三处入口共用 `@stratix/task-engine` 的
+**正文口径（单一真相源）**：三处入口共用 `@stratix-rts/task-engine` 的
 `missionCancelAuditNote({source, reason?, taskId?})`（mission-machine.ts，随 `export *` 导出），
 落成一行：`取消（cancelled）：来源=<task-failed|mission-cancel|mission-halt>；原因=<…|未提供原因（默认标注：调用方未携带）>；任务=<taskId|->；操作者=driver`。
 
@@ -2004,7 +2004,7 @@ failed 交付也进未并回清单（`src/stratix-gateway/mcp/tools/governance.t
   `pending_questions` 是**工作区盘面文件**（`.stratix-scratch/contract-question.json`）的实时读数，
   worker 写下提问文件的第一拍就看得见，不必等泵拾取；`stratix_task_status` 另回显**任务记录**上的
   派生位 `blocked`（恒有键，true / false）与 `pending_question` 段（正文 / assumption / asked_at；
-  位没挂 = null，不用判 undefined）。位判据**只有一份**：`@stratix/task-engine` 的
+  位没挂 = null，不用判 undefined）。位判据**只有一份**：`@stratix-rts/task-engine` 的
   `pendingBlockingQuestionOfTask`（任务在办 + `pipeline.stage = needs_copilot` + 非空问题正文），
   读口只投影、不另写口径（抄一份必然漂）。职责链各一段：`pipelineAfterQuestion` 置位 →
   父会话读 status 直接可见（不再只能等 needs-you 汇总）→ `pipelineAfterSteerAnswer`（或泵回执
@@ -2235,7 +2235,7 @@ worker 在 world 仓里 touch / ls / rm 全都做得到，而**交付信封里 `
 **改了（唯一一处行为改动）**：**聚合放行**那一路（decompose 父单，名下本来就没有角色任务）
 落待复核时**补一条凭据留痕**（凭据 = 子单已全部结算）。此前那一路在血统守门判「ok」时
 **一条检查点都不留** ⇒ 板上无从自证「这条父单凭什么在待复核」。
-落点：`core/mission/manager.ts` 的 `settleMission`；判据与文案：`@stratix/task-engine` 的
+落点：`core/mission/manager.ts` 的 `settleMission`；判据与文案：`@stratix-rts/task-engine` 的
 `missionSettleDecision` / `missionSettleEvidenceNote`（**单一出处**，core 只喂事实）。
 
 **没改（刻意的，附依据）**：

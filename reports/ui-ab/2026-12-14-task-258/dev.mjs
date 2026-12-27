@@ -13,7 +13,7 @@ const { createServer } = require('vite');
 
 const [root, portArg, wsArg] = process.argv.slice(2);
 /**
- * 仓外依赖（@stratix/task-engine）在 node_modules 里是指向主检出的软链；本检出是
+ * 仓外依赖（@stratix-rts/task-engine）在 node_modules 里是指向主检出的软链；本检出是
  * 独立 worktree ⇒ 解析会落到仓外路径。做法：把包别名到**本检出自己构建的 dist**，
  * 并把主检出路径加进 fs.allow（只影响 dev server 的文件服务白名单，不改产品代码）。
  */
@@ -30,7 +30,7 @@ const server = await createServer({
   cacheDir: `/tmp/ab-tour/vite-cache-${portArg}`,
   resolve: {
     alias: {
-      '@stratix/task-engine': path.join(root, 'packages/task-engine/dist/esm/index.js'),
+      '@stratix-rts/task-engine': path.join(root, 'packages/task-engine/dist/esm/index.js'),
     },
   },
   server: {

@@ -15,7 +15,7 @@
  * ============ 数值从哪来（不虚构）============
  *   · **超时**：`TEAM_GUARDRAIL_FACTS.timeoutMs`（= `DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS`）——
  *     评估-优化自循环的既有超时口径（app/services/team-preview-service 是跨入口单一事实源）。
- *   · **预算**：`DEFAULT_MISSION_TOKEN_BUDGET_TOKENS`（@stratix/task-engine）——
+ *   · **预算**：`DEFAULT_MISSION_TOKEN_BUDGET_TOKENS`（@stratix-rts/task-engine）——
  *     全仓编组任务 token 预算的既有缺省值。
  *   · **返修轮次 / 输出事件上限 / 在制品上限**：`TEAM_GUARDRAIL_FACTS` 同源（不另造数）。
  *   · **审批**：AGENT-LOOPS §3.5 —— 合并进主干 / 超预算 / 超轮次三件事由**当前活跃 driver** 拍板
@@ -33,7 +33,7 @@
  *   3. 把审批确认者写成「人」（§3.5：确认者恒为当前活跃 driver，人可介入但不是必经环节）。
  */
 
-import { DEFAULT_MISSION_TOKEN_BUDGET_TOKENS } from '@stratix/task-engine';
+import { DEFAULT_MISSION_TOKEN_BUDGET_TOKENS } from '@stratix-rts/task-engine';
 
 import { TEAM_GUARDRAIL_FACTS } from '../../../app/services/team-preview-service';
 

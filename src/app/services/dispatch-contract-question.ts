@@ -29,7 +29,7 @@
  * @since task_1797742123403_1（mission_1797734977554_72）
  */
 
-import { normalizeRepoRelativePath } from '@stratix/task-engine';
+import { normalizeRepoRelativePath } from '@stratix-rts/task-engine';
 
 /**
  * 脚手架临时目录（相对工作区根）—— 提问文件与回执都落在这里。

@@ -49,7 +49,7 @@ npm run verify:post-release -- \
 
 ## 构建指纹门禁（task_238）
 
-**事故背景**：`4c093207` 发布时 checkout 已切到新 commit、`health.commit` 正确、post-release 审计 `ok=true`，但 `@stratix/task-engine` 的 exports 指向 `dist`，dist 仍是旧构建 —— 运行包跑的是旧代码，且当时没有任何机制能发现。
+**事故背景**：`4c093207` 发布时 checkout 已切到新 commit、`health.commit` 正确、post-release 审计 `ok=true`，但 `@stratix-rts/task-engine` 的 exports 指向 `dist`，dist 仍是旧构建 —— 运行包跑的是旧代码，且当时没有任何机制能发现。
 
 **机制**：
 
@@ -65,7 +65,7 @@ npm run verify:post-release -- \
   "startedAt": 123456,      // 既有字段，不变
   "build": {
     "taskEngine": {
-      "packageName": "@stratix/task-engine",
+      "packageName": "@stratix-rts/task-engine",
       "status": "fresh | stale | dist-manifest-missing | dist-manifest-unreadable | source-missing | source-unreadable | package-unresolved",
       "fresh": true,        // true=已核实一致；false=stale；null=无法核实
       "sourceFingerprint": "<64位hex，运行期从 src 重算>",

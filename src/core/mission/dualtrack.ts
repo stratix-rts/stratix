@@ -12,7 +12,7 @@
  *   - 落库（原子创建 N 条子任务 + 单位占用投影）→ manager.ts 的 dualTrackMission（core 写入面）；
  *   - 落盘与审计（合成记录 / 审计账本）→ MCP 工具层（那里才有 dataDir；core 零 IO 铁律）。
  *
- * ★ 为什么双轨元数据不挂在 MissionView 上：MissionView 的契约在 `@stratix/task-engine`（packages/），
+ * ★ 为什么双轨元数据不挂在 MissionView 上：MissionView 的契约在 `@stratix-rts/task-engine`（packages/），
  *   本单的文件范围不含 packages/ —— 扩字段就是越界。因此双轨记录走**本模块的登记处**
  *   （与 lineage.ts 的守门登记处同一范式：模块级、单一真相、进程内共享）。
  *   登记处的另一份**持久副本**由 MCP 层落盘到 `<dataDir>/dualtrack/<missionId>/`（跨重启可回看）。
@@ -20,7 +20,7 @@
  * 禁止事项：
  *   1. 在这里做 IO —— 落盘是 MCP 层的事（core 零 IO）；
  *   2. 在这里做语义合成 —— 合成是**模型活**；本模块与工具只做确定性的事（校验 / 落盘 / 留痕）；
- *   3. 抄一份「终态」的判定 —— 终态只有 `@stratix/task-engine` 那一份（isTerminalPhase）。
+ *   3. 抄一份「终态」的判定 —— 终态只有 `@stratix-rts/task-engine` 那一份（isTerminalPhase）。
  */
 
 import type { MissionBrief, MissionView } from '../types';

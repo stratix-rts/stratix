@@ -49,7 +49,7 @@ $ env PATH="$(mise where node@23.11.1 2>/dev/null)/bin:$PATH" npm run build:back
 > stratix@0.1.0 build:task-engine
 > npm --prefix packages/task-engine run build
 
-> @stratix/task-engine@0.1.0 build
+> @stratix-rts/task-engine@0.1.0 build
 > tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
 
 [task-engine dist] 清单已写入 .../packages/task-engine/dist/build-manifest.json fingerprint=aec64f6301626c5c9ee90c3ef1438ad3e96628c56373ff25e1d026dc7173d523 files=21
@@ -268,9 +268,9 @@ PACK_EXIT=0
   "runtimeFromDevDependency": ["ws"],
   "unresolvedRelativeRequires": [],
   "requireRewrites": [
-    { "file": "packages/contracts/dist/cjs/core/types.js", "from": "@stratix/task-engine",
+    { "file": "packages/contracts/dist/cjs/core/types.js", "from": "@stratix-rts/task-engine",
       "to": "require(\"../../../../task-engine/dist/cjs/index.js\")" },
-    { "file": "packages/contracts/dist/cjs/rest-dto/task-result.js", "from": "@stratix/task-engine",
+    { "file": "packages/contracts/dist/cjs/rest-dto/task-result.js", "from": "@stratix-rts/task-engine",
       "to": "require(\"../../../../task-engine/dist/cjs/index.js\")" }
   ]
 }
@@ -293,7 +293,7 @@ PACK_EXIT=0
 代价是包里带了一份契约副本；M2 把 contracts 真正发到 registry 后，应改成 registry 依赖 +
 构建期改写目标（**M2 后续项**，本单只记录）。
 
-**打包期唯一一处路径改写**：内嵌的 `contracts` 产物里有 2 个文件**具名** require `@stratix/task-engine`
+**打包期唯一一处路径改写**：内嵌的 `contracts` 产物里有 2 个文件**具名** require `@stratix-rts/task-engine`
 ⇒ 打包期把它改写成包内相对路径（只改暂存副本，**不动仓内构建产物**）。
 改写后断言：闭包里零个未解析的相对 require、零个残留的具名 `@stratix/*` require。
 

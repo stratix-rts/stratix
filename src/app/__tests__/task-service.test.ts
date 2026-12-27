@@ -3161,7 +3161,7 @@ describe('受控停止在跑 / 待批准的任务（task_252）', () => {
     await flush();
 
     // 终态：既有六态里的 failed（不新增第七态）；失败原因以「已中断：」开头 ⇒
-    // 结果信封的 failureCode 仍是**既有**的 aborted（@stratix/task-engine 的口径）。
+    // 结果信封的 failureCode 仍是**既有**的 aborted（@stratix-rts/task-engine 的口径）。
     const stored = h.store.getState().tasks!.find((t) => t.id === task.id);
     expect(stored?.status).toBe('failed');
     expect(stored?.output).toContain('已中断：');

@@ -36,7 +36,7 @@ $ env PATH="$(mise where node@23.11.1)/bin:$PATH" npm -v
 
 ```console
 $ curl -s http://127.0.0.1:7724/health
-{"status":"ok","timestamp":1797652608600,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"f70ffc752c62651092d4d500859db6e76193074b","startedAt":1797652194907,"build":{"taskEngine":{"packageName":"@stratix/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"aec64f6301626c5c9ee90c3ef1438ad3e96628c56373ff25e1d026dc7173d523","distFingerprint":"aec64f6301626c5c9ee90c3ef1438ad3e96628c56373ff25e1d026dc7173d523","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：aec64f6301626c5c9ee90c3ef1438ad3e96628c56373ff25e1d026dc7173d523"}}}
+{"status":"ok","timestamp":1797652608600,"mode":"standalone","services":{"http":"running","websocket":"running","dataStore":"initialized","sqlite":"initialized"},"commit":"f70ffc752c62651092d4d500859db6e76193074b","startedAt":1797652194907,"build":{"taskEngine":{"packageName":"@stratix-rts/task-engine","status":"fresh","fresh":true,"sourceFingerprint":"aec64f6301626c5c9ee90c3ef1438ad3e96628c56373ff25e1d026dc7173d523","distFingerprint":"aec64f6301626c5c9ee90c3ef1438ad3e96628c56373ff25e1d026dc7173d523","packageDir":"/home/hotjp/Work/stratix-autopilot/packages/task-engine","detail":"dist 指纹与源码指纹一致：aec64f6301626c5c9ee90c3ef1438ad3e96628c56373ff25e1d026dc7173d523"}}}
 EXIT=0
 ```
 
