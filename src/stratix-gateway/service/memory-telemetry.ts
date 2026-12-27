@@ -1,7 +1,9 @@
 /**
  * 文件职责：**网关进程周期内存遥测**（@since task_1798397072645_9 · SPEC m16）—— 每周期采
  *   **一行**结构化 JSON（进程 RSS / heap / external / arrayBuffers + 可归因子系统计数）直写
- *   stdout；RSS 超阈值 ⇒ **同一行**升格 warn（stderr）。只观测、不处置 —— 先遥测，根治另立单。
+ *   stdout；RSS 超阈值 ⇒ **同一行**升格 warn（stderr）；RSS 连涨（连续 3 拍较 3 拍前基线涨幅 >25%）
+ *   ⇒ **追加一行**趋势 warn，同一段上涨只报一次（@since task_1798413421417_18）。
+ *   只观测、不处置 —— 先遥测，根治另立单。
  *
  * 事故形状（2026-12-27 18:59:36）：systemd-oomd 杀死 stratix-autopilot 服务单元 —— 35 进程、
  *   Mem peak 6.4G、跑了 4h11m。worker 有独立 cgroup（memory.max=3G + oomd-omit），被杀的是
@@ -32,6 +34,25 @@
  *     毫秒）⇒ 夹到上限 —— 两者都**绝不原样交给 setInterval**：Node 对超限 / Infinity 的延迟一律
  *     **回落成 1ms**（一拍 1 行的日志热循环），且一个坏参数不该让遥测静默停摆。
  *
+ * ── 趋势告警（@since task_1798413421417_18）—— RSS 连涨 ⇒ 追加一行 warn ─────────────────
+ *   口径（三个数只有本文件顶部常量一处）：
+ *   - 触发：连续 MEMORY_TELEMETRY_TREND_RISING_TICKS（3）拍 RSS **逐拍严格上涨**（持平即断），
+ *     且当前拍较 **3 拍前基线**的涨幅 (rss − baseline) / baseline **严格大于**
+ *     MEMORY_TELEMETRY_TREND_RISE_RATIO（0.25）—— 恰 25% 不算。基线 <= 0（非物理读数）⇒ 涨幅
+ *     不可算 ⇒ 不报。
+ *   - 同一段上涨只报一次：触发即上闩，之后继续涨多少拍都不再追加。
+ *   - 复位：出现一拍 RSS **低于触发时的最近高点**（= 触发拍的 RSS —— 触发拍是那段连涨的最高拍）
+ *     才解闩；解闩后重新满足触发条件可再报。冲高后回调但仍 >= 触发拍 RSS ⇒ 不算回落、不复位。
+ *   - 与 RSS > rssWarnBytes 升格彼此独立：趋势行是**追加**的第二行，常规行逐字不变；
+ *     at 复用同拍常规行的时间戳（journal 里两行按 at 对得上）。
+ *   - 坏读数（NaN / ±Infinity）：那一拍照占窗口一位（保住「3 拍前」就是 3 拍前），连涨计数归零，
+ *     下一拍没有可比的上一拍也不算上涨 —— 宁可少报，不错报。内存读口抛错的那一拍同理
+ *     （定时器路径把「没读到数」当一次坏读数喂给检测器；闩不动 —— 读失败不会解闩造成重复报）。
+ *   - 停后再起 ⇒ 趋势状态随基线一起清零（跨起停的「连涨」不算连续）。
+ *   行格式（单行 JSON、同一 kind 锚点；`alert` 键区分形状，与降级行的 `error` 键同一手法）：
+ *   {"kind":"memory-telemetry","level":"warn","at":"<ISO-8601>","alert":"rss-rising",
+ *    "rssBaselineBytes":…,"rss":…,"risingTicks":3,"riseRatio":…}
+ *
  * 禁止事项：
  *   1. 遥测不许成为新的崩溃源 —— 一拍里的任何抛错都接住、降成一行 warn（定时器回调里的未捕获
  *      异常会直接杀死网关进程 —— 那正是本单要观测的事故的翻版）；
@@ -56,7 +77,25 @@ export const MEMORY_TELEMETRY_MAX_INTERVAL_MS = 2_147_483_647;
 /** 行的 grep / jq 锚点（`grep -F '"kind":"memory-telemetry"'`）。 */
 export const MEMORY_TELEMETRY_LINE_KIND = 'memory-telemetry';
 
-/** 一行遥测的级别：info = 常态；warn = RSS 超阈值（同一行升格）。 */
+/**
+ * 趋势告警 · 连涨拍数阈值：连续这么多个周期 RSS 逐拍严格上涨才算「连涨」。
+ *   3 拍 = 基线 + 3 拍上涨 = 缺省周期下 15 分钟一段单调上爬 —— 单拍毛刺到不了，泄漏爬得到。
+ */
+export const MEMORY_TELEMETRY_TREND_RISING_TICKS = 3;
+
+/**
+ * 趋势告警 · 涨幅阈值：当前拍较 **3 拍前基线**的涨幅 (rss − baseline) / baseline **严格大于**本值才报
+ *   （票面口径「>25%」：恰 25% 不算涨）。
+ */
+export const MEMORY_TELEMETRY_TREND_RISE_RATIO = 0.25;
+
+/** 趋势告警行的形状判别键值（`alert` 键；与降级行的 `error` 键同一手法）。 */
+export const MEMORY_TELEMETRY_ALERT_RSS_RISING = 'rss-rising';
+
+/**
+ * 一行遥测的级别：info = 常态；warn = RSS 超阈值（同一行升格）。
+ * 趋势告警行与降级行也走 warn，各自带 `alert` / `error` 键区分形状。
+ */
 export type MemoryTelemetryLevel = 'info' | 'warn';
 
 /** 可归因子系统计数：组合根登记「数什么、从哪数」。 */
@@ -132,6 +171,86 @@ interface MemoryTelemetryFailureLine {
   readonly error: string;
 }
 
+/** 趋势告警的判定结果（一拍至多一个；写出时再补 kind / level / at 成一行）。 */
+interface RssRisingTrendAlert {
+  /** 3 拍前基线（字节）。 */
+  readonly rssBaselineBytes: number;
+  /** 触发拍 RSS（字节）。 */
+  readonly rss: number;
+  /** 连涨拍数（截至触发拍，逐拍严格上涨的拍数；>= 阈值 3）。 */
+  readonly risingTicks: number;
+  /** 涨幅 =（当前 − 基线）/ 基线（有限数：触发要求基线 > 0）。 */
+  readonly riseRatio: number;
+}
+
+/** 写出的趋势告警行（单行 JSON、同一 kind 锚点 —— 文件头「趋势告警」段的那个形状）。 */
+interface MemoryTelemetryTrendAlertLine {
+  readonly kind: typeof MEMORY_TELEMETRY_LINE_KIND;
+  readonly level: 'warn';
+  /** 与同拍常规行同一个时间戳（两行在 journal 里按 at 对得上）。 */
+  readonly at: string | null;
+  readonly alert: typeof MEMORY_TELEMETRY_ALERT_RSS_RISING;
+  readonly rssBaselineBytes: number;
+  readonly rss: number;
+  readonly risingTicks: number;
+  readonly riseRatio: number;
+}
+
+/**
+ * RSS 连涨趋势检测器 —— 纯状态机：吃一拍 RSS，吐「本拍是否触发」；不写出、不读时钟。
+ *   状态三件：
+ *   - recent：最近（阈值 + 1）拍的 RSS，首位 = 3 拍前基线、末位 = 当前拍；坏读数照占一位；
+ *   - risingTicks：连涨拍数 —— 较上一拍严格上涨 +1，持平 / 回落 / 上一拍是坏读数 ⇒ 归 0；
+ *   - 闩（alerted + alertHighRss）：触发即上闩；出现一拍 RSS 低于触发时最近高点才解闩。
+ * why 单独成函数而不摊进 collect：判定是纯的（同一段输入永远同一段输出），写出 / 时间戳 /
+ *   输出口都留在外面 —— 趋势逻辑出岔也碰不到常规行。
+ */
+function createRssRisingTrendTracker(): {
+  observe(rss: number): RssRisingTrendAlert | null;
+  reset(): void;
+} {
+  const windowTicks = MEMORY_TELEMETRY_TREND_RISING_TICKS + 1;
+  let recent: number[] = [];
+  let risingTicks = 0;
+  let alerted = false;
+  let alertHighRss: number | null = null;
+
+  return {
+    observe(rss: number): RssRisingTrendAlert | null {
+      const previous = recent.length > 0 ? recent[recent.length - 1] : null;
+      const readable = Number.isFinite(rss);
+      // 与 NaN 比较恒为 false ⇒ 坏读数那拍与它后面一拍都算不上「上涨」。
+      risingTicks = readable && previous !== null && rss > previous ? risingTicks + 1 : 0;
+      recent.push(rss);
+      if (recent.length > windowTicks) recent.shift();
+      if (!readable) return null; // 坏读数：连涨归零，本拍无可判。
+      if (alerted) {
+        // 上闩期间只看一件事：回落到触发时高点以下了没有。回落 ⇒ 解闩（本拍是回落拍，不可能触发）。
+        if (alertHighRss !== null && rss < alertHighRss) {
+          alerted = false;
+          alertHighRss = null;
+        }
+        return null;
+      }
+      if (recent.length < windowTicks || risingTicks < MEMORY_TELEMETRY_TREND_RISING_TICKS) return null;
+      const rssBaselineBytes = recent[0];
+      if (!(rssBaselineBytes > 0)) return null; // 基线 <= 0：涨幅不可算（非物理读数）⇒ 不报。
+      const riseRatio = (rss - rssBaselineBytes) / rssBaselineBytes;
+      if (!(riseRatio > MEMORY_TELEMETRY_TREND_RISE_RATIO)) return null; // 严格大于：恰 25% 不报。
+      alerted = true;
+      alertHighRss = rss;
+      return { rssBaselineBytes, rss, risingTicks, riseRatio };
+    },
+
+    reset(): void {
+      recent = [];
+      risingTicks = 0;
+      alerted = false;
+      alertHighRss = null;
+    },
+  };
+}
+
 const DEFAULT_SINK: MemoryTelemetrySink = {
   info: (line: string): void => console.info(line),
   warn: (line: string): void => console.warn(line),
@@ -168,6 +287,7 @@ export function createMemoryTelemetry(options: MemoryTelemetryOptions = {}): Mem
   const readMemoryUsage = options.readMemoryUsage ?? ((): NodeJS.MemoryUsage => process.memoryUsage());
   const now = options.now ?? ((): number => Date.now());
   const sink = options.sink ?? DEFAULT_SINK;
+  const trend = createRssRisingTrendTracker();
   let started = false;
   let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -255,7 +375,21 @@ export function createMemoryTelemetry(options: MemoryTelemetryOptions = {}): Mem
   /** 采一拍并写出（定时器与开机基线都走它；单测与「立刻看一眼」直接调它）。 */
   const sample = (): MemoryTelemetrySample => {
     const snapshot = collect();
-    emit(snapshot);
+    emit(snapshot); // 常规行先写 —— 趋势告警是**追加**，永远不改这一行。
+    const trendAlert = trend.observe(snapshot.rss);
+    if (trendAlert !== null) {
+      const line: MemoryTelemetryTrendAlertLine = {
+        kind: MEMORY_TELEMETRY_LINE_KIND,
+        level: 'warn',
+        at: snapshot.at, // 复用同拍常规行的时间戳：不再碰一次时钟。
+        alert: MEMORY_TELEMETRY_ALERT_RSS_RISING,
+        rssBaselineBytes: trendAlert.rssBaselineBytes,
+        rss: trendAlert.rss,
+        risingTicks: trendAlert.risingTicks,
+        riseRatio: trendAlert.riseRatio,
+      };
+      sink.warn(JSON.stringify(line));
+    }
     return snapshot;
   };
 
@@ -263,6 +397,9 @@ export function createMemoryTelemetry(options: MemoryTelemetryOptions = {}): Mem
     try {
       sample();
     } catch (error) {
+      // 这一拍没读到数 ⇒ 对趋势检测器等同一次坏读数（连涨归零、照占窗口一位）：
+      //   跨读失败的「连涨」不算连续。只喂检测器，不解闩。
+      trend.observe(Number.NaN);
       // 双层保险：emitFailure 内部已自带 try（时钟坏了也不许再抛）—— 这里再兜一层，
       //   保证「定时器回调里绝不出现未捕获异常」这条硬约束不依赖下游实现细节。
       try {
@@ -280,6 +417,7 @@ export function createMemoryTelemetry(options: MemoryTelemetryOptions = {}): Mem
     start(): void {
       if (started) return;
       started = true;
+      trend.reset(); // 新基线 = 新原点：跨起停的「连涨」不算连续。
       tick(); // 开机基线：不等第一个周期 —— 「涨了多少」要有一个装完之后的原点。
       if (!(intervalMs > 0)) return; // <= 0 / 非有限数：只采基线，不起定时器。
       timer = setInterval(tick, intervalMs);
