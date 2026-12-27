@@ -143,6 +143,9 @@ import {
 // 有序管线三件工具（@since task_1798220727984_47）：server.ts 不在本单合同内 ⇒
 //   注册表在组合根自装（DEFAULT 清单 + 管线三件拼成 /mcp 端点的注册表）。
 import { PIPELINE_MCP_TOOLS } from './mcp/tools/pipeline';
+// 接入向导两件工具（探针 T1–T5 + 验证套件 V1–V6；@since task_1798344639199_1）：
+//   mcp/server.ts 的 DEFAULT_MCP_TOOLS 同样不在本单合同内 ⇒ 按仓库既有先例（管线三件）在组合根自装。
+import { EXECUTOR_ONBOARD_MCP_TOOLS } from './mcp/tools/executor-verify';
 import { resolveBuildId } from './mcp/server-version';
 import { MAX_REFERENCE_FILE_BYTES, MAX_REFERENCE_FILES_TOTAL_BYTES } from './mcp/tools/task';
 import { resolveMcpAuthConfig, type McpAuthConfig } from './mcp/transport/bearer-auth';
@@ -1283,10 +1286,10 @@ export async function startGatewayService(
   //   公共端点与副驾端点挂同一个取值器（事实只有一份，两个 host 各持一份引用）。
   let mcpToolCountCache: number | null = null;
   const mcpServerIdentity = () => {
-    // 件数口径与 /mcp 端点的实际注册表一致（DEFAULT + 管线三件）—— serverIdentity 不许撒谎
+    // 件数口径与 /mcp 端点的实际注册表一致（DEFAULT + 管线三件 + 接入向导两件）—— serverIdentity 不许撒谎
     //   （世界快照的 server.tool_count 是外部 agent 的发现面）。
     if (mcpToolCountCache === null)
-      mcpToolCountCache = buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS]).size;
+      mcpToolCountCache = buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS]).size;
     return {
       buildId: resolveBuildId(process.env, runtimeIdentity.commit),
       startedAt: runtimeIdentity.startedAt,
@@ -1530,7 +1533,7 @@ export async function startGatewayService(
   //   why 单行字面量（R2 · task_1798224451212_60）：REST 面契约测试
   //   （tests/contract/rest-face.test.ts）用静态正则读挂载字面量 `app.use('…')`，
   //   折行会让 /mcp 从「挂载面」里静默消失（全量 jest 实证红）。
-  app.use('/mcp', createMcpHttpRouter(createMcpServer({ host: mcpHost, registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS]) }), mcpRouterOptions));
+  app.use('/mcp', createMcpHttpRouter(createMcpServer({ host: mcpHost, registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS]) }), mcpRouterOptions));
 
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）
