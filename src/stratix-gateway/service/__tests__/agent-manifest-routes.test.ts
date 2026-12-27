@@ -132,16 +132,23 @@ describe('Adapter Manifest 只读 HTTP 投影（GET /api/agents/manifests）', (
     // 认证不因 HTTP 投影而升级：auth 仍 unknown（探测器不探认证）。
     expect(claude?.auth).toMatchObject({ status: 'unknown', value: null });
 
-    // 七家同形：能力组八个字段都在，证据状态取自既有词表。
+    // 七家同形：能力组十二个字段都在，证据状态取自既有词表。
+    //   八个原字段 + 探针四字段（R1 task_1798344639199_1 起）—— 键集与 app 侧
+    //   cli-transport-manifest.test.ts「七家形状键集完全一致」是同一份；逐维度语义由
+    //   cli-transport-compat-contract-p0.test.ts「探针三维度守卫」钉住，这里只钉 HTTP 投影不漂移。
     for (const manifest of manifests) {
       expect(Object.keys(manifest.capabilities).sort()).toEqual([
         'canCommit',
+        'canProbe', // 探针三维度·可探针（T4 判据）：非产出证据的探活信号是否存在。
+        'canReadSession', // 探针三维度·会话可读（T2 判据）：读口能否读出并解析会话尾部事件。
+        'canSteer', // 探针三维度·活体旁支提问（T3 判据）：执行体存储面有没有注入口。
         'deliveryMode',
         'drivability',
         'finalStructuredOutput',
         'machineEvents',
         'model',
         'session',
+        'sessionTail', // 会话读口（T1 判据，带值字段）：读哪个路径 + 按哪种格式读；未实测家 value=null + unknown。
         'vision',
       ]);
     }
