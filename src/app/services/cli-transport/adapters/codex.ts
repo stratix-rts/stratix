@@ -180,8 +180,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): CliAdapte
       //   or directory」⇒ 参数**确定是文件路径**（不是内联 JSON 串）。
       //   证据：__fixtures__/task-1797916649390_17/（codex-0.179.0-exec-help.txt /
       //   codex-0.179.0-output-schema-missing-file-stderr.txt）。
-      //   ⇒ 由此 codex 的 reviewer 口径**写死为「严格 JSON 校验面」**：本形态要在生产路径落盘 schema
-      //   文件（新的临时文件生命周期面），本单不做（§4.3 另立单）——
+      //   ⇒ reviewer 口径（mission_1798353012567_32 起）：file-path 形态由**调用方层**把 schema 落成
+      //   临时文件再传 responseSchemaPath（spawn 前写入、收尾后删除；helper 见 ../schema-file.ts），
+      //   codex 因此走 **schema 面**；adapter 仍只拼字面量、零文件 IO ——
       //   口径落点见 src/app/services/eval-optimize-agent.ts 的 resolveEvalOptimizeReviewSchemaMode。
       const schemaPath = spawnOptions.responseSchemaPath;
       if (schemaPath) args.push('--output-schema', schemaPath);
@@ -212,8 +213,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): CliAdapte
  *     装配有单测证实；**真机成功回合样例已入仓**（@since task_1797916649390_17 · S3）：
  *     codex 0.179.0 带 `--output-schema <FILE>` 跑成功（exit 0 · turn.completed），
  *     终局消息（`item.completed` → `agent_message`）符合 schema —— 样例见
- *     `__fixtures__/task-1797916649390_17/`（manifest 升档与该样例并入下方 evidence 列，
- *     都因 manifest 只读而**另立单**：见 evidence 处的维度①守卫注释）；
+ *     `__fixtures__/task-1797916649390_17/`（该回合样例已并入下方 evidence 列，manifest 侧
+ *     machineEvents / finalStructuredOutput 同引同一份：@since task_1798355196938_8 + task_1798356266188_11）；
  *   - resume：buildArgs 把 sessionId 透传给 `exec resume <id>`；
  *   - cancel：只有本地杀进程树；
  *   - steer：没有这个钩子。
@@ -232,22 +233,23 @@ export const CODEX_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
     compatFixture('codex-0.178.0-version.txt'),
     compatFixture('codex-0.178.0-exec-help.txt'),
     // S3（task_1797916649390_17）：codex 侧真机样例 —— 旗标形态（吃文件路径）+ 一条成功回合。
-    //   why **不引那条 .jsonl 回合样例**：维度①守卫（cli-transport-compat-contract-p0.test.ts）
-    //   要求「声明引用的真机事件流样例」必须**同时**出现在 manifest 的 machineEvents 证据里
-    //   （声明与投影同源）—— 而 manifest 本轮**只读**（升档另立单）⇒ 引了就是红的。
-    //   回合样例本身在仓内（__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-turn.jsonl），
-    //   由守卫测试当**契约重放**样例用（cli-transport-response-schema-p0.test.ts 第⑲例）；
-    //   等 manifest 那单把 codex 的 machineEvents / finalStructuredOutput 证据补齐后再并入本列。
+    //   回合样例 .jsonl 自 task_1798356266188_11 起**并入本列**：维度①守卫
+    //   （cli-transport-compat-contract-p0.test.ts）要求「声明引用的真机事件流样例」必须**同时**
+    //   出现在 manifest 的 machineEvents 证据里（声明与投影同源）—— manifest 侧已同引同一份
+    //   （codex machineEvents 升 verified 的唯一事件流证据）⇒ 两侧同列，守卫成立。
+    //   射程：这条样例只证**新代 rollout v2 `type/item.*`**（无工具调用的单轮）；旧代 `msg.*` 与
+    //   工具事件（command_execution 等）仍只有合成样例重放（task-1797444860067_17 · synthesized）。
     'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-version.txt',
     'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-exec-help.txt',
     'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-argv.txt',
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-turn.jsonl',
     'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-missing-file-stderr.txt',
     'src/app/__tests__/cli-transport-adapters.test.ts',
   ],
   notes: [
-    '流式=逐行 JSONL（rollout v2 的 type/item.* 与旧 msg.* 双代兼容）。',
-    'schema=--output-schema <FILE>（help 实读 + 装配单测证实 + 真机成功回合样例：codex 0.179.0 exit 0；吃文件路径——codex 自己报「Failed to read output schema file」——且与 review 模式互斥 ⇒ 调用方落盘，adapter 零 IO；manifest 升档另立单）。',
-    'reviewer 口径=严格 JSON 校验面（不是 schema 面）：旗标吃文件路径 ⇒ 生产路径不落盘 schema 文件；claude-code 才是 schema 面（内联形态）——判据见 eval-optimize-agent.ts 的 resolveEvalOptimizeReviewSchemaMode。',
+    '流式=逐行 JSONL（rollout v2 的 type/item.* 与旧 msg.* 双代兼容；新代有 codex 0.179.0 真机成功回合样例，旧代与工具事件仅合成样例重放）。',
+    'schema=--output-schema <FILE>（help 实读 + 装配单测证实 + 真机成功回合样例：codex 0.179.0 exit 0；吃文件路径——codex 自己报「Failed to read output schema file」——且与 review 模式互斥 ⇒ 调用方落盘，adapter 零 IO；manifest 侧 finalStructuredOutput 已升 verified，task_1798355196938_8）。',
+    'reviewer 口径=schema 面（mission_1798353012567_32 起，file-path 形态）：调用方层把 schema 落成临时文件传 responseSchemaPath（spawn 前写入、收尾后删除，helper 见 cli-transport/schema-file.ts）；claude-code 同为 schema 面（内联形态）——判据见 eval-optimize-agent.ts 的 resolveEvalOptimizeReviewSchemaMode。',
     'resume=exec resume <id>（session id 原样透传）。',
     'cancel=本地 killTree；codex 进程即执行体，无远端可收。',
     'steer=无（CliAdapter 契约里没有 steer 钩子）。',
