@@ -103,10 +103,13 @@ describe('npm 发布面：内嵌依赖 + 产物洁净度', () => {
       .filter(([, spec]) => String(spec).startsWith('file:'))
       .map(([name]) => name);
 
-    expect(fileDeps.sort()).toEqual(['@stratix-rts/task-engine', '@stratix/contracts']);
+    // 12-27 发包后引擎独立分发：仅 contracts 仍 file: 内嵌；引擎走 registry 依赖（不进 bundle）。
+    expect(fileDeps.sort()).toEqual(['@stratix/contracts']);
     for (const dep of fileDeps) {
       expect(manifest.bundleDependencies ?? []).toContain(dep);
     }
+    expect(manifest.dependencies?.['@stratix-rts/task-engine']).toMatch(/^\^0\.1\.0/);
+    expect(manifest.bundleDependencies ?? []).not.toContain('@stratix-rts/task-engine');
   });
 
   it('根 files 白名单不含 dist/frontend（npm 只发服务端面）', () => {
