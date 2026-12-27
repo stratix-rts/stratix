@@ -24,6 +24,7 @@
 npm i -g stratix
 stratix doctor   # 环境自检（Node/npm/依赖/端口/目录）
 stratix start    # 启动 headless Gateway，默认 http://localhost:7524
+stratix start --detach   # 后台启动：gateway 落独立进程，pid 记数据目录 gateway.pid，黑匣日志 <数据目录>/logs/gateway-detach.log（无旗标前台行为零改动）
 stratix demo     # 无凭据离线演示（隔离数据 + 离线 CLI）
 ```
 
