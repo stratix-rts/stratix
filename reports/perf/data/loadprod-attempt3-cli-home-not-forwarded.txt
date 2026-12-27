@@ -1,0 +1,12 @@
+第 3 次带载腿失败留痕（2026-12-27 12:27，run_id=stratix-perf-loadprod-20261227-122658-2，task_id=task_1798345647278_1）
+
+失败码：boot_crash（同 attempt2 的 EROFS，但根因更深一层）
+根因：CLI spawn env 由 assembleSpawnEnv 三级组装（代理白名单/STRATIX_CLI_JSON/逐次 env），**HOME 不在透传白名单**；
+实例进程 HOME=cli-home 不够 ⇒ CLI 进程拿不到 HOME ⇒ libuv 退回 /etc/passwd 的 /home/hotjp ⇒ dsh 写真实 ~/.dsh 撞只读 EROFS。
+
+修正：HOME 走 STRATIX_CLI_ENV JSON 注入（第 2 级注入口，逐字进 CLI env）+ 实例进程 HOME 双设 + 预建 cli-home/.dsh。
+
+附带问题：腿在「采样结束」后仍死于 stdout 管道破裂——trap '' PIPE 把 SIGPIPE 变成 write EPIPE，
+set -e 收割腿（exit 1），撤单/收尾/manifest 又没跑（端口释放只是 PID 命名空间随脚本退出销毁的副作用）。
+
+修正：采样窗结束即 exec 重定向 stdout/stderr → run 目录 finalize.log，收尾全程不再依赖外部管道存活。

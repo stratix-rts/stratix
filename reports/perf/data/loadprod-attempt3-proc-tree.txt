@@ -1,0 +1,5 @@
+# 进程树证据 @ 2026-12-27T12:27:28+08:00（仓库既有只读工具 scripts/perf/proc-tree.sh --root <pid> --cmd）
+--- root 82 ---
+82 (ppid=1) MainThread :: /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-buil
+  488 (ppid=82) git :: /usr/bin/git worktree add -b stratix/task_1798345647278_1 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798344639255_3/worktree/tmp/perf-runtime
+    492 (ppid=488) git :: /usr/lib/git-core/git reset --hard --no-recurse-submodules 

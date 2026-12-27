@@ -1,0 +1,14 @@
+第 2 次带载腿派单尝试失败留痕（2026-12-27 12:22，run_id=stratix-perf-loadprod-20261227-122208-2，task_id=task_1798345358481_1）
+
+失败码：boot_crash（CLI=dsh 启动即崩，EROFS）
+根因：测量沙箱对 $HOME（/home/hotjp）只读 ⇒ dsh 首启铺 profile 写 ~/.dsh/profiles/headless/cordis.yml 被 EROFS 拒绝；
+真实通道里网关进程的 HOME 可写，故同样派单在真机任务上能跑通（仅本测量隔离环境踩雷）。
+
+dsh 崩溃原文（task-artifacts/task_1798345358481_1/session.log 摘录）：
+  code: EROFS, syscall: open, path: /home/hotjp/.dsh/profiles/headless/cordis.yml
+
+附带问题：腿在采样结束后因 stdout 管道破裂（SIGPIPE/141）死在取证段 ⇒ 收尾未跑；
+端口 7631/7632 已核实释放（无残留实例），teardown 由编排外人工核对补做。
+
+修正（两项，已落 measure-load.sh）：① prod 实例 HOME=run 目录下 cli-home/（可写），mise 三目录钉回真实路径；
+② 脚本全程 trap '' PIPE，保证腿走完撤单/杀树/端口核对/manifest。
