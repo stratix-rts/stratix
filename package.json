@@ -72,7 +72,7 @@
     "smoke:startup": "node scripts/dev.mjs --smoke",
     "smoke:electron": "node scripts/dev.mjs --electron --smoke",
     "smoke:production": "node scripts/smoke-production.mjs",
-    "dev:backend": "nodemon --watch src --ext ts,json --exec \"tsx src/stratix-gateway/index.ts\"",
+    "dev:backend": "nodemon --watch src --ext ts,json --exec \"node --import tsx src/stratix-gateway/index.ts\"",
     "dev:frontend": "vite",
     "build": "npm run build:backend && npm run build:frontend",
     "build:task-engine": "npm --prefix packages/task-engine run build",

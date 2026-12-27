@@ -1,0 +1,48 @@
+{
+  "chain": "npm-run-dev-backend",
+  "phase": "after",
+  "node": "v23.11.1",
+  "rounds": 3,
+  "samplesPerRound": 6,
+  "intervalS": 2,
+  "warmupS": 6,
+  "readyMedianS": 1.766,
+  "medianOfMedians": {
+    "full-tree": 323.9,
+    "backend-chain": 255.8,
+    "gateway-subtree": 180.4,
+    "vite-subtree": 0
+  },
+  "perRound": [
+    {
+      "round": 1,
+      "rootPid": 33,
+      "readyS": 4.074,
+      "full-tree": 420.17578125,
+      "backend-chain": 350.80078125,
+      "gateway-subtree": 274.8125,
+      "vite-subtree": 0,
+      "residueCount": 0
+    },
+    {
+      "round": 2,
+      "rootPid": 428,
+      "readyS": 1.766,
+      "full-tree": 323.91015625,
+      "backend-chain": 255.8046875,
+      "gateway-subtree": 180.44140625,
+      "vite-subtree": 0,
+      "residueCount": 0
+    },
+    {
+      "round": 3,
+      "rootPid": 734,
+      "readyS": 1.512,
+      "full-tree": 315.24609375,
+      "backend-chain": 245.7578125,
+      "gateway-subtree": 169.05078125,
+      "vite-subtree": 0,
+      "residueCount": 0
+    }
+  ]
+}

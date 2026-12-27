@@ -257,7 +257,7 @@ async function run() {
   console.log(`[launcher] data=${env.DATA_DIR}`);
   console.log(`[launcher] logs=${paths.logDir}`);
 
-  launch('backend', process.execPath, [path.join(root, 'node_modules/tsx/dist/cli.mjs'), 'src/stratix-gateway/index.ts'], env);
+  launch('backend', process.execPath, ['--import', 'tsx', 'src/stratix-gateway/index.ts'], env);
   const worldRoot = resolveWorldRootForDev();
   if (!worldRoot) {
     throw new Error('找不到 stratix-world 检出，vite dev server 无处起（正本在 world 仓）。请检出到本仓父目录，或 export STRATIX_WORLD_PATH=/path/to/stratix-world。');
