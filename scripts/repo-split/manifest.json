@@ -7,9 +7,9 @@
     "stratix-world"
   ],
   "counts": {
-    "total": 2112,
-    "server": 1489,
-    "stratix-world": 609,
+    "total": 2361,
+    "server": 1675,
+    "stratix-world": 672,
     "contracts": 14
   },
   "files": [
@@ -247,6 +247,12 @@
       "subject": "src/app/services/agent-chat-service.ts"
     },
     {
+      "path": "src/app/__tests__/agent-detector-fixture-contract.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/agent-detector.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -349,6 +355,12 @@
     },
     {
       "path": "src/app/__tests__/battlefield-play-layer.e2e.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/boot-crash-retry.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -511,6 +523,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/cli-transport-heap-budget.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/cli-transport-kimi-quota.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -592,6 +610,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/cli-transport-world-path.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/cli-transport.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -650,6 +674,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/delivery-gate-memory-budget.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/delivery-gate-sandbox.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -669,6 +699,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/demo-mode-m0-evidence-reconcile.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/demo-task-port.test.ts",
       "ownership": "stratix-world",
       "rule": "W1",
@@ -681,6 +717,12 @@
       "rule": "W1",
       "ruleSource": "PLAN 归属盘点：整目录迁移 World",
       "subject": "src/app/main/dev-flags.ts"
+    },
+    {
+      "path": "src/app/__tests__/dispatch-contract-question-rejection.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/__tests__/dispatch-contract-question.test.ts",
@@ -728,6 +770,12 @@
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/app/services/dispatch-pump-service.ts"
+    },
+    {
+      "path": "src/app/__tests__/engines-relaxation-gate.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/__tests__/eval-confirm-service.test.ts",
@@ -812,13 +860,13 @@
     },
     {
       "path": "src/app/__tests__/hello-loop.test.ts",
-      "ownership": "server",
+      "ownership": "stratix-world",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/__tests__/helpers/creation-assembly.ts",
-      "ownership": "server",
+      "ownership": "stratix-world",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
@@ -853,6 +901,13 @@
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/idle-zero-production-activity.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/cli-transport/proc-activity.ts"
     },
     {
       "path": "src/app/__tests__/input-focus.test.ts",
@@ -926,6 +981,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/mission-failed-cancelled-phase.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/mission-settlement-ledger-reseed.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -944,6 +1005,12 @@
       "rule": "W1",
       "ruleSource": "PLAN 归属盘点：整目录迁移 World",
       "subject": "src/app/main/needs-you-port.ts"
+    },
+    {
+      "path": "src/app/__tests__/npm-publish-bundle-gate.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/__tests__/npm-publish-electron-shell-gate.test.ts",
@@ -1407,6 +1474,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/persistence/task-workspace-push-persist.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/persistence/task-world-adoption.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -1438,6 +1511,12 @@
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/app/services/cli-transport/node-process.ts"
+    },
+    {
+      "path": "src/app/__tests__/pipeline-repo-routing.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/__tests__/pipeline-service.test.ts",
@@ -1501,12 +1580,18 @@
     },
     {
       "path": "src/app/__tests__/project-drawer-wiring.test.ts",
-      "ownership": "server",
+      "ownership": "stratix-world",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/__tests__/project-overview-click.test.ts",
+      "ownership": "stratix-world",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/publish-face-unified-gate.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -1533,14 +1618,27 @@
       "subject": "src/app/services/task-service.ts"
     },
     {
+      "path": "src/app/__tests__/rate-limit-library-default-cooldown.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/rate-limit-observability.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
-      "path": "src/app/__tests__/remote-scene-state-replay.test.ts",
+      "path": "src/app/__tests__/rate-limit-quota-cooldown-env.test.ts",
       "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/task-service.ts"
+    },
+    {
+      "path": "src/app/__tests__/remote-scene-state-replay.test.ts",
+      "ownership": "stratix-world",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
@@ -1579,13 +1677,13 @@
     },
     {
       "path": "src/app/__tests__/rts-focus-search.test.ts",
-      "ownership": "server",
+      "ownership": "stratix-world",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/__tests__/rts-overview-chrome.test.ts",
-      "ownership": "server",
+      "ownership": "stratix-world",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
@@ -1684,8 +1782,7 @@
       "path": "src/app/__tests__/snapshot-baseline-drift.test.ts",
       "ownership": "server",
       "rule": "T1",
-      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
-      "subject": "src/app/services/task-delivery-node.ts"
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/__tests__/stratix-context.test.ts",
@@ -1695,8 +1792,14 @@
       "subject": "src/app/services/stratix-context.ts"
     },
     {
-      "path": "src/app/__tests__/task-214-closed-loop.test.ts",
+      "path": "src/app/__tests__/sync-dev-fallback-guard.test.ts",
       "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/task-214-closed-loop.test.ts",
+      "ownership": "stratix-world",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
@@ -1743,6 +1846,12 @@
       "subject": "src/app/services/persistence/task-continuation-store-node.ts"
     },
     {
+      "path": "src/app/__tests__/task-delivery-authorization-merge.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/task-delivery-base-nonmaster-lineage.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -1770,7 +1879,20 @@
       "subject": "src/app/services/task-delivery-coupling.ts"
     },
     {
+      "path": "src/app/__tests__/task-delivery-inherited-base.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/task-delivery-node.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/task-delivery-node.ts"
+    },
+    {
+      "path": "src/app/__tests__/task-delivery-preset-paths.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
@@ -1790,13 +1912,32 @@
       "subject": "src/app/services/task-delivery-queue.ts"
     },
     {
+      "path": "src/app/__tests__/task-delivery-scope-decision.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/task-delivery-scope-failure.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/task-delivery-side-effect-exempt.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/task-delivery-node.ts"
+    },
+    {
       "path": "src/app/__tests__/task-delivery-size-guard.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/task-delivery-verification-environment.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -1809,11 +1950,31 @@
       "subject": "src/app/services/task-delivery-node.ts"
     },
     {
+      "path": "src/app/__tests__/task-delivery-whitespace-failure-hint.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/task-delivery-whitespace-merge-domain.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/task-delivery-node.ts"
+    },
+    {
       "path": "src/app/__tests__/task-delivery.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/app/services/task-delivery.ts"
+    },
+    {
+      "path": "src/app/__tests__/task-derived-scope.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/task-derived-scope.ts"
     },
     {
       "path": "src/app/__tests__/task-driver.test.ts",
@@ -1863,6 +2024,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/task-parent-cancel-wiring.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/task-post-mortem.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -1907,13 +2074,49 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/task-result-links-rest.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/task-scratch-archive.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/task-service-boot-requeue.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/task-service-deliverable-checkpoint.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/task-service-delivery-lineage-rebase-writeback.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/task-service-delivery-lineage.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/task-service-extra-repo-lineage.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/task-service-extra-repo-worktree-discovery.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -1931,6 +2134,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/task-service-mission-deferred-reroute.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/__tests__/task-service-rate-limit-persist.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -1938,6 +2147,12 @@
     },
     {
       "path": "src/app/__tests__/task-service-settlement-wiring.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/task-service-wall-clock-renewal.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -2024,6 +2239,13 @@
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/__tests__/task-workspace-stratix-link-family-unlink-window.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/task-workspace-stratix-links-node.ts"
     },
     {
       "path": "src/app/__tests__/task-workspace-stratix-link-family.test.ts",
@@ -2233,6 +2455,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/zero-event-terminal-cause.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/demo/demo-task-port.ts",
       "ownership": "stratix-world",
       "rule": "W1",
@@ -2377,6 +2605,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/services/__tests__/contract-question-read-surface.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/services/__tests__/delivery-lineage-node.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -2429,6 +2663,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/services/__tests__/session-tail-old-reader.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/services/__tests__/task-continue-from-wip-lifecycle.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -2436,6 +2676,18 @@
     },
     {
       "path": "src/app/services/__tests__/task-death-source-replay.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/__tests__/task-delivery-extra-rw-zero-change.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/__tests__/task-delivery-extra-rw.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -2459,7 +2711,19 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/services/__tests__/task-timeout-renewal.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/services/__tests__/task-timeout-settlement.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/__tests__/task-workspace-world-path.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -2483,6 +2747,13 @@
       "rule": "W2",
       "ruleSource": "PLAN 阶段 1：src/app/services 迁移的客户端文件",
       "subject": "src/app/services/world-focus-navigation.ts"
+    },
+    {
+      "path": "src/app/services/__tests__/world-path.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/world-path.ts"
     },
     {
       "path": "src/app/services/agent-chat-service.ts",
@@ -2665,7 +2936,50 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/services/cli-transport/__tests__/claude-add-dir-args.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/services/cli-transport/__tests__/custom-p1-4-wiring.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/cli-transport/__tests__/dsh-add-dir-args.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/cli-transport/__tests__/dsh-direct-launch.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/cli-transport/__tests__/dsh-endpoint-parse-registration.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/cli-transport/dsh-endpoint.ts"
+    },
+    {
+      "path": "src/app/services/cli-transport/__tests__/dsh-node-probe-selfheal.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/cli-transport/__tests__/dsh-sandbox-patch-wiring.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/cli-transport/__tests__/executor-capability-contract.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -2713,6 +3027,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/services/cli-transport/__tests__/idle-thinking-grace.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/app/services/cli-transport/__tests__/idle-workspace-git-activity.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -2734,8 +3054,7 @@
       "path": "src/app/services/cli-transport/__tests__/lane-warmup-failfast.test.ts",
       "ownership": "server",
       "rule": "T1",
-      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
-      "subject": "src/app/services/cli-transport/lane-warmup.ts"
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/services/cli-transport/__tests__/lane-warmup-retry.test.ts",
@@ -2749,6 +3068,12 @@
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/app/services/cli-transport/lane-warmup.ts"
+    },
+    {
+      "path": "src/app/services/cli-transport/__tests__/launch-session-id-receipt.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/app/services/cli-transport/__tests__/minimax-node-legs-unified.test.ts",
@@ -2812,6 +3137,13 @@
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/cli-transport/__tests__/rate-limit-probe.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/cli-transport/rate-limit-probe.ts"
     },
     {
       "path": "src/app/services/cli-transport/__tests__/reaper-cgroup-fallback.test.ts",
@@ -3188,6 +3520,96 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797914438765_3/README.md",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797914438765_3/claude-code-2.1.354-json-schema-argv.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797914438765_3/claude-code-2.1.354-json-schema-resume-argv.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797914438765_3/claude-code-2.1.354-json-schema-resume-turn.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797914438765_3/claude-code-2.1.354-json-schema-reviewer-turn.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797914438765_3/review-response.schema.json",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/README.md",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-exec-help.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-argv.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-missing-file-stderr.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-turn.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/review-response.schema.json",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797964724440_7/README.md",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-1797964724440_7/dsh-0.3.0-rc.4-headless-help.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/README.md",
       "ownership": "server",
       "rule": "S1",
@@ -3267,6 +3689,186 @@
     },
     {
       "path": "src/app/services/cli-transport/adapters/__fixtures__/task-253/kimi-code-quota-429.log",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1797973256428_18/README.md",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1797973256428_18/dsh-headless-0.3.0-rc.4-sandbox-policy-row.yml",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/README.md",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/aider-0.86.2-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/aider-0.86.2-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/claude-code-2.1.358-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/claude-code-2.1.358-version-stderr.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/claude-code-2.1.358-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/codex-0.180.0-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/codex-0.180.0-version-stderr.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/codex-0.180.0-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/copilot-1.0.129-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/copilot-1.0.129-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/crush-1.2.1-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/crush-1.2.1-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/dsh-0.3.0-rc.4-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/dsh-0.3.0-rc.4-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/gemini-0.73.0-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/gemini-0.73.0-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/goose-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/kimi-2.11.0-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/kimi-2.11.0-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/minimax-0.8.3-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/minimax-0.8.3-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/openclaw-2026.12.1-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/openclaw-2026.12.1-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/opencode-2.6.4-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/opencode-2.6.4-version.txt",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/qwen-0.31.1-probe.jsonl",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/qwen-0.31.1-version.txt",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -3436,6 +4038,12 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/app/services/cli-transport/dsh-entry.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/app/services/cli-transport/dsh-mcp-client-patch-node.ts",
       "ownership": "server",
       "rule": "S1",
@@ -3449,6 +4057,24 @@
     },
     {
       "path": "src/app/services/cli-transport/dsh-node-runtime.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/dsh-sandbox-patch.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/executor-capabilities.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/heap-budget.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -3551,6 +4177,12 @@
     },
     {
       "path": "src/app/services/cli-transport/rate-limit-breaker.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/cli-transport/rate-limit-probe.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -3761,6 +4393,12 @@
     },
     {
       "path": "src/app/services/health-monitor.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/idle-timeout-default.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -4528,7 +5166,25 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/app/services/task-delivery-whitespace.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/app/services/task-delivery.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/task-derived-scope-node.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/task-derived-scope.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -4553,6 +5209,12 @@
     },
     {
       "path": "src/app/services/task-execution-environment.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/task-path-authorization-ledger.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -4588,6 +5250,12 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/app/services/task-scratch-archive.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/app/services/task-service.ts",
       "ownership": "server",
       "rule": "S1",
@@ -4601,6 +5269,12 @@
     },
     {
       "path": "src/app/services/task-shell-ledger.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/task-timeout-renewal-port.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -4774,6 +5448,12 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/app/services/workspace-lifecycle-sweep.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/app/services/world-focus-navigation.ts",
       "ownership": "stratix-world",
       "rule": "W2",
@@ -4784,6 +5464,12 @@
       "ownership": "stratix-world",
       "rule": "W2",
       "ruleSource": "PLAN 阶段 1：src/app/services 迁移的客户端文件"
+    },
+    {
+      "path": "src/app/services/world-path.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
       "path": "src/architecture/__tests__/architecture-laws.test.ts",
@@ -4941,6 +5627,13 @@
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/core/custom-agent.ts"
+    },
+    {
+      "path": "src/core/__tests__/delivery-contract-scope-decision.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/core/dispatch/delivery-contract.ts"
     },
     {
       "path": "src/core/__tests__/dev-pack.test.ts",
@@ -5413,6 +6106,13 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/core/character/__tests__/delete-guard.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/core/character/delete-guard.ts"
+    },
+    {
       "path": "src/core/character/__tests__/name.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -5799,7 +6499,19 @@
       "subject": "src/core/mission/lineage.ts"
     },
     {
+      "path": "src/core/mission/__tests__/mission-asset-landing-lineage.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/core/mission/__tests__/mission-delivery-lineage.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/core/mission/__tests__/mission-external-home.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -5823,6 +6535,18 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/core/mission/__tests__/mission-pipeline.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/core/mission/__tests__/mission-settle-evidence.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/core/mission/__tests__/mission-settlement-ledger.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -5830,6 +6554,12 @@
     },
     {
       "path": "src/core/mission/__tests__/mission-settlement-ruling.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/core/mission/__tests__/mission-wip-gate.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -5884,6 +6614,12 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/core/mission/mission-pipeline.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/core/mission/queue.ts",
       "ownership": "server",
       "rule": "S1",
@@ -5897,6 +6633,12 @@
     },
     {
       "path": "src/core/mission/settlement.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/core/mission/wip-gate.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -6107,10 +6849,24 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/core/session/__tests__/executor-capabilities.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/core/session/executor-capabilities.ts"
+    },
+    {
       "path": "src/core/session/__tests__/session-evidence-caps.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/core/session/__tests__/session-tail.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/core/session/session-tail.ts"
     },
     {
       "path": "src/core/session/compress.ts",
@@ -6120,6 +6876,12 @@
     },
     {
       "path": "src/core/session/context-replay.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/core/session/executor-capabilities.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -6144,6 +6906,12 @@
     },
     {
       "path": "src/core/session/reference.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/core/session/session-tail.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -6247,6 +7015,13 @@
       "subject": "src/core/theme/visual-spec.ts"
     },
     {
+      "path": "src/core/theme/__tests__/demo-render-budget.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/core/theme/demo-render-budget.ts"
+    },
+    {
       "path": "src/core/theme/__tests__/fx-palette.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -6290,6 +7065,12 @@
     },
     {
       "path": "src/core/theme/bubble-copy.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/core/theme/demo-render-budget.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -6490,6 +7271,12 @@
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
     },
     {
+      "path": "src/hud/__tests__/battle-report-pr.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
       "path": "src/hud/__tests__/battle-report.test.ts",
       "ownership": "stratix-world",
       "rule": "W1",
@@ -6628,6 +7415,12 @@
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
     },
     {
+      "path": "src/hud/__tests__/day-replay-now-card.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
       "path": "src/hud/__tests__/day-replay.test.ts",
       "ownership": "stratix-world",
       "rule": "W1",
@@ -6653,6 +7446,12 @@
     },
     {
       "path": "src/hud/__tests__/demo-playback.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/hud/__tests__/demo-result-contract.test.ts",
       "ownership": "stratix-world",
       "rule": "W1",
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
@@ -6815,6 +7614,12 @@
     },
     {
       "path": "src/hud/__tests__/milestone.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/hud/__tests__/minimap-jump-toast.test.ts",
       "ownership": "stratix-world",
       "rule": "W1",
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
@@ -7120,6 +7925,12 @@
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
     },
     {
+      "path": "src/hud/__tests__/task-board-r4.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
       "path": "src/hud/__tests__/task-board-real-data.test.ts",
       "ownership": "stratix-world",
       "rule": "W1",
@@ -7205,6 +8016,12 @@
     },
     {
       "path": "src/hud/__tests__/topbar-task-shrink.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/hud/__tests__/trophy-wall-pr.test.ts",
       "ownership": "stratix-world",
       "rule": "W1",
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
@@ -7445,6 +8262,12 @@
     },
     {
       "path": "src/hud/components/replay/day-replay.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/hud/components/replay/now-card.ts",
       "ownership": "stratix-world",
       "rule": "W1",
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
@@ -8242,7 +9065,103 @@
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
     },
     {
+      "path": "src/spike/carve-stack/README.md",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/artifacts/doubao-stack-slices.png",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/artifacts/doubao-stack.manifest.json",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/artifacts/provenance.json",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/assets.d.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/index.html",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/main.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/run-carve.mjs",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/run-verify.mjs",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/screens/carve-stack-default.png",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/screens/carve-stack-pitch.png",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/screens/carve-stack-side.png",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/carve-stack/verification.json",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/spike/planet-lod/README.md",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/VERDICT.md",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/catalog.html",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/catalog.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -8255,6 +9174,54 @@
     },
     {
       "path": "src/spike/planet-lod/index.html",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/interaction-loop/artifacts/interaction-loop.mp4",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/interaction-loop/artifacts/npc-card.png",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/interaction-loop/artifacts/validation.json",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/interaction-loop/demo-data.json",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/interaction-loop/index.html",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/interaction-loop/main.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/interaction-loop/orbit-flight.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/interaction-loop/run-video.mjs",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -8308,7 +9275,19 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/spike/planet-lod/run-catalog.mjs",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/spike/planet-lod/run-perf.mjs",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/spike/planet-lod/run-video.mjs",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -9197,6 +10176,12 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/stratix-data/agency-agents.json",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/stratix-database/AgentCapabilityRepository.ts",
       "ownership": "server",
       "rule": "S1",
@@ -9276,6 +10261,24 @@
     },
     {
       "path": "src/stratix-gateway/__tests__/agent-detection-probe-record.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/stratix-gateway/__tests__/credential-preset.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/stratix-gateway/__tests__/delivery-merge-failed.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/stratix-gateway/__tests__/health-response-protocol-exposure.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -9636,6 +10639,25 @@
       "subject": "src/stratix-gateway/mcp/arg-spelling.ts"
     },
     {
+      "path": "src/stratix-gateway/mcp/__tests__/ask-progress.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/mcp/tools/ask-progress.ts"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/__tests__/assign-mission-rollback-reroute.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/__tests__/assign-reroute-guard.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/stratix-gateway/mcp/__tests__/atlas-dispatch.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -9886,6 +10908,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/stratix-gateway/mcp/__tests__/mission-units-update.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/stratix-gateway/mcp/__tests__/mission-wip-policy.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -9928,6 +10956,13 @@
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/__tests__/pipeline.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/mcp/tools/pipeline.ts"
     },
     {
       "path": "src/stratix-gateway/mcp/__tests__/pool-semantics.test.ts",
@@ -10020,6 +11055,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/stratix-gateway/mcp/__tests__/run-receipt-wiring.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/stratix-gateway/mcp/__tests__/scope-guard.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -10065,6 +11106,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/stratix-gateway/mcp/__tests__/task-cancel-orphan-exit.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/stratix-gateway/mcp/__tests__/task-contract-acceptance-consistency.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -10095,6 +11142,19 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/stratix-gateway/mcp/__tests__/task-dispatch-precheck-exemptions.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/__tests__/task-links.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/mcp/tools/task-links.ts"
+    },
+    {
       "path": "src/stratix-gateway/mcp/__tests__/task-node-modules-dependency.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -10102,6 +11162,12 @@
     },
     {
       "path": "src/stratix-gateway/mcp/__tests__/task-precheck-shell-gitignore.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/__tests__/task-preset-paths-assign.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -10126,6 +11192,13 @@
       "subject": "src/stratix-gateway/mcp/tools/task.ts"
     },
     {
+      "path": "src/stratix-gateway/mcp/__tests__/team-bootstrap.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/mcp/tools/team-bootstrap.ts"
+    },
+    {
       "path": "src/stratix-gateway/mcp/__tests__/team-build.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -10144,11 +11217,23 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/stratix-gateway/mcp/__tests__/unit-balance-policy-order.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/stratix-gateway/mcp/__tests__/unit-balance.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/stratix-gateway/mcp/tools/unit-balance.ts"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/__tests__/unmerged-deliveries-convergence.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/stratix-gateway/mcp/__tests__/usage.test.ts",
@@ -10262,6 +11347,13 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/stratix-gateway/mcp/tools/__tests__/delivery-convergence.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/mcp/tools/delivery-convergence.ts"
+    },
+    {
       "path": "src/stratix-gateway/mcp/tools/__tests__/delivery-discard.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -10310,6 +11402,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/stratix-gateway/mcp/tools/__tests__/mission-wip-dispatch-class.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/stratix-gateway/mcp/tools/__tests__/mission-wip-observability.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -10342,6 +11440,13 @@
       "subject": "src/stratix-gateway/mcp/tools/contract-consistency.ts"
     },
     {
+      "path": "src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-negative-prohibition.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/mcp/tools/contract-consistency.ts"
+    },
+    {
       "path": "src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-noise-reduction.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -10350,6 +11455,20 @@
     },
     {
       "path": "src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-read-intent.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/mcp/tools/contract-consistency.ts"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-readonly-annotation.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/mcp/tools/contract-consistency.ts"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-readonly-reference.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
@@ -10410,6 +11529,12 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/stratix-gateway/mcp/tools/__tests__/task-status-blocked-question.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/stratix-gateway/mcp/tools/__tests__/task-status-output-activity.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -10452,11 +11577,29 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/stratix-gateway/mcp/tools/__tests__/unmerged-deliveries-recheck.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
       "path": "src/stratix-gateway/mcp/tools/__tests__/vision.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/stratix-gateway/mcp/tools/vision.ts"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/tools/ask-progress.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/tools/assign-mission-rollback.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
       "path": "src/stratix-gateway/mcp/tools/atlas.ts",
@@ -10520,6 +11663,18 @@
     },
     {
       "path": "src/stratix-gateway/mcp/tools/deliverable-intent.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/tools/delivery-convergence.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/tools/delivery-merge-failed-default.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -10621,6 +11776,12 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/stratix-gateway/mcp/tools/pipeline.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/stratix-gateway/mcp/tools/program.ts",
       "ownership": "server",
       "rule": "S1",
@@ -10669,7 +11830,25 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/stratix-gateway/mcp/tools/task-links.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/stratix-gateway/mcp/tools/task.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/tools/team-bootstrap-guardrails.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/tools/team-bootstrap.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -10706,6 +11885,12 @@
     },
     {
       "path": "src/stratix-gateway/mcp/tools/vision.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/stratix-gateway/mcp/tools/wip-facts.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -10989,6 +12174,13 @@
       "subject": "src/stratix-gateway/service/mission-report.ts"
     },
     {
+      "path": "src/stratix-gateway/service/__tests__/model-request-timeout.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/service/model-request-timeout.ts"
+    },
+    {
       "path": "src/stratix-gateway/service/__tests__/pipeline-stamp-write.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -11007,6 +12199,13 @@
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/stratix-gateway/service/probe-dispatch.ts"
+    },
+    {
+      "path": "src/stratix-gateway/service/__tests__/process-death-watchdog.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/service/process-death-watchdog.ts"
     },
     {
       "path": "src/stratix-gateway/service/__tests__/project-dispatch-routing.test.ts",
@@ -11053,6 +12252,13 @@
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/stratix-gateway/service/retained-workspace-reclaim.ts"
+    },
+    {
+      "path": "src/stratix-gateway/service/__tests__/root-discovery-routes.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/service/root-discovery-routes.ts"
     },
     {
       "path": "src/stratix-gateway/service/__tests__/run-tool-policy-boot.test.ts",
@@ -11150,6 +12356,12 @@
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
       "subject": "src/stratix-gateway/service/task-output-activity.ts"
+    },
+    {
+      "path": "src/stratix-gateway/service/__tests__/task-path-authorization-timeout-renewal.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
       "path": "src/stratix-gateway/service/__tests__/task-path-authorization.test.ts",
@@ -11274,6 +12486,12 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/stratix-gateway/service/model-request-timeout.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/stratix-gateway/service/orphan-task-reconcile.ts",
       "ownership": "server",
       "rule": "S1",
@@ -11293,6 +12511,12 @@
     },
     {
       "path": "src/stratix-gateway/service/probe-dispatch.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/stratix-gateway/service/process-death-watchdog.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -11329,6 +12553,12 @@
     },
     {
       "path": "src/stratix-gateway/service/retained-workspace-reclaim.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/stratix-gateway/service/root-discovery-routes.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -12534,6 +13764,12 @@
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
     },
     {
+      "path": "src/world/objects/__tests__/dependency-flow-downstream.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
       "path": "src/world/objects/__tests__/dependency-flow-layer.test.ts",
       "ownership": "stratix-world",
       "rule": "W1",
@@ -12841,6 +14077,288 @@
     },
     {
       "path": "src/world/pixel-constitution.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/README.md",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/__tests__/headless.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/__tests__/helpers/fixtures.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/__tests__/legacy.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/__tests__/loader.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/__tests__/manifest.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/__tests__/semver.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/__tests__/stargate-duet.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/__tests__/walkable.test.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/completeness.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/gamespec.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/headless.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/index.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/legacy.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/loader.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/manifest.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/planet.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge-lite/README.md",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge-lite/assets/bell-tower/voxels.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge-lite/assets/stargate/voxels.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge-lite/bundle.manifest.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge-lite/gamespec.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge-lite/walkable.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/README.md",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/bell-tower/manifest.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/bell-tower/preview.svg",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/bell-tower/voxels.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern-east/manifest.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern-east/preview.svg",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern-east/voxels.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern/manifest.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern/preview.svg",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/lantern/voxels.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/stargate/manifest.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/stargate/preview.svg",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/assets/stargate/voxels.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/bundle.manifest.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/gamespec.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/planet.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/walkable.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/samples/bellforge/world.json",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/semver.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/source.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/stargate-duet.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/validate.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/version.ts",
+      "ownership": "stratix-world",
+      "rule": "W1",
+      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+    },
+    {
+      "path": "src/world/planet-bundle/walkable.ts",
       "ownership": "stratix-world",
       "rule": "W1",
       "ruleSource": "PLAN 归属盘点：整目录迁移 World"
