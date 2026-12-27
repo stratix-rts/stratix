@@ -29,8 +29,8 @@ import {
   IDLE_TIMEOUT_FAILURE_CODE,
   missionDispositionForTaskFailure,
   missionHoldNote,
-} from '../mission-machine';
-import { MISSION_PHASES } from '../types';
+} from '../src/mission-machine';
+import { MISSION_PHASES } from '../src/types';
 
 describe('编组相位机契约（hold 档 vs abort 档）· 失联探测 timeout 判死纳入可重派失败名单', () => {
   it('① 包内分类码维逐字不变：idle_timeout 仍判 reassign（新档不在包内复制）', () => {
