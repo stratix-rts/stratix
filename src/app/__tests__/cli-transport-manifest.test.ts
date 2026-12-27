@@ -135,7 +135,9 @@ describe('Adapter Manifest：七家内置同形投影', () => {
       expect(keys(manifest)).toEqual(shapeKeys);
       expect(keys(manifest.capabilities)).toEqual(capabilityKeys);
     }
-    // 合同字段齐：launch path / 安装来源 / 版本 / auth / 诊断 + 八项能力
+    // 合同字段齐：launch path / 安装来源 / 版本 / auth / 诊断 + 十二项能力
+    //   （R1 task_1798344639199_1 起加入探针四字段：canSteer / canReadSession / canProbe / sessionTail；
+    //     双向一致由 p0 契约测试「探针三维度守卫」逐家钉住 —— 这里只钉形状键集不漂移。）
     expect(shapeKeys).toEqual(
       [
         'auth',
@@ -154,6 +156,7 @@ describe('Adapter Manifest：七家内置同形投影', () => {
       [
         'drivability', 'machineEvents', 'finalStructuredOutput', 'session', 'vision', 'model',
         'canCommit', 'deliveryMode',
+        'canSteer', 'canReadSession', 'canProbe', 'sessionTail',
       ].sort()
     );
   });

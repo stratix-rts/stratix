@@ -828,3 +828,30 @@ canSteer / canReadSession / canProbe，值照矩阵 §2.1）：活体 + canSteer
 写口 `src/app/services/task-session-recorder.ts`（`sessionTail()`，独立硬顶 20 条/会话）；工具
 `src/stratix-gateway/mcp/tools/ask-progress.ts`。**未覆盖**：把执行体存储读成尾部条目的**捕获器**尚未接线 ——
 读口读到的是已落库的 session_tail；捕获器落地前读不到尾部时如实回落到 output_tail。
+
+---
+
+## 12. 标准化接入协议（已落地：探针 T1–T5 + 验证套件 V1–V6）
+
+增补（@since task_1798348032321_13）；把 `reports/design/executor-capability-matrix.md` §2.4 的标准化接入协议草案
+（探针步骤 → 能力声明 → adapter 配置 → 验证套件 → 黑盒降级默认）落地到代码与实跑留证。
+
+**① 探针（T1–T5）** —— `src/stratix-gateway/mcp/tools/executor-probe.ts`：逐执行体只读证据搬运
+（存储定位 / 尾读 / 注入口 / 探活 / 死会话反查）+ 判据纯函数（`judgeT1Storage` … `judgeT5DeadReadback`）+
+三格能力推导与黑盒降级默认（`deriveProbeCapabilities`：T1 没定位到 ⇒ 三格全 no；unknown 落最保守档并记降级成因；
+「明确没有」（fail）是实测结论，不计入降级账）。
+
+**② 验证套件（V1–V6）** —— `src/stratix-gateway/mcp/tools/executor-verify.ts`：V1 矩阵自检 / V6 无侵入性验证是
+机械自检（代码侧能力表 18 格词表检查 / 命令清单逐条扫写命令）；V2–V5 吃探针实测（适用对象 = T1 pass 的执行体）。
+与 MCP 工具面同一份代码，编排脚本直接 import 复用。
+
+**③ 编排脚本（副驾可执行）** —— `scripts/executor-onboard-verify.mjs`：node 直接跑全七家；
+「一次扫描、一份证据」（证据搬运口注入套件，探针报告与读口留证来自同一次观测）；
+`--kimi-home <dir>` 让 kimi 探针走隔离 HOME 实测（不写执行体真实存储），`--probe-cli-flags` 只读探一次
+`<cli> --help`；`--strict` 有非 pass 项即非零退出。
+
+**④ 实跑报告** —— `reports/executor-onboard/2026-12-27-verify.md`：七家全跑，V1–V6 全 pass。
+kimi 四步全真实（隔离 HOME 下真跑活会话 + 镜像死会话反查，T1/T2/T4/T5 pass、T3 partial storage-only）；
+openclaw sqlite 全链真实（T5 反查到 5 个死会话）；claude-code T3 **fail** = 存储面与通道面都探过、
+明确没有注入口（实测结论，如实落账）；codex / minimax 未安装 ⇒ 黑盒降级；dsh / opencode 各有 unknown 项
+（死会话无样本 / 存储不新鲜），成因照实记。能力级（registry）↔ 证据态（manifest）↔ 实跑观测的三面对照见报告 §3。

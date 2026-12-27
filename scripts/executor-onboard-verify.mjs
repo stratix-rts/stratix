@@ -45,6 +45,41 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // ---------------------------------------------------------------------------
+// TS transform-types 自重启（R3 补）
+// ---------------------------------------------------------------------------
+/**
+ * why 要这一段：判据单源链 import 到 packages/contracts/src（jest moduleNameMapper 同款映射），
+ *   而 contracts 源里用了 **TS parameter properties**（`constructor(readonly code …)`）——
+ *   Node 默认的 TS 支持**只做类型擦除**（strip-only），不吃 parameter properties / enums，
+ *   直接 import 会炸「TypeScript parameter property is not supported in strip-only mode」。
+ * 解法：带 `--experimental-transform-types` 重启自己。Node 22.18+/24 有这个旗标 ⇒ 全量 TS
+ *   transform（判据链需要的能力）；已带旗标（或版本太老不认识时子进程会报 usage 错，父进程
+ *   透传报错退出）就不再循环。
+ * 封装检查：旗标是布尔开关，没有「半开」状态；spawn 失败（fork/ENOENT）原样抛给入口 catch。
+ */
+function relaunchWithTransformTypesIfNeeded() {
+  const hasFlag = process.execArgv.includes('--experimental-transform-types');
+  if (hasFlag || process.env.EXECUTOR_ONBOARD_VERIFY_CHILD === '1') return;
+  const { spawnSync } = process.getBuiltinModule('node:child_process');
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--experimental-transform-types',
+      ...process.execArgv,
+      fileURLToPath(import.meta.url),
+      ...process.argv.slice(2),
+    ],
+    {
+      stdio: 'inherit',
+      env: { ...process.env, EXECUTOR_ONBOARD_VERIFY_CHILD: '1' },
+    }
+  );
+  if (result.error !== undefined) throw result.error;
+  process.exit(result.status ?? 1);
+}
+relaunchWithTransformTypesIfNeeded();
+
+// ---------------------------------------------------------------------------
 // 仓根与常量
 // ---------------------------------------------------------------------------
 
@@ -71,21 +106,52 @@ const MAX_TAIL_IN_REPORT = 2000;
 
 /** 双面对照表里的三格维度（与契约测试同一组维度名）。 */
 const PROBE_DIMENSIONS = [
-  { field: 'canSteer', label: '可指挥注入口 canSteer' },
-  { field: 'canReadSession', label: '会话可读 canReadSession' },
-  { field: 'canProbe', label: '可探针 canProbe' },
+  { field: 'canSteer', capability: 'canSteer', label: '可指挥注入口 canSteer' },
+  { field: 'canReadSession', capability: 'canReadSession', label: '会话可读 canReadSession' },
+  { field: 'canProbe', capability: 'canProbe', label: '可探针 canProbe' },
 ];
 
 // ---------------------------------------------------------------------------
 // TS 模块解析钩子（只补扩展名；不改语义）
 // ---------------------------------------------------------------------------
 
+/**
+ * 仓内模块别名（**与 jest.config.js 的 moduleNameMapper 同一套口径** —— R3 task_1798348032321_13）。
+ *
+ * why 要在脚本里也映射：判据单源链（executor-verify.ts → executor-capabilities.ts → core/types.ts）
+ *   里 import 了 `@stratix/contracts` —— jest 靠 moduleNameMapper 映到仓内 TS 源
+ *   （packages/contracts/src/index.ts），本脚本不加同一条映射 ⇒ import 落到
+ *   src/node_modules/@stratix/contracts 的 dist（未构建产物）⇒ 双面对照整块不可用
+ *   （2026-12-27 kimi 首跑实测：报告 §3 记「双面对照不可用」）。
+ *   抄 jest 的映射 = 第三处口径漂移的风险由「契约测试钉映射」承担，本脚本只是**消费者**。
+ */
+const MODULE_ALIASES = [
+  ['^@/(.*)$', 'src/$1'],
+  ['^@stratix-rts/task-engine$', 'packages/task-engine/src/index.ts'],
+  ['^@stratix/contracts$', 'packages/contracts/src/index.ts'],
+  ['^@stratix-core/(.*)$', 'src/stratix-core/$1'],
+];
+
 const RESOLVE_HOOK_SOURCE = [
   "import { existsSync } from 'node:fs';",
   "import { fileURLToPath, pathToFileURL } from 'node:url';",
   "import path from 'node:path';",
   '',
+  'const ALIASES = /*__ALIASES__*/;',
+  'const REPO_ROOT = /*__ROOT__*/;',
+  '',
   'export async function resolve(specifier, context, nextResolve) {',
+  '  for (const [pattern, target] of ALIASES) {',
+  "    const matched = new RegExp(pattern).exec(specifier);",
+  '    if (matched === null) continue;',
+  "    let mapped = target.replace(/\\$(\\d)/g, (_, digit) => matched[Number(digit)] ?? '');",
+  "    if (!mapped.startsWith('/')) mapped = path.join(REPO_ROOT, mapped);",
+  '    for (const candidate of [mapped, mapped + \'.ts\', path.join(mapped, \'index.ts\')]) {',
+  '      if (existsSync(candidate)) {',
+  '        return { url: pathToFileURL(candidate).href, shortCircuit: true };',
+  '      }',
+  '    }',
+  '  }',
   "  const isPathLike = specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('file:');",
   '  if (!isPathLike) return nextResolve(specifier, context);',
   '  try {',
@@ -105,6 +171,15 @@ const RESOLVE_HOOK_SOURCE = [
   '}',
 ].join('\n');
 
+/**
+ * 生成解析钩子源码：别名表 + 仓根**注入**成字符串常量（data: URL 注册拿不到闭包，
+ *   所以把 REPO_ROOT 与别名表 JSON 进源码；路径都是本仓内构造，无注入面）。
+ */
+const buildResolveHookSource = () =>
+  RESOLVE_HOOK_SOURCE
+    .replace('/*__ALIASES__*/', JSON.stringify(MODULE_ALIASES))
+    .replace('/*__ROOT__*/', JSON.stringify(REPO_ROOT));
+
 // ---------------------------------------------------------------------------
 // CLI 参数
 // ---------------------------------------------------------------------------
@@ -115,6 +190,7 @@ function parseArgs(argv) {
     kinds: null,
     out: null,
     probeCliFlags: false,
+    kimiHome: null,
     json: false,
     strict: false,
     help: false,
@@ -130,6 +206,9 @@ function parseArgs(argv) {
       index += 1;
     } else if (arg === '--probe-cli-flags') {
       options.probeCliFlags = true;
+    } else if (arg === '--kimi-home') {
+      options.kimiHome = String(argv[index + 1] ?? '');
+      index += 1;
     } else if (arg === '--json') {
       options.json = true;
     } else if (arg === '--strict') {
@@ -149,6 +228,7 @@ const USAGE = [
   '  --kinds <a,b,c>    只跑指定执行体（缺省：内置七家全跑）',
   '  --out <路径>       报告落点（缺省：reports/executor-onboard/<日期>-verify.md）',
   '  --probe-cli-flags  顺带只读探一次 <cli> --help（找 steer/inject/ask 旗标）',
+  '  --kimi-home <dir>  kimi 探针改用该目录当 HOME（隔离存储实测；其余执行体照走真实 HOME）',
   '  --json             额外把结构化结果打到 stdout',
   '  --strict           有非 pass 项即非零退出',
   '  -h, --help         显示本帮助',
@@ -216,7 +296,7 @@ async function main() {
   }
 
   // 挂解析钩子（只补扩展名）。
-  register('data:text/javascript,' + encodeURIComponent(RESOLVE_HOOK_SOURCE), import.meta.url);
+  register('data:text/javascript,' + encodeURIComponent(buildResolveHookSource()), import.meta.url);
 
   const probeModule = await loadModule(PROBE_MODULE);
   const verifyModule = await loadModule(VERIFY_MODULE);
@@ -252,10 +332,18 @@ async function main() {
   const gatherer = async (kind, gatherOptions) => {
     process.stdout.write('[executor-onboard-verify] 探 ' + kind + ' … ');
     const startedAt = Date.now();
-    const bundle = await probeModule.gatherExecutorProbeEvidence(kind, gatherOptions);
-    bundles.set(kind, bundle);
-    process.stdout.write('存储定位=' + bundle.t1.located + ' 耗时 ' + (Date.now() - startedAt) + 'ms\n');
-    return bundle;
+    // --kimi-home：kimi 探针临时换 HOME（os.homedir() 每次调用都读当前 HOME）⇒ 扫隔离存储。
+    //   只包住 kimi 这一家的采集；探完原样恢复，其余六家照走真实 HOME。
+    const savedHome = process.env.HOME;
+    if (options.kimiHome !== null && kind === 'kimi') process.env.HOME = options.kimiHome;
+    try {
+      const bundle = await probeModule.gatherExecutorProbeEvidence(kind, gatherOptions);
+      bundles.set(kind, bundle);
+      process.stdout.write('存储定位=' + bundle.t1.located + ' 耗时 ' + (Date.now() - startedAt) + 'ms\n');
+      return bundle;
+    } finally {
+      process.env.HOME = savedHome;
+    }
   };
 
   const suite = await verifyModule.runExecutorVerificationSuite({
@@ -278,6 +366,7 @@ async function main() {
     probeCliFlags: options.probeCliFlags,
     nodeVersion: process.versions.node,
     outPath,
+    kimiHome: options.kimiHome,
   });
 
   mkdirSync(path.dirname(outPath), { recursive: true });
@@ -362,6 +451,11 @@ function renderReport(context) {
   lines.push('| 执行体名单 | ' + cell(kinds.join('、')) + ' |');
   lines.push('| 通道面 CLI 探测（<cli> --help） | ' + (context.probeCliFlags ? '开（只读）' : '关') + ' |');
   lines.push('| 报告落点 | ' + BT + cell(path.relative(REPO_ROOT, context.outPath)) + BT + ' |');
+  lines.push(
+    context.kimiHome !== null
+      ? '| kimi 存储根 | ' + BT + cell(context.kimiHome) + BT + '（--kimi-home 隔离实测；其余执行体走真实 HOME） |'
+      : '| kimi 存储根 | 真实 HOME |'
+  );
   lines.push('');
   lines.push('**只读纪律**：本轮零写执行体存储；sqlite 一律 ' + BT + '-readonly' + BT + ' + ' + BT + 'immutable=1' + BT + '；');
   lines.push('未 spawn 任何执行体会话（唯一可能的 spawn 是 ' + BT + '<cli> --help' + BT + '，默认关闭）；');

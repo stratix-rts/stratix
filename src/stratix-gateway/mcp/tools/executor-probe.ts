@@ -603,11 +603,26 @@ function listNames(dir: string, limit: number = MAX_SCAN_ENTRIES): string[] {
   }
 }
 
-/** 列目录下的子目录名（有界）。 */
+/**
+ * 列目录下的子目录名（有界；**按 mtime 新→旧排序后再截断**）。
+ *
+ * why 排序：截断前必须先排「谁最该被看到」。readdir 序是文件系统返回序（ext4 按哈希放桶），
+ *   与新旧无关 —— 项目目录一多（实测 ~/.claude/projects 614 个）readdir 序会把**正在活跃**的
+ *   项目排进被截掉的尾段，探针就永远看不到新鲜转写（T1 误报 storage-stale）。
+ *   目录 mtime 随其内容增删而更新 ⇒ 活跃项目天然浮到最前，截断只裁真正冷的部分。
+ */
 function listDirNames(dir: string, limit: number = MAX_SCAN_ENTRIES): string[] {
   try {
     return readdirSync(dir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
+      .map((entry) => {
+        try {
+          return { name: entry.name, mtimeMs: statSync(join(dir, entry.name)).mtimeMs };
+        } catch {
+          return { name: entry.name, mtimeMs: 0 };
+        }
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .map((entry) => entry.name)
       .slice(0, limit);
   } catch {
@@ -832,9 +847,15 @@ async function gatherKimi(nowMs: number, cliProbe: boolean): Promise<ProbeEviden
     channelEntry: channel.entry,
   };
 
-  // T4：presence/*.json（pid + startedAt）—— 非产出证据的探活信号。
+  // T4：非产出证据的探活信号 —— 判据口径是「pid 文件 / mtime 增长 / 租约 / 锁文件任一存在」。
+  //   presence/*.json 只有交互式会话写；headless 会话的活信号是 wire.jsonl 的 mtime
+  //   （会话活着就持续追加 ⇒ mtime 持续增长，正是判据里的「mtime 增长」信号类）。
   const signals: string[] = [];
   let signalAgeMs: number | null = null;
+  if (latest !== null) {
+    signals.push('wire:mtime');
+    signalAgeMs = nowMs - latest.wireMtimeMs;
+  }
   for (const session of sessions.slice(0, 20)) {
     const presenceDir = join(session.dir, 'presence');
     for (const file of listNames(presenceDir, 50)) {
@@ -854,13 +875,14 @@ async function gatherKimi(nowMs: number, cliProbe: boolean): Promise<ProbeEviden
     staleAfterMs: DEFAULT_STALE_AFTER_MS,
   };
 
-  // T5：kimi 没有「会话状态表」—— 反查死会话靠 state.json 里的失败标记。
+  // T5：kimi 没有「会话状态表」—— 反查死会话靠会话根 state.json 的 lastTurnReason
+  //   （实测键名：真存储 state.json 里是 "lastTurnReason":"failed"，不是 status）。
   let t5 = t5Undeterminable();
   for (const session of sessions.slice(0, 50)) {
     try {
       const state = JSON.parse(readFileSync(join(session.dir, 'state.json'), 'utf8')) as Record<string, unknown>;
-      const status = typeof state['status'] === 'string' ? state['status'] : '';
-      if (/fail|error|abort/i.test(status)) {
+      const lastTurnReason = typeof state['lastTurnReason'] === 'string' ? state['lastTurnReason'] : '';
+      if (/fail|error|abort/i.test(lastTurnReason)) {
         const deadLines = readTailLines(session.wire);
         const parsed = parseJsonlTail(deadLines);
         const tail = buildTail(parsed.items);
@@ -868,7 +890,7 @@ async function gatherKimi(nowMs: number, cliProbe: boolean): Promise<ProbeEviden
           determinable: true,
           deadSessionsFound: 1,
           deadTailCount: tail.count,
-          causeSummary: status.slice(0, 120),
+          causeSummary: lastTurnReason.slice(0, 120),
         };
         break;
       }
