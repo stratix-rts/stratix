@@ -595,3 +595,163 @@ describe('基线漂移「已排除」的证据闸（纯契约面）', () => {
     expect(baseStaleNotice(evidence)).not.toContain('已排除');
   });
 });
+
+/**
+ * 集成层守卫：**base_stale 可诊断 + 处置明确**（@since task_1798355116812_6 ·
+ *   mission_1798354259091_1 · 实证 task_1798348111844_15）。
+ *
+ * 事故形状：任务运行期间 origin/master 推进（同日两次 merge），交付复核走并基线路径时
+ *   报 `base_stale_unavailable`：「复核现场落不成提交（git add 失败）」—— 审计里**没有**
+ *   git add 失败的路径与 git stderr 原文，复核静默判不了，父会话无从诊断。
+ *
+ * 钉住的裁决：
+ *   ① git add 失败 ⇒ 审计 `baseStale.sceneCaptureFailure` 带失败命令 + stderr 原文 +
+ *      退出码 + 失败当场索引区路径清单（落盘的 delivery.json 同样可见）；
+ *   ② git commit 失败（add 已把路径排进索引区）⇒ 同上，且 `stagedPaths` 非空 ——
+ *      「排进去了哪些、排不进去的看 stderr」两半诊断都拿得到；
+ *   ③ 判不了 ⇒ 处置明确不静默：`disposition=mark_for_parent_review`（终态交父会话裁决），
+ *      人话出口点名处置与诊断键；
+ *   ④ 并基线复跑通过 ⇒ `disposition=rebase_and_rerun`（重基准重验的实质已落地），
+ *      成功路径语义零改动（status=passed、failureCode=null、无诊断键）。
+ *
+ * 真机口径（不 mock git、不垫 PATH）：两种失败形态都用**真 git 机制**静态前置——
+ *   ① add 失败：`core.attributesFile` 给交付现场一条**未跟踪**文件（reports/perf/probe-dirty.md，
+ *      合同内路径 ⇒ 不碰写范围门禁）挂 clean 过滤器（required=true、clean=false）⇒
+ *      只有 `git add` 撞上它（搬运阶段 diff/apply/复制不跑过滤器，status 也不跑）⇒
+ *      git 自拒（exit=128），索引区原子清空 ⇒ stagedPaths=[]；
+ *      配置挂在夹具共享仓配置上 ⇒ merged worktree 同样吃到（共享 gitdir）。
+ *   ② commit 失败：夹具落完之后才装的 `core.hooksPath` + `prepare-commit-msg` 钩子，
+ *      **只拦**消息带 `base-stale recheck scene` 标记的那一条提交（= 复核证据提交）——
+ *      `--no-verify` 不跳过 prepare-commit-msg；复核 merge 提交（--no-edit 默认消息）
+ *      与夹具普通提交不带标记 ⇒ 全部放行。钩子退出码被 git 钳到 1（实测 2.56）。
+ */
+describe('base_stale 可诊断与处置明确（git 落证失败留痕 + 终局处置）', () => {
+  it('git add 失败 ⇒ 审计带失败命令/stderr 原文/退出码/索引区清单，处置=交父会话', async () => {
+    const fixture = await makeFixture('base-stale-diagnose-add-', { dirtyDelivery: true });
+    const sceneDir = await fs.mkdtemp(path.join(REPO_ROOT, 'tmp', 'base-stale-add-scene-'));
+    try {
+      // 真实机制：交付现场一条未跟踪文件挂「必败 clean 过滤器」（场景配置，不进仓）⇒
+      //   captureScene 的 git add 被 git 自己拒掉（stderr 原文可断言）。
+      await fs.writeFile(path.join(sceneDir, 'attributes'), 'reports/perf/probe-dirty.md filter=stale_probe\n', 'utf8');
+      await fs.writeFile(
+        path.join(fixture.deliveryCwd, 'reports', 'perf', 'probe-dirty.md'),
+        '# 未跟踪的交付现场\n',
+        'utf8',
+      );
+      git(fixture.sourceRoot, ['config', 'filter.stale_probe.clean', 'false']);
+      git(fixture.sourceRoot, ['config', 'filter.stale_probe.required', 'true']);
+      git(fixture.sourceRoot, ['config', 'core.attributesFile', path.join(sceneDir, 'attributes')]);
+      const result = await review(fixture, 'task-stale-diagnose-add', {
+        ...CONTRACT,
+        verificationCommands: [ALWAYS_RED_COMMAND],
+      });
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('verification_failed');
+      const baseStale = result.audit.baseStale;
+      expect(baseStale?.code).toBe('base_stale_unavailable');
+      // 处置明确：判不了 ⇒ 终态标记交父会话裁决（不静默）。
+      expect(baseStale?.disposition).toBe('mark_for_parent_review');
+      // 可诊断：失败命令 + git stderr 原文 + 退出码都在审计里。
+      const failure = baseStale?.sceneCaptureFailure;
+      expect(failure?.command).toBe('add');
+      expect(failure?.stderr).toContain('stale_probe');
+      expect(failure?.stderr).toContain('probe-dirty.md');
+      expect(failure?.exitCode).toBe(128);
+      // add 被锁当场拒掉 ⇒ 没有路径排进索引区（清单空、且读清单本身没失败）。
+      expect(failure?.stagedPaths).toEqual([]);
+      expect(failure?.stagedPathsError).toBeUndefined();
+      // reason 人话带 stderr 首行（第一眼可诊断，不用翻 JSON）；过滤器名落在 stderr 全文里。
+      expect(baseStale?.reason).toContain('git add 失败');
+      expect(baseStale?.reason).toContain('过滤器');
+      // 人话出口点名处置与诊断键。
+      const notice = baseStaleNotice(baseStale);
+      expect(notice).toContain('处置=mark_for_parent_review');
+      expect(notice).toContain('sceneCaptureFailure');
+      // 落盘的 delivery.json 同样带这份证据（审计字段是交付面，不只内存对象）。
+      const written = JSON.parse(
+        await fs.readFile(
+          path.join(REPO_ROOT, 'tmp', 'task-artifacts', 'task-stale-diagnose-add', 'gates', 'delivery.json'),
+          'utf8',
+        ),
+      ) as { baseStale?: { sceneCaptureFailure?: { stderr?: string; command?: string } } };
+      expect(written.baseStale?.sceneCaptureFailure?.command).toBe('add');
+      expect(written.baseStale?.sceneCaptureFailure?.stderr).toContain('stale_probe');
+    } finally {
+      await fs.rm(sceneDir, { recursive: true, force: true });
+      await destroyFixture(fixture);
+    }
+  });
+
+  it('git commit 失败 ⇒ 审计带 stderr，stagedPaths 列出 add 已排进的路径清单', async () => {
+    const fixture = await makeFixture('base-stale-diagnose-commit-', { dirtyDelivery: true });
+    // 真实机制：prepare-commit-msg 钩子只拦证据提交（消息带标记的那一条）；装在夹具之后
+    //   ⇒ 夹具自己的提交已落完；复核 merge（--no-edit 默认消息不带标记）不受影响。
+    const hooksDir = await fs.mkdtemp(path.join(REPO_ROOT, 'tmp', 'base-stale-commit-scene-'));
+    try {
+      await fs.writeFile(
+        path.join(hooksDir, 'prepare-commit-msg'),
+        '#!/bin/sh\n' +
+          'if grep -q "base-stale recheck scene" "$1" 2>/dev/null; then\n' +
+          '  echo "prepare-commit-msg hook rejected (base-stale scene)" >&2\n' +
+          '  exit 1\n' +
+          'fi\n' +
+          'exit 0\n',
+        'utf8',
+      );
+      await fs.chmod(path.join(hooksDir, 'prepare-commit-msg'), 0o755);
+      git(fixture.sourceRoot, ['config', 'core.hooksPath', hooksDir]);
+      const result = await review(fixture, 'task-stale-diagnose-commit', {
+        ...CONTRACT,
+        verificationCommands: [ALWAYS_RED_COMMAND],
+      });
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('verification_failed');
+      const baseStale = result.audit.baseStale;
+      expect(baseStale?.code).toBe('base_stale_unavailable');
+      expect(baseStale?.disposition).toBe('mark_for_parent_review');
+      const failure = baseStale?.sceneCaptureFailure;
+      expect(failure?.command).toBe('commit');
+      expect(failure?.stderr).toContain('prepare-commit-msg hook rejected');
+      // 钩子退出码被 git 钳到 1（实测 2.56）⇒ 审计里记的就是 git 报的真实退出码。
+      expect(failure?.exitCode).toBe(1);
+      // add 在 commit 之前成功 ⇒ 交付现场那条路径已排进索引区（清单本身就是诊断）。
+      expect(failure?.stagedPaths).toEqual(['reports/perf/measure.md']);
+      const notice = baseStaleNotice(baseStale);
+      expect(notice).toContain('处置=mark_for_parent_review');
+      // 落盘的 delivery.json 同样带这份证据（审计字段是交付面，不只内存对象）。
+      const written = JSON.parse(
+        await fs.readFile(
+          path.join(REPO_ROOT, 'tmp', 'task-artifacts', 'task-stale-diagnose-commit', 'gates', 'delivery.json'),
+          'utf8',
+        ),
+      ) as { baseStale?: { sceneCaptureFailure?: { stderr?: string; command?: string } } };
+      expect(written.baseStale?.sceneCaptureFailure?.command).toBe('commit');
+      expect(written.baseStale?.sceneCaptureFailure?.stderr).toContain('prepare-commit-msg hook rejected');
+    } finally {
+      await fs.rm(hooksDir, { recursive: true, force: true });
+      await destroyFixture(fixture);
+    }
+  });
+
+  it('并基线复跑通过 ⇒ 处置=rebase_and_rerun，成功路径语义零改动（无诊断键）', async () => {
+    const fixture = await makeFixture('base-stale-disposition-resolved-');
+    try {
+      const result = await review(fixture, 'task-stale-disposition-resolved');
+      // 成功路径语义不变（既有裁决逐字不动的锚）。
+      expect(result.status).toBe('passed');
+      expect(result.failureCode).toBeNull();
+      const baseStale = result.audit.baseStale;
+      expect(baseStale?.code).toBe(BASE_STALE_RESOLVED_CODE);
+      // 处置明确：复跑通过 ⇒ 重基准重验的实质已落地（并基线复跑本身就是在新基线上真跑验收）。
+      expect(baseStale?.disposition).toBe('rebase_and_rerun');
+      // 成功路径没有落证失败 ⇒ 诊断键不出现（形状不变纪律：空则不写）。
+      expect(baseStale?.sceneCaptureFailure).toBeUndefined();
+      // resolved 的人话出口不加处置后缀（成功路径零改动）。
+      const notice = baseStaleNotice(baseStale);
+      expect(notice).toContain('base_stale_resolved');
+      expect(notice).not.toContain('处置=');
+    } finally {
+      await destroyFixture(fixture);
+    }
+  });
+});
