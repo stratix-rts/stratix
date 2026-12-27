@@ -39,9 +39,12 @@ import os from 'os';
 import path from 'path';
 
 import {
+  BASE_STALE_DISPOSITION_MARK_FOR_PARENT_REVIEW,
+  BASE_STALE_DISPOSITION_REBASE_AND_RERUN,
   BASE_STALE_EXCLUDED_CODE,
   BASE_STALE_RESOLVED_CODE,
   BASE_STALE_UNAVAILABLE_CODE,
+  type BaseStaleDisposition,
   type BaseStaleEvidence,
   type BaseStaleMergeEvidence,
   type BaseStaleRecheckCommand,
@@ -508,13 +511,76 @@ interface SceneCaptureFailure {
   readonly reason: string;
 }
 
+/**
+ * git 落证失败的诊断收集（可诊断 · @since task_1798355116812_6 · 实证 task_1798348111844_15）。
+ *
+ * what：git add / git commit 失败时，把**失败命令 + stderr 原文 + 退出码**带回来；
+ *   失败当场**已排进索引区的路径清单**（`git diff --cached --name-only` 当场读）由
+ *   `buildSceneCaptureFailure` 收进审计 —— add 失败经常是「一部分排进去了、一部分排不进去」
+ *   ⇒ 清单本身就是诊断（排进去的有哪些，排不进去的从 stderr 的 fatal 行里找）。
+ * why 索引清单**当场读**：commit 失败后索引区还在（证据提交没落成 ⇒ 没人动过它）；
+ *   读清单这一步自己失败时也如实留痕（`stagedPathsError`），不猜。
+ */
+interface SceneCaptureDiagnostics {
+  /** 失败的 git 子命令（人话重建，不含 `-c` 身份参数）。 */
+  readonly command: string;
+  /** git stderr 原文（空串 = git 没吐 stderr）。 */
+  readonly stderr: string;
+  /** git 退出码。 */
+  readonly exitCode: number;
+}
+
+/** 索引区已排进路径清单（读不出 ⇒ `error` 带原因，不猜）。 */
+async function collectStagedPaths(
+  mergedDir: string,
+): Promise<{ paths: readonly string[]; error?: string }> {
+  const staged = await git(mergedDir, ['diff', '--cached', '--name-only', '-z']);
+  if (staged.status !== 0) {
+    return { paths: [], error: `读索引区失败：${staged.stderr.trim() || `exit=${staged.status}`}` };
+  }
+  const paths = staged.stdout.split('\0').filter((entry) => entry.length > 0).sort();
+  return { paths };
+}
+
+/**
+ * 落证失败 → reason 人话（带 stderr 首行与失败命令 —— 第一眼可诊断）。
+ * why 只取首行：reason 是给人看的一句话，stderr 原文完整落在 `sceneCaptureFailure` 里。
+ */
+function describeSceneCaptureFailure(diagnostics: SceneCaptureDiagnostics): string {
+  const firstStderrLine = diagnostics.stderr.split('\n').map((line) => line.trim())
+    .find((line) => line.length > 0) ?? '';
+  return `复核现场落不成提交（git ${diagnostics.command} 失败，exit=${diagnostics.exitCode}`
+    + `${firstStderrLine.length > 0 ? `：${firstStderrLine}` : ''}）`;
+}
+
+/** 失败诊断 + 当场索引清单 → 审计的 `sceneCaptureFailure` 键。 */
+async function buildSceneCaptureFailure(
+  mergedDir: string,
+  diagnostics: SceneCaptureDiagnostics,
+): Promise<NonNullable<BaseStaleEvidence['sceneCaptureFailure']>> {
+  const staged = await collectStagedPaths(mergedDir);
+  return {
+    command: diagnostics.command,
+    stderr: diagnostics.stderr,
+    exitCode: diagnostics.exitCode,
+    stagedPaths: staged.paths,
+    ...(staged.error !== undefined ? { stagedPathsError: staged.error } : {}),
+  };
+}
+
 async function captureScene(
   mergedDir: string,
   mergedHead: string,
   mergedTree: string,
-): Promise<SceneCapture | SceneCaptureFailure> {
+): Promise<SceneCapture | (SceneCaptureFailure & { diagnostics: SceneCaptureDiagnostics })> {
   const status = await git(mergedDir, ['status', '--porcelain']);
-  if (status.status !== 0) return { ok: false, reason: '复核现场状态读不出' };
+  if (status.status !== 0) {
+    return {
+      ok: false,
+      reason: '复核现场状态读不出',
+      diagnostics: { command: 'status --porcelain', stderr: status.stderr, exitCode: status.status },
+    };
+  }
   if (status.stdout.trim().length === 0) {
     return { ok: true, committed: false, head: mergedHead, tree: mergedTree };
   }
@@ -525,16 +591,36 @@ async function captureScene(
     mergedDir,
     [...EVIDENCE_GIT_ARGS, 'add', '-A', '--', '.', ':(exclude)node_modules', ':(exclude)src/node_modules'],
   );
-  if (added.status !== 0) return { ok: false, reason: '复核现场落不成提交（git add 失败）' };
+  if (added.status !== 0) {
+    const diagnostics: SceneCaptureDiagnostics = {
+      command: 'add',
+      stderr: added.stderr,
+      exitCode: added.status,
+    };
+    return { ok: false, reason: describeSceneCaptureFailure(diagnostics), diagnostics };
+  }
   // --no-verify：证据提交不该被仓里的 pre-commit 钩子拦住（复核不是被审对象）。
   const committed = await git(
     mergedDir,
     [...EVIDENCE_GIT_ARGS, 'commit', '--no-verify', '-m', 'base-stale recheck scene'],
   );
-  if (committed.status !== 0) return { ok: false, reason: '复核现场落不成提交（git commit 失败）' };
+  if (committed.status !== 0) {
+    const diagnostics: SceneCaptureDiagnostics = {
+      command: 'commit',
+      stderr: committed.stderr,
+      exitCode: committed.status,
+    };
+    return { ok: false, reason: describeSceneCaptureFailure(diagnostics), diagnostics };
+  }
   const head = (await git(mergedDir, ['rev-parse', 'HEAD'])).stdout.trim();
   const tree = (await git(mergedDir, ['rev-parse', 'HEAD^{tree}'])).stdout.trim();
-  if (head.length === 0 || tree.length === 0) return { ok: false, reason: '复核现场提交读不出头/树' };
+  if (head.length === 0 || tree.length === 0) {
+    return {
+      ok: false,
+      reason: '复核现场提交读不出头/树',
+      diagnostics: { command: 'rev-parse', stderr: '', exitCode: 1 },
+    };
+  }
   return { ok: true, committed: true, head, tree };
 }
 
@@ -602,6 +688,23 @@ async function captureMergeEvidence(
 }
 
 /**
+ * 复核结论 → 终局处置（处置明确不静默 · @since task_1798355116812_6）。
+ *
+ * 二选一的**理由写在常量注释里**（`BASE_STALE_DISPOSITION_*`），这里只做映射：
+ *   - resolved / excluded ⇒ `rebase_and_rerun`：复核现场本来就是「交付 + 当前集成分支头」
+ *     的真合并树，验收命令已在新基线上真跑过 ——「按合同重基准重跑验收」的实质已落地；
+ *   - unavailable / disk_short ⇒ `mark_for_parent_review`：复核现场自己落不成提交 /
+ *     建不出来 ⇒ 同形态现场上按合同重跑验收同样跑不了；复核本体只读重跑（不重写登记
+ *     基点、不动 worker 工作树）⇒ 自动重基准不可达也不该做 ⇒ 终态标记 + 审计留痕
+ *     交父会话裁决（保留 worker 成果，不丢工作树）。
+ */
+function dispositionFor(code: string): BaseStaleDisposition {
+  return code === BASE_STALE_RESOLVED_CODE || code === BASE_STALE_EXCLUDED_CODE
+    ? BASE_STALE_DISPOSITION_REBASE_AND_RERUN
+    : BASE_STALE_DISPOSITION_MARK_FOR_PARENT_REVIEW;
+}
+
+/**
  * 基线漂移复核的入口。
  *
  * 返回 null = **不适用**（没有漂移 / 判不了集成分支头 / 基点不在集成分支血统上）
@@ -629,6 +732,9 @@ export async function resolveBaseStaleEvidence(
   const drift = await collectDriftCommits(input.cwd, input.baseCommit, integration.head);
   const base = {
     code: BASE_STALE_UNAVAILABLE_CODE,
+    // 处置明确不静默（@since task_1798355116812_6）：缺省出口 = 终态标记交父会话裁决
+    //   （理由见 dispositionFor / 处置常量注释）；resolved / excluded 出口按其覆盖。
+    disposition: BASE_STALE_DISPOSITION_MARK_FOR_PARENT_REVIEW,
     baseCommit: input.baseCommit,
     masterRef: integration.ref,
     masterHead: integration.head,
@@ -741,6 +847,7 @@ export async function resolveBaseStaleEvidence(
     //   合并不忠实（两侧没真合到一起）⇒ 复跑结论一律不算 ⇒ 判不了（连绿也不救）。
     const scene = await captureScene(mergedDir, mergedHead, mergedTree);
     if (!scene.ok) {
+      const sceneCaptureFailure = await buildSceneCaptureFailure(mergedDir, scene.diagnostics);
       return {
         ...base,
         mergedHead,
@@ -756,6 +863,7 @@ export async function resolveBaseStaleEvidence(
           evidenceRef: null,
           evidenceCommit: null,
         },
+        sceneCaptureFailure,
         reason: `并基线的 git 证据不成立：${scene.reason}，复核判不了`,
       };
     }
@@ -802,6 +910,7 @@ export async function resolveBaseStaleEvidence(
       return {
         ...base,
         code: BASE_STALE_RESOLVED_CODE,
+        disposition: BASE_STALE_DISPOSITION_REBASE_AND_RERUN,
         mergedHead,
         merge: captured.evidence,
         recheck,
@@ -821,6 +930,7 @@ export async function resolveBaseStaleEvidence(
     return {
       ...base,
       code: BASE_STALE_EXCLUDED_CODE,
+      disposition: BASE_STALE_DISPOSITION_REBASE_AND_RERUN,
       mergedHead,
       merge: captured.evidence,
       recheck,

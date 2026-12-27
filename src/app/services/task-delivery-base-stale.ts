@@ -69,6 +69,31 @@ export const BASE_STALE_EXCLUDED_CODE = 'base_stale_excluded';
 export const BASE_STALE_UNAVAILABLE_CODE = 'base_stale_unavailable';
 
 /**
+ * base_stale 复核的**终局处置**分类（处置明确不静默 · @since task_1798355116812_6）。
+ *
+ * SPEC（mission_1798354259091_1）：base_stale 不许静默判不了 —— 二选一并写明理由：
+ *   a) 按任务合同重基准到当前 origin/master 重跑验收（`rebase_and_rerun`）；
+ *   b) 标记 `base_stale` 终态交父会话裁决（`mark_for_parent_review`）。
+ *
+ * **本通道的裁决与理由（写在代码里，不写在嘴上）**：
+ *   - 并基线复跑**走通了**（resolved / excluded）⇒ 处置就是 a)：复核现场本来就是
+ *     「交付 + 当前集成分支头」的真合并树，验收命令已在新基线上**真跑过一遍** ——
+ *     「重基准重验」的实质已落地，结论由复跑给出，不需要再重基准一次。
+ *   - 并基线**走不通**（unavailable / disk_short）⇒ 处置是 b)：复核现场自己都落不成提交
+ *     （git add/commit 失败）或建不出来 ⇒ 同一形态的现场上按合同重跑验收同样跑不了；
+ *     且复核本体是**只读重跑**（不重写登记基点、不动 worker 工作树）⇒ 自动重基准在本通道
+ *     既不可达也不该做（worker 成果保留、工作树不丢）。终态标记 + 审计留痕
+ *     （`sceneCaptureFailure`）交父会话裁决 —— 返修 / 重派 / 修现场由父会话定，
+ *     不静默吞掉。
+ */
+export const BASE_STALE_DISPOSITION_REBASE_AND_RERUN = 'rebase_and_rerun';
+export const BASE_STALE_DISPOSITION_MARK_FOR_PARENT_REVIEW = 'mark_for_parent_review';
+
+export type BaseStaleDisposition =
+  | typeof BASE_STALE_DISPOSITION_REBASE_AND_RERUN
+  | typeof BASE_STALE_DISPOSITION_MARK_FOR_PARENT_REVIEW;
+
+/**
  * **并基线的 git 证据**（@since task_1798278306812_102 · 事故 task_1798265281839_67）。
  *
  * 事故形状：复核在**临时 worktree** 里并基线、复跑，结束时把临时 worktree 删了 ⇒
@@ -120,6 +145,33 @@ export interface BaseStaleRecheckCommand {
   readonly reran: boolean;
 }
 
+/**
+ * **复核现场 git 落证失败**的诊断证据（可诊断 · @since task_1798355116812_6）。
+ *
+ * 背景（实证 task_1798348111844_15 / mission_1798354259091_1）：任务运行期间
+ *   origin/master 推进，交付复核走并基线路径时报 `base_stale_unavailable`：
+ *   「并基线的 git 证据不成立：复核现场落不成提交（git add 失败）」—— 审计里**没有**
+ *   git add 失败的路径与 git stderr 原文，复核静默判不了，父会话无从诊断。
+ * now：失败的 git 命令 + stderr 原文 + 退出码 + 失败当场**已排进索引区**的路径清单
+ *   （`git diff --cached` 当场读；读不出也如实留痕）一起写进审计的
+ *   `baseStale.sceneCaptureFailure`。
+ *
+ * 形状不变纪律：键**只在**「并基线之后、把复核现场落成证据提交这一步真失败了」时出现
+ *   （没走到这一步 / 失败在别处 ⇒ 键不出现）。
+ */
+export interface BaseStaleSceneCaptureFailure {
+  /** 失败的 git 子命令（人话重建，不含 `-c` 身份参数）。 */
+  readonly command: string;
+  /** git stderr 原文（空串 = git 没吐 stderr）。 */
+  readonly stderr: string;
+  /** git 退出码。 */
+  readonly exitCode: number;
+  /** 失败当场已排进索引区的路径清单（工作树相对路径，已排序；空 = 没排进任何路径）。 */
+  readonly stagedPaths: readonly string[];
+  /** 索引区路径清单**读不出来**时的原因（人话；读得出 ⇒ 不出键）。 */
+  readonly stagedPathsError?: string;
+}
+
 /** 基线漂移复核的证据（落进交付审计的 `baseStale` 键）。 */
 export interface BaseStaleEvidence {
   /** 分类码（resolved / excluded / unavailable）。 */
@@ -148,6 +200,16 @@ export interface BaseStaleEvidence {
    *   有了它，「基线漂移已排除」才是一句**有 git 证据**的断言（见 `baseStaleExclusionIsEvidenced`）。
    */
   readonly merge?: BaseStaleMergeEvidence;
+  /**
+   * 终局处置（处置明确不静默 · @since task_1798355116812_6）：resolved / excluded ⇒
+   *   `rebase_and_rerun`（并基线复跑本身就是「在新基线上重跑验收」的落地）；
+   *   unavailable / disk_short ⇒ `mark_for_parent_review`（终态标记交父会话裁决，
+   *   理由见处置常量注释）。可选键的原因：生产路径**必写**（复核本体每个出口都落处置），
+   *   类型容忍既有审计回读。
+   */
+  readonly disposition?: BaseStaleDisposition;
+  /** git 落证失败的诊断（见 `BaseStaleSceneCaptureFailure`；只在落证真失败时出现）。 */
+  readonly sceneCaptureFailure?: BaseStaleSceneCaptureFailure;
   /** 判不了 / 未通过的原因（人话）。 */
   readonly reason?: string;
 }
@@ -176,6 +238,19 @@ export function baseStaleExclusionIsEvidenced(evidence: BaseStaleEvidence): bool
 }
 
 /**
+ * 「判不了」是否带**可诊断**的 git 落证失败证据（@since task_1798355116812_6）。
+ *
+ * 判据：分类码是 unavailable **且** `sceneCaptureFailure` 在 **且** stderr 原文非空。
+ * why：base_stale 判不了不许静默 —— 有 git 落证失败时，审计必须能直接回答
+ *   「哪条 git 命令、吐了什么」；人话出口（`baseStaleNotice`）用它决定要不要点名诊断键。
+ */
+export function baseStaleUnavailableIsDiagnosed(evidence: BaseStaleEvidence): boolean {
+  if (evidence.code !== BASE_STALE_UNAVAILABLE_CODE) return false;
+  const failure = evidence.sceneCaptureFailure;
+  return failure !== undefined && failure.stderr.trim().length > 0;
+}
+
+/**
  * 基线漂移复核结论 → 人话一行（落进任务回执 / 失败原因）。
  *
  * 三种结论三句话，机器可辨的分类码写在括号里：
@@ -200,7 +275,8 @@ export function baseStaleNotice(evidence: BaseStaleEvidence | undefined): string
     //   正常路径下证据由复核本体保证（excluded 只在证据成立时落）；这里是**第二道防线** ——
     //   任何别的产出者把码写成 excluded 而没带证据时，这行人话不许跟着说「已排除」。
     if (!baseStaleExclusionIsEvidenced(evidence)) {
-      return `基线漂移复核判不了（${BASE_STALE_UNAVAILABLE_CODE}）：复跑仍红，但并基线的 git 证据不成立（${evidence.reason ?? '见审计'}）`;
+      return `基线漂移复核判不了（${BASE_STALE_UNAVAILABLE_CODE}）：复跑仍红，但并基线的 git 证据不成立（${evidence.reason ?? '见审计'}）`
+        + `；处置=${BASE_STALE_DISPOSITION_MARK_FOR_PARENT_REVIEW}`;
     }
     const merge = evidence.merge!;
     const scene = merge.sceneHead ?? merge.mergedHead;
@@ -211,5 +287,15 @@ export function baseStaleNotice(evidence: BaseStaleEvidence | undefined): string
     //   分类码写码本身 —— 不许落进 unavailable 分支把磁盘满错挂成 base_stale_unavailable。
     return `交付门禁基线漂移复核（${BASE_STALE_DISK_SHORT_CODE}）：${evidence.reason ?? '见审计'}`;
   }
+  if (evidence.code === BASE_STALE_UNAVAILABLE_CODE) {
+    // 处置明确不静默（@since task_1798355116812_6）：判不了的人话一行必须把「接下来怎么办」
+    //   说出口（终态标记交父会话裁决）；带 git 落证失败诊断时再点名诊断键 —— 父会话
+    //   第一眼就能拿到 stderr 去诊断，不用翻审计 JSON。
+    const diagnosed = baseStaleUnavailableIsDiagnosed(evidence);
+    return `基线漂移复核判不了（${BASE_STALE_UNAVAILABLE_CODE}）：${evidence.reason ?? '见审计'}`
+      + `；处置=${evidence.disposition ?? BASE_STALE_DISPOSITION_MARK_FOR_PARENT_REVIEW}`
+      + (diagnosed ? '（git 落证失败已留痕审计 sceneCaptureFailure：失败命令/stderr/现场路径清单）' : '');
+  }
+  // 未知分类码：逐字保持既有出口（不动词表之外的行为）。
   return `基线漂移复核判不了（${BASE_STALE_UNAVAILABLE_CODE}）：${evidence.reason ?? '见审计'}`;
 }
