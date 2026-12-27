@@ -67,9 +67,12 @@ export const VERIFY_COMMAND_MANIFEST: readonly { readonly purpose: string; reado
   { purpose: 'T2 读口验证', command: 'tail -20 <session-file>' },
   { purpose: 'T2 sqlite 读口', command: 'sqlite3 -readonly "file:<db>?immutable=1" "SELECT … LIMIT 20"' },
   { purpose: 'T3 注入口探测', command: 'sqlite3 -readonly "file:<db>?immutable=1" ".tables"' },
+  { purpose: 'T3 注入口探测（kimi 存储面）', command: 'ls <session>/notify/state.json && ls <session>/presence' },
   { purpose: 'T3 通道旗标', command: '<cli> --help | grep -E "steer|inject|ask"' },
   { purpose: 'T4 探活信号', command: 'stat -c %Y <session-file>' },
+  { purpose: 'T4 探活信号（kimi headless）', command: 'stat -c %Y <session>/agents/main/wire.jsonl' },
   { purpose: 'T5 死任务反查', command: 'sqlite3 -readonly "file:<db>?immutable=1" "SELECT … WHERE status=failed LIMIT 5"' },
+  { purpose: 'T5 死任务反查（kimi）', command: 'grep -l "lastTurnReason" <sessions>/<wd>/<session>/state.json && tail -20 <session>/agents/main/wire.jsonl' },
   { purpose: 'V1 矩阵自检', command: 'grep -oE "\b(yes|partial|no)\b" <matrix-report> | wc -l' },
 ];
 
@@ -216,12 +219,25 @@ function judgeV2ReadPort(reports: readonly ExecutorProbeReport[]): VerificationC
       evidence,
     };
   }
+  // 排除账要分两种说：T1 fail/unknown 是「无存储」；T1 partial 是「定位到了但不新鲜」——
+  //   混说成「无存储」会把 claude-code / opencode 这类「存储在、只是旧」的实测写成「没测到」。
+  const notLocated = excluded.filter((report) => {
+    const verdict = stepVerdict(report, 'T1');
+    return verdict === undefined || verdict === 'fail' || verdict === 'unknown';
+  });
+  const stale = excluded.filter((report) => stepVerdict(report, 'T1') === 'partial');
+  const excludedNote =
+    notLocated.length + stale.length > 0
+      ? `（未纳入：${notLocated.map((r) => r.kind).join('、') || '—'} 无存储${
+          stale.length > 0 ? `；${stale.map((r) => r.kind).join('、')} 存储新鲜度未达标（T1 partial）` : ''
+        }）`
+      : '';
   return {
     id: 'V2',
     name: '读口验证',
     verdict: 'pass',
     ok: true,
-    detail: `${applicable.map((report) => report.kind).join('、')} 都能读出最后 20 条可解析事件${excluded.length > 0 ? `（${excluded.map((r) => r.kind).join('、')} 无存储，未纳入）` : ''}`,
+    detail: `${applicable.map((report) => report.kind).join('、')} 都能读出最后 20 条可解析事件${excludedNote}`,
     evidence,
   };
 }

@@ -416,6 +416,10 @@ ask_progress(task_id):
 
 ### 2.4 标准化接入协议草案（探针步骤→能力声明→adapter 配置→验证套件→黑盒降级默认）
 
+> **状态（@since task_1798348032321_13）：已落地** —— 探针 `src/stratix-gateway/mcp/tools/executor-probe.ts`、
+> 验证套件 `src/stratix-gateway/mcp/tools/executor-verify.ts`、编排 `scripts/executor-onboard-verify.mjs`、
+> 实跑报告 `reports/executor-onboard/2026-12-27-verify.md`（V1–V6 全 pass）；落地记录见 `docs/AGENT-COMPAT.md` §12。
+
 每步 = 副驾可执行命令 + 判据。探针命令全部只读。
 
 **T1 探针步骤（每执行体五步）**
