@@ -44,7 +44,7 @@ function delay(ms: number): Promise<void> {
 // /proc 仅 Linux：真探测口在非 Linux 恒「探测不了」（null）。
 const onLinux = process.platform === 'linux';
 
-describe('子进程活跃证据：活着 ≠ 有活动（零产出 + 活子进程必判死的前置条件）', () => {
+describe('子进程活跃证据：活着 ≠ 有活动（零产出账的前置条件，task_1798130490415_29）', () => {
   (onLinux ? test : test.skip)(
     '① 活着但不烧 CPU 的子进程：跨拍 CPU 零增长 ⇒ 不算活性证据（产出型计数 = 0）',
     async () => {
