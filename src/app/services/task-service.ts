@@ -738,6 +738,26 @@ export const LANE_QWEN_IDLE_EXEMPTION_BUDGET_MS = 30 * 60 * 1000;
 export const DEFAULT_THINKING_GRACE_MS = 15 * 60 * 1000;
 
 /**
+ * **输出预算的未成形宽限窗**（ms，@since task_1798366434405_50 · mission_1798359647229_41）——
+ * 输出事件到预算、且交付成形探针明确判「未成形」（HEAD 未相对派单基点前移）时，
+ * 不即刻 SIGTERM：停输入 + 停 idle 判死，给一个**有限**窗口让 worker 落盘收尾
+ * （写战报 / 状态文件）；窗满仍在跑且 HEAD 仍未前移 ⇒ 照旧 output_budget_exceeded 收尸。
+ *
+ * 背景（R1 事故 task_1798354347777_3）：dsh 车道 worker 跑 64 分钟，到预算 1000 被直接判死，
+ * 实现 + 测试完整但战报没来得及写（纯文件落盘、未 commit ⇒ HEAD 未动 ⇒ 成形探针判未成形）。
+ *
+ * why 是 60s（SPEC 建议区间 30–60s 取上限）：收尾 = 模型思考 + 生成 ~3–5K 字战报 + 落盘，
+ * 主流旗舰模型实测 20–50s；取上限留余量 —— 窗满照旧击杀，最坏多等 60s；
+ * 取下限则半份战报被砍等于白给。墙钟不让渡（窗内到点照旧 timeout 收尸），
+ * 所以宽限窗不延长任务硬超时；没有墙钟的单也**有界**（窗定时器本身就是上界）。
+ *
+ * 口径：服务级派单参数（`deps.budgetOverflowGraceMs`，与 `thinkingGraceMs` 同一条既有先例）；
+ * 缺省 = 本值；给 0 / 非正数 = **不启用**（传输层即刻击杀语义逐字恢复）。
+ * 逐单覆盖需要 core 的 CharacterTask 字段（写范围外）⇒ 本层不新造任务面字段。
+ */
+export const DEFAULT_BUDGET_OVERFLOW_GRACE_MS = 60 * 1000;
+
+/**
  * **配置化池容量表**（@since task_1797483518554_3 · mission_1797470201593_128）——
  *   一条车道 = 一份共享资源（本地模型端点）；表里一行 = 一条车道的全部约束。
  *
@@ -3285,8 +3305,29 @@ export interface TaskServiceDeps {
    *   本层是**服务级**派单参数（与 `preheatDegradeAllowed` 同一条既有先例）。
    */
   readonly thinkingGraceMs?: number;
-  /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
+  /**
+   * 输出事件预算的服务级默认值（条）；任务自身值优先。缺省 undefined = 不限。
+   *
+   * 完整优先级链（@since task_1798366434405_50）：任务显式值（派单合同 `max_output_events`）
+   *   > 车道画像（`LaneRule.maxOutputEvents`，按 character 命中）> 本值 > 不限。
+   * 不配时维持现值，行为不变；预算不随 timeoutMs 自动缩放。
+   */
   readonly maxOutputEvents?: number;
+  /**
+   * **输出预算未成形宽限窗的服务级派单参数**（ms，@since task_1798366434405_50）——
+   * 预算到顶且交付未成形时不即刻击杀，给 worker 一个有限窗口落盘收尾（见 {@link DEFAULT_BUDGET_OVERFLOW_GRACE_MS}）。
+   * 口径：缺省 = {@link DEFAULT_BUDGET_OVERFLOW_GRACE_MS}（60s）；给 0 / 非正数 = **不启用**
+   * （未成形即刻击杀，传输层语义与本键引入前逐字一致）。
+   */
+  readonly budgetOverflowGraceMs?: number;
+  /**
+   * **车道表的宿主 / 测试注入口**（@since task_1798366434405_50）—— 车道成员判定与车道画像
+   * （idle 窗口 / 冷启动宽限 / 思考期 / 输出事件预算等）的规则表。
+   * 缺省 = 不注入 ⇒ 读模块常量 {@link LANE_TABLE}（既有配置面，行为不变）；
+   * 注入 ⇒ 整表替换（单测用它验「按 character 命中的车道画像流进 spawn 参数」，宿主也可据此
+   * 不改代码常量就配车道）。**不是第二份配置面**：形状就是 LaneRule[]，缺省仍是 LANE_TABLE。
+   */
+  readonly laneTable?: readonly LaneRule[];
   /**
    * **派单参数层**：车道预热失败后**允许降级放行**（@since task_1797807603173_21）。
    *
@@ -5538,17 +5579,36 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     askedTimeoutMs !== undefined && Number.isFinite(askedTimeoutMs) && askedTimeoutMs > 0
       ? askedTimeoutMs
       : DEFAULT_QUESTION_TIMEOUT_MS;
-  const executionOptionsFor = (task: CharacterTask): Pick<
+  const executionOptionsFor = (
+    task: CharacterTask,
+    /** 本轮 spawn 命中的车道画像（@since task_1798366434405_50）；不传 / null = 无车道 ⇒ 车道层不干预。 */
+    lane?: LaneRule | null
+  ): Pick<
     SpawnOptions,
     | 'timeoutMs'
     | 'idleTimeoutMs'
     | 'thinkingGraceMs'
     | 'maxOutputEvents'
+    | 'budgetOverflowGraceMs'
     | 'timeoutDeadlineAt'
     | 'extraWritableDirs'
   > => {
     const idleTimeoutMs = task.idleTimeoutMs ?? deps.idleTimeoutMs;
-    const maxOutputEvents = task.maxOutputEvents ?? deps.maxOutputEvents;
+    // —— 输出事件预算（@since task_1798366434405_50 · 预算可配置）——
+    //   优先级照 idleTimeoutMs 同一条链：任务显式值（派单合同）> 车道画像（按 character 命中）
+    //   > 服务级 deps > 不限。车道表当前**不设**本键 ⇒ 不配时维持现值（行为不变）。
+    //   预算不随 timeout 缩放（绝对事件数）；与墙钟各自独立生效。
+    const maxOutputEvents = task.maxOutputEvents ?? lane?.maxOutputEvents ?? deps.maxOutputEvents;
+    // —— 未成形宽限窗（@since task_1798366434405_50）——
+    //   预算到顶且交付未成形 ⇒ 不即刻击杀，给有限窗口落盘收尾。
+    //   服务级缺省 60s；给 0 / 非正数 = 不启用 ⇒ 键缺省不设，传输层即刻击杀语义逐字不变。
+    const askedGraceMs = deps.budgetOverflowGraceMs;
+    const budgetOverflowGraceMs =
+      askedGraceMs !== undefined && Number.isFinite(askedGraceMs) && askedGraceMs > 0
+        ? askedGraceMs
+        : askedGraceMs === undefined
+          ? DEFAULT_BUDGET_OVERFLOW_GRACE_MS
+          : undefined;
     // —— 静默思考期宽限（@since task_1798219418614_44 · R2）——
     //   思考期 = 首个真实输出之前的那段静默（模型摸底期）；那段静默**不计入 idle**。
     //   服务级缺省 900s（15 分钟）；车道画像在四个 spawn 点按「车道值 > 本值」覆盖。
@@ -5570,6 +5630,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
       ...(thinkingGraceMs !== undefined ? { thinkingGraceMs } : {}),
       ...(maxOutputEvents !== undefined ? { maxOutputEvents } : {}),
+      ...(budgetOverflowGraceMs !== undefined ? { budgetOverflowGraceMs } : {}),
       ...(extraRwPaths !== undefined && extraRwPaths.length > 0
         ? { extraWritableDirs: [...extraRwPaths] }
         : {}),
@@ -6010,7 +6071,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         model: character?.model ?? null,
         characterId,
       },
-      LANE_TABLE
+      // 车道表：宿主 / 测试注入口优先，缺省读模块常量表（@since task_1798366434405_50）。
+      deps.laneTable ?? LANE_TABLE
     );
   };
 
@@ -8569,7 +8631,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const pullRun = beginRun(task, kind, pullRunId);
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
-        ...executionOptionsFor(task),
+        ...executionOptionsFor(task, pullLane),
         runId: pullRunId,
         // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
         //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
@@ -11533,7 +11595,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               : transport.spawn(roundPrompt, {
                   sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
                   signal: round.controller.signal,
-                  ...executionOptionsFor(task),
+                  ...executionOptionsFor(task, steerLane),
                   runId: steerRunId,
                   // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
                   //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
@@ -11878,7 +11940,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             : transport.spawn(prompt, {
                 sessionId: restartResume?.sessionId ?? null,
                 signal: activeRuns.get(task.characterId)?.controller.signal,
-                ...executionOptionsFor(task),
+                ...executionOptionsFor(task, taskLane),
                 // run 上下文（@since S4）：派单侧生成的 runId（本轮注入 ⇒ 事件带 runId + seq）。
                 runId: firstRoundRunId,
                 // 车道画像 idle 窗口（@since task_1797493732943_7）：优先级
@@ -12285,7 +12347,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             : transport.spawn(prompt, {
                 sessionId,
                 signal: activeRuns.get(task.characterId)?.controller.signal,
-                ...executionOptionsFor(task),
+                ...executionOptionsFor(task, continuationLane),
                 // run 上下文（@since S4）：派单侧生成的 runId（本轮注入 ⇒ 事件带 runId + seq）。
                 runId: continuationRunId,
                 // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链

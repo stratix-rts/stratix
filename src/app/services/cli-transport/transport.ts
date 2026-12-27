@@ -720,8 +720,30 @@ export interface SpawnOptions {
   /**
    * 输出事件预算：最多上送多少条非终态 TransportEvent；缺省 / 非正数 = 不限。
    * 采用事件数而不是 token 数，七家 CLI 无需各自估算 token，语义可测且一致。
+   *
+   * 与 timeout 的关系（@since task_1798366434405_50 · mission_1798359647229_41）：预算是**绝对事件数**，
+   *   **不随 timeoutMs 自动缩放** —— 墙钟续期（steer 延时）只推迟 timeout，不抬预算；
+   *   要按任务时长配预算就显式配（派单参数 `max_output_events` > 车道画像 `LaneRule.maxOutputEvents`
+   *   > 服务级 deps，见 task-service 的 executionOptionsFor）。不配 ⇒ 维持现值，行为不变。
    */
   readonly maxOutputEvents?: number;
+  /**
+   * **输出预算的未成形宽限窗**（ms，@since task_1798366434405_50 · mission_1798359647229_41）——
+   *   预算到顶、且交付成形探针**明确回答未成形**（HEAD 未相对派单基点前移）时，**不即刻击杀**：
+   *   停输入（超额后产出类事件不再上送，与成形豁免同款）+ 停 idle 判死，给一个**有限**窗口
+   *   让 worker 落盘收尾（写战报 / 状态文件）；窗内自然退出 ⇒ 照常走回执链；窗满仍在跑且 HEAD
+   *   仍未前移 ⇒ 照旧 `output_budget_exceeded` 收尸。窗内 HEAD 前移 ⇒ 转既有成形豁免同款优雅 complete。
+   *
+   * 口径（fail-closed 边界，三条硬）：
+   *   - 缺省 / 非正数 = **不启用** ⇒ 未成形的击杀语义与本字段引入前**逐字一致**（即刻 SIGTERM）；
+   *   - 只对「探针明确交 false」生效；判不了（探针缺席 / null / 抛错 / 无挂载工作区）⇒ 仍即刻击杀
+   *     （宽限窗是放宽面，探针坏了绝不把击杀语义放跑）；
+   *   - 墙钟 / abort **不让渡**：窗内到点照旧按首因收尸（timeout / aborted），宽限窗不延长任务硬超时。
+   *
+   * why 放传输层：宽限是**这一轮 spawn** 的事实；缺省值由派单面（task-service 的服务级派单参数）给 ——
+   *   与 `thinkingGraceMs` 同一条既有先例（传输层缺省不启用 = 零行为变更）。
+   */
+  readonly budgetOverflowGraceMs?: number;
   /**
    * 空闲看门狗**到点时的取证回执**（@since task_1797232279463_33）。
    *
