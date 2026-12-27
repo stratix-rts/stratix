@@ -1,8 +1,11 @@
 import {
+  CLI_CRASH_BUT_GATES_GREEN,
+  cliCrashReviewReason,
   excludePresetPaths,
   matchesSideEffectExemptPath,
   normalizeTaskDeliveryContract,
   selectSideEffectExemptPaths,
+  type CliCrashPostMortemEvidence,
 } from '@stratix-rts/task-engine';
 
 describe('sideEffectExemptPaths 契约归一（@since task_1798322048567_1）', () => {
@@ -87,5 +90,34 @@ describe('selectSideEffectExemptPaths（收尾恢复面与 G2 枚举点共用的
     expect(presetScan.excluded).toEqual([]);
     expect(exemptScan.hits).toEqual(['reports/tmp/dump.json']);
     expect(exemptScan.others).toContain('src/app/index.ts');
+  });
+});
+
+// ── 崩溃改判的「交付非空」看豁免剔除前原始清单（@since task_1798358468023_17 · 事故 task_1798357579116_14）──
+//
+// 事故：合同把唯一交付路径误登记进 sideEffectExemptPaths ⇒ G2 枚举点剔除 ⇒ changes=[]；
+//   验尸门禁绿却因 changes 见空不给崩溃改判标注（与 completed 零改动门同一族误杀）。
+// 口径：判据 ③「交付非空」改看剔除前原始清单（preExemptionChanges）；老审计没有这个键 ⇒
+//   退回 changes，既有判定逐字不变。
+describe('cliCrashReviewReason · 交付非空看豁免剔除前原始清单', () => {
+  function crashPostMortem(preExemptionChanges?: readonly string[]): CliCrashPostMortemEvidence {
+    return {
+      status: 'passed',
+      failureCode: null,
+      changes: [],
+      // 与真实审计同形：零命中不出键（形状不变纪律）。
+      ...(preExemptionChanges !== undefined ? { preExemptionChanges } : {}),
+    };
+  }
+
+  it('豁免命中 = 唯一交付路径 ⇒ 验尸绿 + 原始清单非空 ⇒ 仍给崩溃改判标注', () => {
+    const postMortem = crashPostMortem(['reports/weak-model/task_1798357579116_14.md']);
+    expect(cliCrashReviewReason('cli_error', postMortem)).toBe(CLI_CRASH_BUT_GATES_GREEN);
+    expect(cliCrashReviewReason('nonzero_exit', postMortem)).toBe(CLI_CRASH_BUT_GATES_GREEN);
+  });
+
+  it('剔除前清单也为空 / 无该键（老审计）⇒ 无标注（既有口径逐字不变）', () => {
+    expect(cliCrashReviewReason('cli_error', crashPostMortem([]))).toBeNull();
+    expect(cliCrashReviewReason('cli_error', crashPostMortem())).toBeNull();
   });
 });
