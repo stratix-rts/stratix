@@ -288,6 +288,13 @@ const probe = (fragment: string): string => `${PROBE_REPORT}#${fragment}`;
 const fixture = (name: string): string => `${FIXTURE_DIR}${name}`;
 /** task_219 的 dsh 端点 fixture 引用（@since task_219）。 */
 const dshEndpointFixture = (name: string): string => `${DSH_ENDPOINT_FIXTURE_DIR}${name}`;
+/** S3 codex 侧真机样例目录（codex 0.179.0 · `--output-schema <FILE>` 成功回合；@since task_1797916649390_17 入仓）。 */
+const S3_CODEX_FIXTURE_DIR = 'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/';
+/** 重放 S3 codex 真机回合的守卫测试（第⑲例：终局 JSON 上送成 message，严格 JSON 校验面可用）。 */
+const RESPONSE_SCHEMA_TEST = 'src/app/__tests__/cli-transport-response-schema-p0.test.ts';
+
+/** S3 codex 侧真机样例引用（@since task_1798355196938_8 · codex finalStructuredOutput 升 verified）。 */
+const s3CodexFixture = (name: string): string => `${S3_CODEX_FIXTURE_DIR}${name}`;
 
 // ============================================================================
 // 静态证据表（每家一份；本机事实字段缺省 unknown，由探测读回填充）
@@ -655,9 +662,14 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
         evidence: [AGENT_MATRIX, ADAPTERS_TEST],
       },
       finalStructuredOutput: {
-        status: 'documented',
-        note: '`item.completed`（agent_message）事件粒度收尾；无 result 信封的真实样例证据。`--output-schema <FILE>` 已接线（task_1797456457006_1 · P0-3）：SpawnOptions.responseSchemaPath ⇒ buildArgs 装配旗标（吃文件路径、调用方落盘；装配有单测证实），真实运行样例仍缺，维持 documented。',
-        evidence: [AGENT_MATRIX],
+        status: 'verified',
+        note: '真机成功回合样例已入仓（__fixtures__/task-1797916649390_17/ · codex 0.179.0 · `--output-schema <FILE>` · exit 0 · turn.completed）：终局结构化结果在 `item.completed` → `agent_message` 的 **text 正文**（一串符合 schema 的 JSON），**无 result 信封、无 structured_output 旁字段**（与 claude 不同形）⇒ adapter 解析层原样上送成 message，严格 JSON 校验面直接可用（守卫测试第⑲例重放同一份样例）。`--output-schema` 吃文件路径、调用方落盘（task_1797456457006_1 · P0-3 接线）；本条只证「终局输出的形状」，不证 schema 旗标在生产路径被用过（reviewer 对 codex 走严格 JSON 面，不落盘 schema 文件）。',
+        evidence: [
+          s3CodexFixture('codex-0.179.0-output-schema-turn.jsonl'),
+          s3CodexFixture('codex-0.179.0-output-schema-argv.txt'),
+          RESPONSE_SCHEMA_TEST,
+          AGENT_MATRIX,
+        ],
       },
       session: {
         status: 'documented',
