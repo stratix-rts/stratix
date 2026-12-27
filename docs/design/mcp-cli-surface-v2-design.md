@@ -56,7 +56,7 @@
 | 12 | `stratix_executor` | probe/verify | executor_* 2 |
 | 13 | `stratix_team` | bootstrap/create/roster_create/roster_edit/roster_delete | team_* 2 + character_* 3（角色名册=编排者事务）|
 | 14 | `stratix_context` | append/compact/get | context_* 3 |
-| 15 | `stratix_observe` | registry/capability_get/queue_status/reconcile_report/usage_list/copilot_status/world_snapshot | registry 等 6 + world_snapshot（战场态势读数，只读）|
+| 15 | `stratix_observe` | registry/capability_get/queue_status/reconcile_report/usage_list/copilot_status/battlefield_snapshot | registry 等 6 + battlefield_snapshot（战场编排态势读数，只读；注意与 stratix-world 仓无关——旧名 world_snapshot 系「战场」隐喻撞名，v2 弃用旧名）|
 | 16 | `stratix_admin` | label_define/worker_profile_set/eval_confirm/dualtrack_synthesize/review_submit/escalate_report | label/worker_profile/eval/dualtrack/review/escalate 6 |
 | 17 | `stratix_vision` | describe | vision_describe（副驾看图复核也用） |
 
