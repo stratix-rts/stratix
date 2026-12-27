@@ -1681,6 +1681,9 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let scratchExclusions: readonly string[] = [];
     let presetPathExclusions: readonly string[] = [];
     let sideEffectExclusions: readonly string[] = [];
+    // 豁免剔除前原始清单（@since task_1798358468023_17）：确有豁免命中才赋值（与
+    //   sideEffectExclusions 同拍），内容级判空（task-service deliveryZeroChange）吃它。
+    let preExemptionChanges: readonly string[] | undefined;
     let nodeModulesSymlink = false;
     try {
       const [tracked, untracked, head, symlink, realNodeModulesDirectory] = await Promise.all([
@@ -1726,8 +1729,19 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       // 也有窗口 ⇒ 枚举点兜底排除同一批条目，diff 清单不卷副产物。未登记 ⇒ 纯判定件
       // 原样返回 ⇒ 全链路行为逐字不变（零回归腿）。合同读原始 `input.contract`（不读
       // 归一产物）：与上一行 presetPaths 同口径。
+      //
+      // 两层清单并存（@since task_1798358468023_17 · 事故 task_1798357579116_14）：剔除前
+      // 原始清单留痕 `preExemptionChanges`。豁免只作用于消费 `changes` 的写范围审计 /
+      // 体积守卫 / 类型耦合扫（这些继续吃剔除后清单，口径逐字不变）；**内容级判空**
+      // （completed 零改动门 / 交付复核 / 验尸的 zero_change·hasContent）吃剔除前原始清单
+      // —— 豁免的本意是「工具副产物不算交付」，但它不该吞掉唯一实质交付（事故：合同把
+      // 唯一战报路径误登记进豁免 ⇒ changes=[] ⇒ 任务 failed/zero_change，而同一次审计的
+      // workspace.diff 完整含战报 diff）。
       const sideEffectScan = selectSideEffectExemptPaths(changes, input.contract.sideEffectExemptPaths);
       if (sideEffectScan.hits.length > 0) {
+        // 原始清单取副本（不与 changes 共享引用）：剔除后 changes 另起数组，但共享引用会让
+        //   将来任何原地变更（push/sort）悄悄改写留痕 —— 副本把这个隐患关掉。
+        preExemptionChanges = [...changes];
         changes = [...sideEffectScan.others];
         sideEffectExclusions = sideEffectScan.hits;
         logger(
@@ -2178,7 +2192,9 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(observedUntracked.length > 0 ? { observed_untracked: observedUntracked } : {}),
       ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
       ...(presetPathExclusions.length > 0 ? { presetPathExclusions } : {}),
-      ...(sideEffectExclusions.length > 0 ? { sideEffectExclusions } : {}),
+      ...(sideEffectExclusions.length > 0
+        ? { sideEffectExclusions, ...(preExemptionChanges !== undefined ? { preExemptionChanges } : {}) }
+        : {}),
       ...(whitespaceCheck ? { whitespaceCheck } : {}),
       ...(baseStale ? { baseStale } : {}),
       // 验收环境自持（单 A · @since task_1798239073346_14）：**仅在补不齐时**写键

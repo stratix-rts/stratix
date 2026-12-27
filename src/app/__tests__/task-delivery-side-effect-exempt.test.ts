@@ -12,7 +12,11 @@
  *   1) 未声明 + tracked 范围外文件被改写 ⇒ 既有行为：write_scope_violation（基线钉子）；
  *   2) 声明 + tracked 副产物改写 + 合同内交付 ⇒ 副产物剔除出 changes、判定 passed、留痕；
  *   3) 声明但零写动 ⇒ 键不出现（形状逐字节）；
- *   4) 深层路径命中（段前缀语义），同名兄弟目录不误伤。
+ *   4) 深层路径命中（段前缀语义），同名兄弟目录不误伤；
+ *   5) （@since task_1798358468023_17 · 事故 task_1798357579116_14）豁免登记 = **唯一交付路径**
+ *      且 worker 已提交 ⇒ 枚举点仍从 changes 剔除（写范围口径逐字不变），但审计新增
+ *      `preExemptionChanges` 留下**剔除前原始清单** —— 内容级判空（task-service 的
+ *      deliveryZeroChange）吃这份原始清单，不再把唯一实质交付判成 zero_change。
  */
 import { execFileSync } from 'child_process';
 import { promises as fs } from 'fs';
@@ -64,9 +68,11 @@ async function destroyFixtureRepo(root: string): Promise<void> {
 function contractWith(options: {
   readonly sideEffectExemptPaths?: readonly string[];
   readonly verificationCommands?: readonly string[];
+  /** 缺省只开 src/app/services；事故复现要开 reports（战报是合法交付面）。 */
+  readonly allowedPaths?: readonly string[];
 }) {
   return {
-    allowedPaths: ['src/app/services'],
+    allowedPaths: [...(options.allowedPaths ?? ['src/app/services'])],
     forbiddenPaths: [] as string[],
     verificationCommands: options.verificationCommands ?? ['node -e "process.exit(0)"'],
     ...(options.sideEffectExemptPaths !== undefined
@@ -93,8 +99,12 @@ async function runReview(
 }
 
 interface PersistedAudit {
+  readonly baseCommit: string;
+  readonly headCommit: string;
   readonly changes: readonly string[];
   readonly sideEffectExclusions?: readonly string[];
+  /** 豁免剔除前原始清单（@since task_1798358468023_17）：仅在确有豁免命中时出现。 */
+  readonly preExemptionChanges?: readonly string[];
 }
 
 describe('G2 已知副产物豁免路径（sideEffectExemptPaths）', () => {
@@ -171,6 +181,44 @@ describe('G2 已知副产物豁免路径（sideEffectExemptPaths）', () => {
       expect(review.status).toBe('passed');
       expect(persisted.changes).toEqual(['src/app/services/delivery-ping.ts']);
       expect('sideEffectExclusions' in persisted).toBe(false);
+      // 豁免零命中 ⇒ 剔除前原始清单就是 changes 本身 ⇒ 同样不写键（形状逐字节不变）。
+      expect('preExemptionChanges' in persisted).toBe(false);
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('豁免登记 = 唯一交付路径 + worker 已提交 ⇒ changes 仍剔除，审计留 preExemptionChanges（事故 task_1798357579116_14）', async () => {
+    // 事故形状：派单合同把唯一交付路径（战报）误登记进 sideEffectExemptPaths；worker 正常
+    //   写战报并提交。G2 枚举点把战报从 changes 剔除 ⇒ changes=[] ⇒ task-service 的
+    //   deliveryZeroChange 见空判零 ⇒ 任务 failed/zero_change、编组延后 —— 而同一次审计的
+    //   workspace.diff 完整含战报 diff（审计工件自相矛盾）。
+    const report = 'reports/weak-model/task_1798357579116_14.md';
+    const fixture = await makeFixtureRepo();
+    try {
+      await fs.mkdir(path.join(fixture.root, 'reports', 'weak-model'), { recursive: true });
+      await fs.writeFile(path.join(fixture.root, report), '# machineEvents 升档评估 R2 收尾\n', 'utf8');
+      git(fixture.root, ['add', '-A']);
+      git(fixture.root, ['commit', '-m', 'docs(weak-model): R2 收尾战报']);
+
+      const review = await runReview(
+        fixture,
+        contractWith({
+          allowedPaths: ['src/app/services', 'reports'],
+          sideEffectExemptPaths: [report],
+        }),
+        'task_se_g2_sole_delivery',
+      );
+      const persisted = JSON.parse(await fs.readFile(review.auditPath, 'utf8')) as PersistedAudit;
+
+      // 写范围口径逐字不变：豁免命中照旧从 changes 剔除（枚举点判定零改动）。
+      expect(review.status).toBe('passed');
+      expect(persisted.changes).toEqual([]);
+      expect(persisted.sideEffectExclusions).toEqual([report]);
+      // 内容级判空的输入：剔除前原始清单必须把唯一实质交付留下（@since task_1798358468023_17）。
+      expect(persisted.preExemptionChanges).toEqual([report]);
+      // 审计头 ≠ 基点：worker 确有提交（与事故现场 headCommit=98c7af35 ≠ baseCommit=760089ab 同形）。
+      expect(persisted.headCommit).not.toBe(persisted.baseCommit);
     } finally {
       await destroyFixtureRepo(fixture.root);
     }

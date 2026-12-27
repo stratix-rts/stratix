@@ -9578,9 +9578,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *
    * why 抽 helper：三处消费点（completed 零改动门 / 交付复核的内容级判空 / 验尸的
    *   内容级判空）必须同一把尺，各写一份必然漂移。
+   *
+   * @since task_1798358468023_17（事故 task_1798357579116_14）：**内容级判空看豁免剔除前
+   *   原始清单**（`preExemptionChanges`，缺省退回 `changes`）。事故：派单合同把唯一交付
+   *   路径（战报 reports/weak-model/<任务号>.md）误登记进 sideEffectExemptPaths ⇒ G2 枚举点
+   *   把它从 changes 剔除 ⇒ changes=[] ⇒ 本判定见空判零 ⇒ 任务 failed/zero_change、编组延后；
+   *   而同一次审计的 workspace.diff（13808 字节）完整含战报 diff —— 审计工件自相矛盾。
+   *   豁免的本意是「工具副产物不算交付」，它只应作用于写范围审计 / 体积守卫 / 类型耦合扫
+   *   （那些继续吃剔除后 changes，口径逐字不变）；「有没有内容」不能被豁免吞掉。
+   *   红线不放宽：本判定只会因原始清单非空而**更不判零**（判空口径变严），永不因它把
+   *   真零交付救成有内容 —— 未登记豁免 / 零命中的审计没有这个键，判定逐字不变。
    */
   const deliveryZeroChange = (audit: TaskWorkspaceDeliveryReview['audit']): boolean => {
-    if (audit.changes.length > 0) return false;
+    // 豁免剔除前原始清单优先（确有豁免命中时才有键），否则看剔除后清单。
+    const contentChanges = audit.preExemptionChanges ?? audit.changes;
+    if (contentChanges.length > 0) return false;
     const extraRw = audit.extraRwChanges;
     if (extraRw === undefined) return true;
     return extraRw.every((change) =>

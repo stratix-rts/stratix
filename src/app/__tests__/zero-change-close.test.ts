@@ -46,6 +46,13 @@ interface HarnessOptions {
   readonly headCommit: string;
   readonly changes: readonly string[];
   readonly events?: readonly TransportEvent[];
+  /**
+   * 豁免剔除前原始清单（@since task_1798358468023_17）：G2 枚举点确有 sideEffectExemptPaths
+   * 命中时才写键（形状不变纪律）—— 与真实审计同形，缺省不出键。
+   */
+  readonly preExemptionChanges?: readonly string[];
+  /** 枚举点实际剔除的豁免命中条目（留痕键，确有命中才写）。 */
+  readonly sideEffectExclusions?: readonly string[];
 }
 
 function makeHarness(options: HarnessOptions) {
@@ -96,6 +103,13 @@ function makeHarness(options: HarnessOptions) {
           baseCommit: BASE_COMMIT,
           headCommit: options.headCommit,
           changes: options.changes,
+          // 豁免留痕两键按真实审计形状条件写出（@since task_1798358468023_17）。
+          ...(options.sideEffectExclusions !== undefined
+            ? { sideEffectExclusions: options.sideEffectExclusions }
+            : {}),
+          ...(options.preExemptionChanges !== undefined
+            ? { preExemptionChanges: options.preExemptionChanges }
+            : {}),
           verificationCommands: ['npm test'],
           verification: [{
             command: 'npm test',
@@ -314,6 +328,58 @@ describe('挂单任务的零改动 completed 不得触发编组收尾', () => {
       expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
       expect(h.store.getState().missions[0]?.phase).toBe('awaiting_review');
       expect(h.heldReports).toHaveLength(0);
+    } finally {
+      h.stop();
+    }
+  });
+
+  // ── 内容级判空看豁免剔除前原始清单（@since task_1798358468023_17 · 事故 task_1798357579116_14）────
+  //
+  // 事故：派单合同把唯一交付路径（战报）误登记进 sideEffectExemptPaths ⇒ G2 枚举点把战报从
+  //   changes 剔除 ⇒ changes=[] ⇒ completed 零改动门见空判零 ⇒ 任务 failed/zero_change、
+  //   编组延后；同一次审计的 workspace.diff（13808 字节）完整含战报 diff。
+  // 修复口径：枚举点保留剔除前原始清单（审计 preExemptionChanges），零改动门吃原始清单；
+  //   写范围审计继续吃剔除后清单（豁免语义不放宽也不收紧）。
+  it('豁免登记 = 唯一交付路径 + worker 正常提交 ⇒ 不得判 zero_change（completed，编组照常待复核）', async () => {
+    const report = 'reports/weak-model/task_1798357579116_14.md';
+    const h = makeHarness({
+      headCommit: '98c7af35',
+      changes: [],
+      sideEffectExclusions: [report],
+      preExemptionChanges: [report],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager, MISSION_ID);
+      await flush();
+
+      const stored = h.store.getState().tasks?.find((item) => item.id === task.id);
+      expect(stored?.status).toBe('completed');
+      expect(stored?.output).not.toContain('零改动交付');
+      expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).not.toBe('zero_change');
+      expect(h.store.getState().missions[0]?.phase).toBe('awaiting_review');
+      expect(h.missionReports.map((record) => record.status)).toEqual(['completed']);
+      expect(h.heldReports).toHaveLength(0);
+      expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['completed']);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('豁免前清单也为空 ⇒ 零改动判定逐字不变（failed/zero_change）', async () => {
+    const h = makeHarness({
+      headCommit: BASE_COMMIT,
+      changes: [],
+      sideEffectExclusions: [],
+      preExemptionChanges: [],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager, MISSION_ID);
+      await flush();
+
+      const stored = h.store.getState().tasks?.find((item) => item.id === task.id);
+      expect(stored?.status).toBe('failed');
+      expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('zero_change');
+      expect(h.store.getState().missions[0]?.phase).toBe('pending');
     } finally {
       h.stop();
     }

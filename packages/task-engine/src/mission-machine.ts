@@ -469,6 +469,11 @@ export interface CliCrashPostMortemEvidence {
   readonly failureCode?: string | null;
   /** 改动清单（非空 ⇒ 交付非空）。 */
   readonly changes: readonly string[];
+  /**
+   * 豁免剔除**前**的原始改动清单（@since task_1798358468023_17）：仅在确有豁免命中时出现，
+   * 老审计 / 零命中没有这个键 ⇒ 判据 ③ 退回只看 `changes`（既有口径逐字不变）。
+   */
+  readonly preExemptionChanges?: readonly string[];
 }
 
 /**
@@ -482,6 +487,12 @@ export interface CliCrashPostMortemEvidence {
  * why 要显式要求 `failureCode` 为空：`status` 与 `failureCode` 在类型上并不互相约束，
  * 真门禁绿的定义应当显式写全，不靠「审计构造时恰好一致」的下游不变量兜底。
  *
+ * @since task_1798358468023_17（事故 task_1798357579116_14）：判据 ③ 的「交付非空」改看
+ *   **豁免剔除前原始清单**（`preExemptionChanges`，缺省退回 `changes`）—— 与 task-service 的
+ *   `deliveryZeroChange` 同一把尺：合同把唯一交付路径误登记进 sideEffectExemptPaths 时，
+ *   G2 枚举点把它剔出 `changes` ⇒ 验尸门禁绿却因 `changes` 见空不给标注（同一族误杀）。
+ *   写范围 / 门禁口径一字不动，只是「有没有内容」不再被豁免吞掉。
+ *
  * @param failureCode 失败分类码（`taskFailureCode(...)` 的结果）。
  * @param postMortem 验尸证据；null / 缺省 ⇒ 无标注（保守：没证据不改判）。
  */
@@ -493,7 +504,9 @@ export function cliCrashReviewReason(
   if (!CLI_CRASH_FAILURE_CODES.has(failureCode)) return null;
   if (!postMortem || postMortem.status !== 'passed') return null;
   if (postMortem.failureCode !== null && postMortem.failureCode !== undefined) return null;
-  if (postMortem.changes.length === 0) return null;
+  // 判据 ③：豁免前原始清单优先（确有豁免命中时才有键），否则看剔除后清单。
+  const contentChanges = postMortem.preExemptionChanges ?? postMortem.changes;
+  if (contentChanges.length === 0) return null;
   return CLI_CRASH_BUT_GATES_GREEN;
 }
 
