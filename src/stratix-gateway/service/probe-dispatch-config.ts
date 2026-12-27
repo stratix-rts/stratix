@@ -48,6 +48,12 @@ export interface LostContactProbeConfig {
   readonly deliverBackoffBaseMs?: number;
   /** 死信台账滚动上限（行）；缺省 500。 */
   readonly deadLetterMaxLines?: number;
+  /**
+   * timeout 判定后的处置策略（@since task_1798378584096_10）；缺省 `'fail'`。
+   * `'fail'` = 探测判定 timeout ⇒ 自动落 failed（`空闲超时：` 前缀 ⇒ idle_timeout 分类码）；
+   * `'reassign'` = 处置留痕写明改派意图（动作仍是落 failed，改派由既有改道链承接）。
+   */
+  readonly timeoutDisposition?: 'fail' | 'reassign';
 }
 
 /**
@@ -68,6 +74,8 @@ export const PROBE_DELIVER_MAX_ATTEMPTS_ENV_KEY = 'STRATIX_PROBE_DELIVER_MAX_ATT
 export const PROBE_DELIVER_BACKOFF_BASE_MS_ENV_KEY = 'STRATIX_PROBE_DELIVER_BACKOFF_BASE_MS';
 /** 环境变量后备：`deadLetterMaxLines`（≥1 的整数；认不出 = 不配置）。 */
 export const PROBE_DEAD_LETTER_MAX_LINES_ENV_KEY = 'STRATIX_PROBE_DEAD_LETTER_MAX_LINES';
+/** 环境变量后备：`timeoutDisposition`（只认 `fail` / `reassign`；认不出 = 不配置 = 走缺省 fail）。 */
+export const PROBE_TIMEOUT_DISPOSITION_ENV_KEY = 'STRATIX_PROBE_TIMEOUT_DISPOSITION';
 
 const TRUTHY_ENV_VALUES: ReadonlySet<string> = new Set(['1', 'true', 'yes', 'on']);
 const FALSY_ENV_VALUES: ReadonlySet<string> = new Set(['0', 'false', 'no', 'off']);
@@ -108,6 +116,26 @@ export function parseProbeNumberEnv(
   if (parsed === 0) return bounds.allowZero === true ? 0 : undefined;
   if (parsed < bounds.min) return undefined;
   return parsed;
+}
+
+/** timeout 处置策略的合法词表（超出词表 = 没配置，不猜）。 */
+const PROBE_TIMEOUT_DISPOSITION_VALUES: ReadonlySet<string> = new Set(['fail', 'reassign']);
+
+/**
+ * 解析 timeout 处置策略环境变量（`fail` / `reassign`，大小写不敏感）。
+ *
+ * 认不出来的值 ⇒ undefined（= 没配置 = 走缺省 `'fail'`），**不猜**：处置策略决定
+ *   判死之后走哪条改道面，猜错一个词就是另一条结算路径。
+ */
+export function parseProbeTimeoutDispositionEnv(
+  raw: string | undefined
+): 'fail' | 'reassign' | undefined {
+  if (raw === undefined) return undefined;
+  const value = raw.trim().toLowerCase();
+  if (value === '') return undefined;
+  return PROBE_TIMEOUT_DISPOSITION_VALUES.has(value)
+    ? (value as 'fail' | 'reassign')
+    : undefined;
 }
 
 /** 接线解析的入参。 */
@@ -227,6 +255,16 @@ export function resolveLostContactProbeConfig(
     config?.deadLetterMaxLines,
     parseProbeNumberEnv(env[PROBE_DEAD_LETTER_MAX_LINES_ENV_KEY], { min: 1 })
   );
+  const timeoutDispositionRaw = env[PROBE_TIMEOUT_DISPOSITION_ENV_KEY];
+  const timeoutDisposition = firstOf(
+    config?.timeoutDisposition,
+    parseProbeTimeoutDispositionEnv(timeoutDispositionRaw)
+  );
+  if (timeoutDispositionRaw !== undefined && timeoutDisposition === undefined) {
+    logger(
+      `[probe-config] ${PROBE_TIMEOUT_DISPOSITION_ENV_KEY} 的值认不出来（${JSON.stringify(timeoutDispositionRaw)}）⇒ 按「没配置」处理（处置策略仍走缺省 fail）`
+    );
+  }
 
   const resolved: LostContactProbeConfig = {
     ...(enabled !== undefined ? { enabled } : {}),
@@ -236,6 +274,7 @@ export function resolveLostContactProbeConfig(
     ...(deliverMaxAttempts !== undefined ? { deliverMaxAttempts } : {}),
     ...(deliverBackoffBaseMs !== undefined ? { deliverBackoffBaseMs } : {}),
     ...(deadLetterMaxLines !== undefined ? { deadLetterMaxLines } : {}),
+    ...(timeoutDisposition !== undefined ? { timeoutDisposition } : {}),
   };
   // 一个键都没有 ⇒ 返回 undefined（组合根据此不传该配置块）⇒ boot 不起探测器。
   return Object.keys(resolved).length > 0 ? resolved : undefined;
