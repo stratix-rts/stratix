@@ -34,9 +34,16 @@ import { persistProbeRecord, serializeProbeRecord } from '../services/agent-dete
 import {
   ADAPTER_CAPABILITY_DECLARATIONS,
   ADAPTER_CAPABILITY_EXCLUSIONS,
+  ADAPTER_PROBE_DECLARATIONS,
   findCapabilityExclusion,
   streamingLevelOf,
+  verifyAdapterProbeVocabulary,
 } from '../services/cli-transport/adapters/capability-registry';
+import {
+  PROBE_VERDICTS,
+  SESSION_TAIL_FORMATS,
+  type ProbeVerdict,
+} from '../services/cli-transport/executor-capabilities';
 import { createAiderAdapter } from '../services/cli-transport/adapters/aider';
 import type {
   AdapterResumeLevel,
@@ -554,6 +561,148 @@ function realityOfEvidence(ref: string): string | null {
   if (slash < 0) return null;
   return readFixtureReality(rest.slice(0, slash)).get(rest.slice(slash + 1)) ?? null;
 }
+
+
+// ============================================================================
+// 2c. 探针三维度守卫（registry ↔ manifest 双向一致 · @since task_1798344639199_1）
+//
+// 为什么单独一块：接入协议（能力矩阵草案 §2.4）新增三个维度 ——
+//   可指挥注入口 canSteer / 会话可读 canReadSession / 可探针 canProbe（附 sessionTail 读口形状）。
+// 它们与既有的四个维度**不同源**：registry 侧是**判定等级**（yes/partial/no），
+//   manifest 侧是**证据状态**（verified/documented/unknown/unsupported/blocked）——
+//   两个词表语义不同 ⇒ 正反两个矩阵**各立一份**（不是转置：转置会把「没有约束」误写成「禁止」）。
+//
+// 两条纪律：
+//   1. **双面不许只写一侧**：registry 侧有声明、manifest 侧没有投影（或反过来）⇒ 红；
+//   2. **unknown 不许冒充 verified**：探针证据不足时，能力级落最保守档（no），
+//      证据态落 unknown —— 两侧都落「最保守」但**语义不同**，不许互相顶替。
+// ============================================================================
+
+/**
+ * 维度⑤活体旁支提问：registry.canSteer ⇒ manifest.capabilities.canSteer.status。
+ */
+const PROBE_VERDICT_TO_EVIDENCE: Record<ProbeVerdict, readonly CapabilityEvidenceStatus[]> = {
+  // 判 yes ⇒ 证据态必须是「有据」三值（unknown / unsupported 都与「实测能旁投」打架）。
+  yes: ['verified', 'documented', 'blocked'],
+  // 判 partial ⇒ 实测到部分面：可以 verified / documented（实测）/ unknown（还没探），
+  //   但**不许 unsupported**（实测到部分面 ≠ 明确没有）。
+  partial: ['verified', 'documented', 'unknown', 'blocked'],
+  // 判 no ⇒ 明确没有（unsupported）或压根没探（unknown）；两者都不许说「有据」。
+  no: ['unsupported', 'unknown', 'blocked'],
+};
+
+/**
+ * 维度⑤反向：manifest 证据状态 ⇒ 允许的 registry 判定等级。
+ */
+const EVIDENCE_TO_PROBE_VERDICT: Record<CapabilityEvidenceStatus, readonly ProbeVerdict[]> = {
+  // 证据态说有据 ⇒ 能力级至少得 partial（实测过）；verified 更不许落到 no。
+  verified: ['yes', 'partial'],
+  documented: ['yes', 'partial'],
+  // 证据态说没探 ⇒ 能力级只能是最保守档（no）或受限档（partial）——
+  //   **不许 yes**（这正是「unknown 冒充 verified」的守卫点）。
+  unknown: ['no', 'partial'],
+  // 证据态说明确没有 ⇒ 能力级只能是 no。
+  unsupported: ['no'],
+  // 已知阻塞 ⇒ 不约束（阻塞不是「没有这一面」）。
+  blocked: ['yes', 'partial', 'no'],
+};
+
+/** 探针三维度在 manifest 侧的键（逐维度断言用同一份映射 ⇒ 加维度只改一处）。 */
+const PROBE_DIMENSIONS = [
+  { field: 'canSteer', capability: 'canSteer' },
+  { field: 'canReadSession', capability: 'canReadSession' },
+  { field: 'canProbe', capability: 'canProbe' },
+] as const;
+
+describe('探针三维度守卫（registry ↔ manifest 双向一致）', () => {
+  test('维度⑤⑥⑦：canSteer / canReadSession / canProbe 三个维度逐家正向 + 反向成立', () => {
+    const problems: string[] = [];
+    for (const dimension of PROBE_DIMENSIONS) {
+      for (const kind of BUILTIN_KINDS) {
+        const declared = ADAPTER_PROBE_DECLARATIONS[kind][dimension.field];
+        const projected = manifestForKind(kind).capabilities[dimension.capability].status;
+        if (!PROBE_VERDICT_TO_EVIDENCE[declared].includes(projected)) {
+          problems.push(
+            `${kind}：registry.${dimension.field}=${declared} 不允许 manifest.${dimension.capability}=${projected}`
+          );
+        }
+        if (!EVIDENCE_TO_PROBE_VERDICT[projected].includes(declared)) {
+          problems.push(
+            `${kind}：manifest.${dimension.capability}=${projected} 不允许 registry.${dimension.field}=${declared}`
+          );
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('维度⑧会话读口：sessionTail 的路径 + 读法两侧逐家一致（未实测家整块缺席）', () => {
+    const problems: string[] = [];
+    for (const kind of BUILTIN_KINDS) {
+      const declared = ADAPTER_PROBE_DECLARATIONS[kind].sessionTail;
+      const projected = manifestForKind(kind).capabilities.sessionTail;
+      if (declared === undefined) {
+        // 未实测家：能力级无读口 ⇒ manifest 侧必须是「无值 + unknown」，不许带值。
+        if (projected.status !== 'unknown') {
+          problems.push(`${kind}：能力级无会话读口，manifest.sessionTail 却落 ${projected.status}`);
+        }
+        if (projected.value !== null) {
+          problems.push(`${kind}：能力级无会话读口，manifest.sessionTail 却带着值 ${String(projected.value)}`);
+        }
+        continue;
+      }
+      if (projected.value === null) {
+        problems.push(`${kind}：能力级声明了会话读口，manifest.sessionTail 却是空值`);
+        continue;
+      }
+      if (projected.value.path !== declared.path) {
+        problems.push(
+          `${kind}：会话读口路径两侧不一致（registry=${declared.path} / manifest=${projected.value.path}）`
+        );
+      }
+      if (projected.value.format !== declared.format) {
+        problems.push(
+          `${kind}：会话读口读法两侧不一致（registry=${declared.format} / manifest=${projected.value.format}）`
+        );
+      }
+      if (!SESSION_TAIL_FORMATS.includes(projected.value.format)) {
+        problems.push(`${kind}：读法 ${projected.value.format} 不在词表 ${SESSION_TAIL_FORMATS.join('/')} 内`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('黑盒降级默认：未实测家三格全 no、manifest 侧三格 unknown（不许冒充 verified）', () => {
+    const problems: string[] = [];
+    const unmeasured = BUILTIN_KINDS.filter((kind) => !ADAPTER_PROBE_DECLARATIONS[kind].measured);
+    expect(unmeasured.length).toBeGreaterThan(0);
+    for (const kind of unmeasured) {
+      const declaration = ADAPTER_PROBE_DECLARATIONS[kind];
+      for (const field of ['canSteer', 'canReadSession', 'canProbe'] as const) {
+        if (declaration[field] !== 'no') {
+          problems.push(`${kind}.${field}=${declaration[field]}：未实测 ⇒ 黑盒降级默认必须是 no`);
+        }
+        const status = manifestForKind(kind).capabilities[field].status;
+        if (status !== 'unknown') {
+          problems.push(
+            `${kind}.manifest.${field}=${status}：未实测 ⇒ 证据态必须保持 unknown（unsupported 是「明确没有」，verified 是「有据」，都不许冒充）`
+          );
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('判定词表与读法词表齐全（yes/partial/no + 四种读法），派生声明词表自检通过', () => {
+    expect(PROBE_VERDICTS).toEqual(['yes', 'partial', 'no']);
+    expect(SESSION_TAIL_FORMATS).toEqual(['jsonl', 'sqlite', 'zstd-jsonl', 'sqlite-zstd-blob']);
+    const vocabulary = verifyAdapterProbeVocabulary();
+    expect(vocabulary.problems).toEqual([]);
+    expect(vocabulary.ok).toBe(true);
+    // 七家齐（少一家即红 —— 探针维度不许沉默缺席）。
+    expect(Object.keys(ADAPTER_PROBE_DECLARATIONS).sort()).toEqual([...BUILTIN_KINDS].sort());
+  });
+});
 
 describe('aider 显式化（不许沉默缺席）', () => {
   test('aider 在具名排除名单里，且排除理由与它的能力声明自洽（无 schema / resume 探测面）', () => {
