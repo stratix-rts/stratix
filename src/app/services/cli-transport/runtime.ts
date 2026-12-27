@@ -1751,6 +1751,33 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let budgetGracefulComplete = false;
 
     /**
+     * 预算击杀前的**未成形宽限窗**账本（@since task_1798366434405_50 · mission_1798359647229_41）。
+     *
+     * 背景（R1 事故 task_1798354347777_3）：dsh 车道 worker 跑 64 分钟，输出事件到预算 1000 被直接
+     *   判死 —— 实现 + 测试完整，但战报（纯文件落盘、未 commit）没来得及写：HEAD 未动 ⇒ 成形
+     *   探针判「未成形」⇒ 即刻 SIGTERM，worker 被剥夺收尾机会，战报全靠收尾 WIP 快照兜底。
+     *
+     * 口径：探针**明确交 false**（未成形）且 `budgetOverflowGraceMs > 0` ⇒ 开窗（{@link openBudgetGraceWindow}）：
+     *   停输入（admit 持续 false）+ 停 idle 判死（restartIdleWindow 守卫）+ 武装**一个有限**定时器；
+     *   窗内自然退出 ⇒ 收尾处再探一次 HEAD（前移 ⇒ 转优雅 complete 标记；否则照常回执链）；
+     *   窗满仍在跑 ⇒ 再探一次 HEAD ⇒ 前移转成形豁免同款优雅 complete，未前移照旧击杀。
+     *   判不了（null / 缺席 / 无工作区 / 抛错）**不开窗**（fail closed，与既有击杀语义逐字一致）。
+     *   墙钟 / abort 不让渡：它们先赢 ⇒ 首因收尾，窗到期回调按 terminateReason 让位。
+     *
+     * - `budgetGraceWindowOpen`：true = 宽限窗已开且尚未了结（收尾处据此补探针）；
+     * - `budgetGraceWindowTimer`：窗定时器句柄（进程退出 / 流收尾时清掉）。
+     */
+    let budgetGraceWindowOpen = false;
+    let budgetGraceWindowTimer: ReturnType<typeof setTimeout> | undefined;
+    /** 生效宽限窗（ms）；非正数 / 非有限 = 不启用（即刻击杀的既有语义）。spawn 时取一次钉死。 */
+    const budgetOverflowGraceMs =
+      effective.budgetOverflowGraceMs !== undefined &&
+      Number.isFinite(effective.budgetOverflowGraceMs) &&
+      effective.budgetOverflowGraceMs > 0
+        ? effective.budgetOverflowGraceMs
+        : 0;
+
+    /**
      * 记下会话 id；**重复的同一个 id 不再上送**。
      * why 去重：CLI 往往在**每一条**事件里都带着 session id（opencode 每条都带），
      *   照单全收会往聊天记录里灌几十条一模一样的「会话建立」消息。
@@ -1935,6 +1962,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         reason = 'timeout';
       }
       terminateReason = reason;
+      // 未成形宽限窗随首因终止作废（@since task_1798366434405_50）：墙钟 / abort / idle 等赢下首因 ⇒
+      //   窗到期回调不再有资格裁决（它自己也按 terminateReason 让位，这里清掉只是不留悬挂定时器）。
+      if (budgetGraceWindowTimer !== undefined) clearTimeout(budgetGraceWindowTimer);
+      budgetGraceWindowTimer = undefined;
       killTree(reason);
     };
 
@@ -2705,6 +2736,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (
         !processHasExited &&
         terminateReason === null &&
+        // 未成形宽限窗开着 ⇒ idle **不判死**（@since task_1798366434405_50）：worker 正在落盘收尾，
+        //   这段静默不是挂死；窗满的击杀由窗定时器负责（宽限窗本身有限，不是无限续）。
+        !budgetGraceWindowOpen &&
         effective.idleTimeoutMs !== undefined &&
         effective.idleTimeoutMs > 0
       ) {
@@ -2741,18 +2775,19 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (terminateReason !== null) return false;
       if (effective.maxOutputEvents === undefined || effective.maxOutputEvents <= 0) return true;
       if (outputEventCount >= effective.maxOutputEvents) {
-        // —— 预算击杀前的交付成形豁免（@since task_1797817991848_18 · mission_1797817978810_17）——
+        // —— 预算击杀前的交付成形裁决（@since task_1797817991848_18 · mission_1797817978810_17
+        //    · 未成形宽限窗补全 @since task_1798366434405_50）——
         //   成形 ⇒ 不击杀，转优雅收尾：停输入（后续产出类事件不再上送）、停看门狗，
         //   等进程自然退出，照现行回执链补 done(exit 0)，带 `budgetGracefulComplete` 标记
         //   ⇒ 上层照既有 complete 路径正常收尾，manifest / 回执面能看出超预算收尾。
-        //   判不了（无工作区 / 探针缺席 / null / false / 抛错）⇒ 照旧击杀（fail closed，
+        //   未成形（探针明确 false）且配了 budgetOverflowGraceMs ⇒ 开**未成形宽限窗**（停输入 +
+        //   停 idle，有限窗口等 worker 落盘收尾；窗满仍在跑 ⇒ 照旧击杀）。
+        //   判不了（无工作区 / 探针缺席 / null / 抛错）或未配宽限窗 ⇒ 照旧即刻击杀（fail closed，
         //   与改动前逐字一致）。裁决只问一次（幂等闸）；裁决在途的 admit 一律 false（停输入）。
         if (budgetGracefulStarted) return false;
         budgetGracefulStarted = true;
-        void tryBudgetGracefulShutdown().then((granted) => {
-          if (granted) return; // 优雅收尾链已接管终局（等进程自然退出，见 run 收尾）。
-          terminate('output_budget_exceeded'); // 未成形 / 判不了 ⇒ 现行击杀语义逐字恢复。
-        });
+        // 裁决函数自带终局（成形 ⇒ 优雅收尾；未成形且配了宽限窗 ⇒ 开窗；否则 ⇒ 击杀）。
+        void tryBudgetGracefulShutdown();
         return false;
       }
       outputEventCount += 1;
@@ -2760,51 +2795,129 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     };
 
     /**
-     * 预算击杀前的**交付成形裁决**（@since task_1797817991848_18 · mission_1797817978810_17）。
+     * 交付成形探针的**三态裁决**（@since task_1798366434405_50）——
+     *   'formed' = 探针明确 true（HEAD 相对派单基点已前移）；
+     *   'unformed' = 探针明确 false（HEAD 未前移 —— 宽限窗的唯一入口）；
+     *   'unknown' = 判不了（无工作区 / 探针缺席 / null / 抛错）⇒ 一律按**未成形**收口、
+     *   但**不开宽限窗**（fail closed：宽限窗是放宽面，探针坏了绝不把击杀语义放跑）。
+     *
+     * 事实源 = 挂载任务工作区段（`options.workspace`，同空闲看门狗的 git 活性信号源）：
+     *   注入的交付成形探针回答「HEAD 是否相对派单基点已前移」。
+     * 不在这里做任何裁决（击杀 / 开窗 / 优雅收尾都归调用方）。
+     */
+    type DeliveryFormVerdict = 'formed' | 'unformed' | 'unknown';
+    const probeDeliveryForm = async (): Promise<DeliveryFormVerdict> => {
+      const workspace = options.workspace ?? null;
+      if (workspace === null) return 'unknown';
+      try {
+        const form = await deps.deliveryFormProbe?.({
+          workspacePath: workspace.path,
+          baseline: workspace.baseCommit,
+        });
+        if (form === true) return 'formed';
+        if (form === false) return 'unformed';
+        return 'unknown';
+      } catch (error) {
+        // 探针抛错 = 判不了（不编造结论）。
+        logger(`[cli-transport] 交付成形探测失败（按未成形处理）：${describe(error)}`);
+        return 'unknown';
+      }
+    };
+
+    /**
+     * 开**未成形宽限窗**（@since task_1798366434405_50）：停 idle 判死 + 武装一个有限定时器。
+     * 停输入已由 admit 的幂等闸保证（budgetGracefulStarted = true ⇒ 后续 admit 恒 false）。
+     * 墙钟 / abort **保留**（与成形豁免同款：兜底能力从不让渡，不制造「优雅收尾 + 永不退出」的悬死形态）。
+     */
+    const openBudgetGraceWindow = (): void => {
+      budgetGraceWindowOpen = true;
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = undefined;
+      budgetGraceWindowTimer = setTimeout(onBudgetGraceWindowDeadline, budgetOverflowGraceMs);
+      logger(
+        `[cli-transport] 输出事件数到预算 ${effective.maxOutputEvents}，交付未成形（工作区 HEAD 未前移）` +
+          ` —— 不即刻击杀，进入未成形宽限窗 ${budgetOverflowGraceMs}ms：停输入、停 idle 判死，` +
+          `等 worker 落盘收尾；窗满仍在跑且 HEAD 仍未前移 ⇒ 照旧 output_budget_exceeded`
+      );
+    };
+
+    /**
+     * 宽限窗到期裁决（@since task_1798366434405_50）：先让位首因，再探一次 HEAD ——
+     *   前移 ⇒ 转既有成形豁免同款优雅 complete（恢复 idle 看门狗，等自然退出，不重复击杀）；
+     *   未前移 / 判不了 ⇒ 照旧 terminate('output_budget_exceeded') 收尸。
+     * 探针在途进程退出 ⇒ 交收尾链（窗内退出照常回执，退出处的成形探针负责标记）。
+     */
+    const onBudgetGraceWindowDeadline = (): void => {
+      budgetGraceWindowTimer = undefined;
+      //   `rateLimited` 也要认：结构化限流那条路直接 killTree、**不经 terminate** ⇒ terminateReason
+      //   仍是 null；不认的话窗到期会补一刀，把「谁杀的」记成 output_budget_exceeded（审计归因错）。
+      if (processHasExited || terminateReason !== null || budgetGracefulComplete || rateLimited) return;
+      void probeDeliveryForm().then((verdict) => {
+        if (processHasExited) return; // 探针在途已退出 ⇒ 收尾链照常回执。
+        if (terminateReason !== null || rateLimited) return; // 墙钟 / abort / 限流已赢 ⇒ 首因收尾。
+        if (verdict === 'formed') {
+          budgetGraceWindowOpen = false;
+          budgetGracefulComplete = true;
+          logger(
+            `[cli-transport] 未成形宽限窗到期时工作区 HEAD 已前移 —— 转优雅收尾：` +
+              `不击杀，等进程自然退出，照常回执 complete（budget_overflow_graceful）`
+          );
+          // 与成形豁免同款：看门狗（墙钟 / idle / abort）全部保留 ⇒ 进程悬挂不退时既有看门狗照旧收尸。
+          restartIdleWindow();
+          return;
+        }
+        logger(
+          `[cli-transport] 未成形宽限窗 ${budgetOverflowGraceMs}ms 到期，进程仍在跑且 HEAD 未前移 ` +
+            `—— 照旧击杀（output_budget_exceeded）`
+        );
+        terminate('output_budget_exceeded');
+      });
+    };
+
+    /**
+     * 预算击杀前的**交付成形裁决**（@since task_1797817991848_18 · mission_1797817978810_17
+     *   · 未成形宽限窗 @since task_1798366434405_50）。
      *
      * 事实源 = 挂载任务工作区段（`options.workspace`，同空闲看门狗的 git 活性信号源）：
      *   注入的交付成形探针回答「HEAD 是否相对派单基点已前移」（交付 commit 成形；
      *   报告落盘由收尾 WIP 快照随 commit 一并裹进，commit 前移已覆盖成形判定）。
-     * 三态收口成二态：判不了（null / 探针缺席 / 无工作区 / 抛错）一律按**未成形**
-     *   （fail closed：优雅收尾是放宽面，探针坏了绝不把击杀语义放跑）。
-     * return true = 优雅收尾成立（本函数内已停输入/停看门狗并接管终局）；
-     * return false = 照旧击杀（调用方必须立刻 `terminate('output_budget_exceeded')`）。
+     * 终局在本函数内自带（调用方 admit 只管停输入）：
+     *   - 成形 + 未退出 ⇒ 优雅收尾成立（停输入/停看门狗并接管终局，{@link budgetGracefulComplete}）；
+     *   - 未成形 + 配了宽限窗 + 未退出 ⇒ 开窗（{@link openBudgetGraceWindow}）；
+     *   - 其余（判不了 / 未配宽限窗 / 已退出）⇒ terminate('output_budget_exceeded')，
+     *     现行击杀语义逐字恢复（terminate 内有首因守卫：墙钟 / abort 已赢 ⇒ no-op 让位）。
      */
-    const tryBudgetGracefulShutdown = async (): Promise<boolean> => {
+    const tryBudgetGracefulShutdown = async (): Promise<void> => {
       // 成形 + 超预算 + 进程已退出：没有可等的自然退出（等不到 exit 事件）⇒ 退回击杀，
       //   不制造「优雅收尾但永远没有 done」的悬死形态。
-      if (processHasExited) return false;
-      const workspace = options.workspace ?? null;
-      let deliveryFormed = false;
-      if (workspace !== null) {
-        try {
-          const form = await deps.deliveryFormProbe?.({
-            workspacePath: workspace.path,
-            baseline: workspace.baseCommit,
-          });
-          deliveryFormed = form === true;
-        } catch (error) {
-          // 探针抛错 = 判不了 ⇒ 按未成形（不编造结论），击杀语义照旧。
-          logger(`[cli-transport] 交付成形探测失败（按未成形处理，预算击杀照旧）：${describe(error)}`);
-        }
+      if (processHasExited) {
+        terminate('output_budget_exceeded');
+        return;
       }
-      if (!deliveryFormed) return false;
-      // —— 优雅收尾成立 ——
-      //   同步竞态守卫：探针 IO 期间墙钟 / abort / idle 可能已赢下首因裁决
-      //   （terminateReason 已设、进程正在被收）⇒ 优雅收尾让位，绝不覆盖首因。
+      const verdict = await probeDeliveryForm();
+      // 同步竞态守卫：探针 IO 期间墙钟 / abort / idle 可能已赢下首因裁决
+      //   （terminateReason 已设、进程正在被收）⇒ 优雅收尾 / 宽限窗让位，绝不覆盖首因。
       //   此检查到赋值之间无 await（同步段），判定即生效。
-      if (terminateReason !== null) return false;
-      budgetGracefulComplete = true;
-      //   看门狗（墙钟 / idle / abort）**全部保留**：优雅窗口通常只是收尾前的自静默
-      //   （worker 在落最后一段状态），几秒内自然退出；万一进程悬挂不退，既有看门狗
-      //   照旧到点收尸（terminate → killTree），终局分类仍由优雅账本判 done
-      //   （交付已成形）—— 兜底能力从不让渡，不制造「优雅收尾 + 永不退出」的悬死形态。
-      logger(
-        `[cli-transport] 输出事件数到预算 ${effective.maxOutputEvents}，但交付已成形 ` +
-          `（工作区 HEAD 已前移）—— 不击杀，转优雅收尾：停输入，等进程自然退出，` +
-          `照常回执 complete（budget_overflow_graceful）`
-      );
-      return true;
+      if (terminateReason !== null) return;
+      if (verdict === 'formed') {
+        // —— 优雅收尾成立 ——
+        //   看门狗（墙钟 / idle / abort）**全部保留**：优雅窗口通常只是收尾前的自静默
+        //   （worker 在落最后一段状态），几秒内自然退出；万一进程悬挂不退，既有看门狗
+        //   照旧到点收尸（terminate → killTree），终局分类仍由优雅账本判 done
+        //   （交付已成形）—— 兜底能力从不让渡，不制造「优雅收尾 + 永不退出」的悬死形态。
+        budgetGracefulComplete = true;
+        logger(
+          `[cli-transport] 输出事件数到预算 ${effective.maxOutputEvents}，但交付已成形 ` +
+            `（工作区 HEAD 已前移）—— 不击杀，转优雅收尾：停输入，等进程自然退出，` +
+            `照常回执 complete（budget_overflow_graceful）`
+        );
+        return;
+      }
+      if (verdict === 'unformed' && budgetOverflowGraceMs > 0 && !processHasExited) {
+        openBudgetGraceWindow();
+        return;
+      }
+      terminate('output_budget_exceeded'); // 判不了 / 未配宽限窗 ⇒ 现行击杀语义逐字恢复。
     };
 
     if (effective.signal) {
@@ -2827,6 +2940,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (timer !== undefined) clearTimeout(timer);
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       if (settleGraceTimer !== undefined) clearTimeout(settleGraceTimer);
+      // 未成形宽限窗随进程退出作废（@since task_1798366434405_50）：窗内退出 ⇒ 收尾处补探针定标记。
+      if (budgetGraceWindowTimer !== undefined) clearTimeout(budgetGraceWindowTimer);
+      budgetGraceWindowTimer = undefined;
       timer = undefined;
       idleTimer = undefined;
       settleGraceTimer = undefined;
@@ -3070,6 +3186,29 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         //   保证「判死已结算」时整棵树确实收干净了。
         await settleReap();
         return;
+      }
+
+      // —— 未成形宽限窗的**退出结算**（@since task_1798366434405_50）——
+      //   窗内进程自然退出：再探一次 HEAD（有界，探针自带超时）——
+      //     前移（worker 在窗内补了 commit）⇒ 与既有成形豁免同款：转优雅 complete（下一分支补 done 带标记）；
+      //     未前移 / 判不了 ⇒ **照常走回执链**（exit 0 ⇒ 普通 done；非 0 ⇒ 既有 nonzero_exit / 限流采纳等
+      //     路径逐字不变）—— 宽限窗只争取了收尾时间，不改写退出码的事实。
+      //   探针抛错在 probeDeliveryForm 内已收成 'unknown'，不会把收尾链带崩。
+      //   只在**无首因**（terminateReason 仍为 null，纯自然退出）时探：墙钟 / abort 已赢 ⇒ 首因收尾不让渡，
+      //   不在本处翻成 done（「墙钟 / abort 不让渡」与窗到期回调同一条纪律）。
+      if (budgetGraceWindowOpen && !budgetGracefulComplete) {
+        budgetGraceWindowOpen = false;
+        if (terminateReason === null) {
+          const exitVerdict = await probeDeliveryForm();
+          if (exitVerdict === 'formed') {
+            budgetGracefulComplete = true;
+          }
+          logger(
+            `[cli-transport] budget_overflow_grace_window：输出事件到预算 ${effective.maxOutputEvents}，` +
+              `进程在未成形宽限窗内退出（exitCode=${exitCode}，工作区 HEAD ${budgetGracefulComplete ? '已前移' : '未前移'}），` +
+              `未杀树，${budgetGracefulComplete ? '按优雅收尾补 done' : '照常回执'}`
+          );
+        }
       }
 
       // —— 输出预算的优雅收尾（@since task_1797817991848_18 · mission_1797817978810_17）——
@@ -3375,6 +3514,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       // KILL 兜底定时器随本轮结束一起撤掉：进程已经退出（或已被强杀），不必再补一刀。
       if (killTimer !== undefined) clearTimeout(killTimer);
       if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer);
+      // 未成形宽限窗定时器同理（提前收尾路径也不留悬挂定时器）。
+      if (budgetGraceWindowTimer !== undefined) clearTimeout(budgetGraceWindowTimer);
+      budgetGraceWindowTimer = undefined;
       if (effective.signal) effective.signal.removeEventListener('abort', onAbort);
       // 输出预算优雅收尾的**审计留痕**（@since task_1797817991848_18）：只要优雅账本成立，
       //   无论终局从哪条路收（正常 done / finally 提前收），都留一行结构化事实。

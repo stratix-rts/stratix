@@ -175,6 +175,22 @@ export interface LaneRule {
    * 缺省（本字段不设）= 常量缺省体制，**逐字节不变**。
    */
   readonly idleExemptionBudgetMs?: number;
+  /**
+   * 车道级 **输出事件预算**（条，@since task_1798366434405_50 · mission_1798359647229_41）——
+   * 这条车道上的角色一轮 spawn 最多上送多少条非终态事件（超额 ⇒ 预算裁决：成形豁免 /
+   * 未成形宽限窗 / 击杀，见 runtime.ts 的 admitOutputEvent）。
+   *
+   * **配置来源与优先级**（照 idleTimeoutMs 同一条链，逐层回落）：
+   *   1. **任务显式值** `task.maxOutputEvents`（派单合同 `max_output_events`，受理面定死落库）；
+   *   2. **车道画像** `LaneRule.maxOutputEvents`（本字段 —— 按 character 命中的车道口径）；
+   *   3. **服务级 deps** `deps.maxOutputEvents`（整个服务的缺省）；
+   *   4. **缺省不限**（spawn 不带 maxOutputEvents ⇒ 传输层不限预算，现行行为）。
+   * 缺省（本字段不设）= 车道层不干预，回落 3/4 —— **键缺省不设 = 行为不变**。
+   *
+   * 与 timeout 的关系：预算是**绝对事件数**，不随 timeoutMs 自动缩放（墙钟续期不抬预算）；
+   * 要按任务时长配预算就显式配。
+   */
+  readonly maxOutputEvents?: number;
 }
 
 /**
