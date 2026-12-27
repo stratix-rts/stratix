@@ -87,6 +87,10 @@ import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/deliver
 import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { ReleaseDriftOutcome } from '../../stratix-gateway/service/release-drift-node';
+import type {
+  ArchiveTaggedSessionEventView,
+  SessionEventArchiveReport,
+} from '../../stratix-gateway/service/storage';
 import type { TaskOutputActivityReading } from '../service/task-output-activity';
 import type {
   TaskPathAuthorizationInput,
@@ -97,6 +101,20 @@ import type { ReconcileReportSnapshot } from './reconcile-report';
 
 /** 缺口账本「记一笔」的入参（转发自 app/services/gap-ledger.ts —— 协议层只认这个形状，不拉数据面依赖）。 */
 export type { GapRejectionInput };
+
+/**
+ * 会话事件归档读回口（McpHost.sessionEventArchive；生产实现见 gateway/index.ts 的组合根，
+ *   数据面在 service/storage.ts 的 readSessionEventsDetailed / readSessionEventArchive）。
+ */
+export interface SessionEventArchiveReadPort {
+  /** 与 SessionReadPort.readSessionEvents 同一窗口口径（seq 正序；beforeSeq 游标切片），归档行带 archived。 */
+  readonly readSessionEvents: (
+    sessionId: string,
+    options: { readonly beforeSeq?: number; readonly limit: number }
+  ) => readonly ArchiveTaggedSessionEventView[];
+  /** 归档报告（null = 这条会话没碰过归档）。 */
+  readonly readSessionEventArchive: (sessionId: string) => SessionEventArchiveReport | null;
+}
 
 /**
  * **双轨派生写入口**（方案双轨 · task_1797187170991_66）——
@@ -1410,6 +1428,14 @@ export interface McpHost {
    * 工具据此如实报 internal_error（绝不回一个空列表假装"没有会话"）。
    */
   readonly readSessions?: SessionReadPort;
+  /**
+   * 只读：会话事件的**归档读回**口（@since task_1798406605886_1 · SPEC m4）—— 被容量护栏搬进
+   * `.stratix/history/session-events-*.jsonl` 的最老事件从归档落回读面，带 archived 标记 + 报告。
+   *
+   * why 是端口：归档文件在副本根下，路径归组合根（实例注册表）解析，协议层零文件 IO（与 readSessions
+   *   同款纪律）。缺省 = 本进程没接归档读回 ⇒ 读面只给热表行、回执里没有 archive 段（如实，不装）。
+   */
+  readonly sessionEventArchive?: SessionEventArchiveReadPort;
   /**
    * 写：跑一轮角色对话，等这一轮回复回来（app 层 chat-service 的角色会话，不是 link 会话）。
    *
