@@ -112,6 +112,7 @@ import {
   type OomdKillEvidence,
   type OomdKillEvidenceProbe,
 } from './oomd-kill-evidence';
+import { hasInformativeOutput } from './output-informative';
 import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
 import type { ReapReport } from './proc-reaper';
 import {
@@ -2750,7 +2751,22 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       }
     };
 
-    const noteOutputActivity = (markFirstOutput = false): void => {
+    /**
+     * 记一笔**输出活动**（@since task_1798406627999_3：只认有信息量的输出）。
+     *
+     * @param markFirstOutput 这笔输出算不算「首 token」（冷启动宽限 / 静默思考期的终结点）。
+     * @param outputText 这个输出块的正文（`null` = 不是「一个输出块」，是初始化那次记账）。
+     *
+     * ============ 口径（@since task_1798406627999_3）============
+     *   **只有进度点 / 纯标点的输出块不算输出活动**：不刷新活性锚、不重启 idle 窗、
+     *   不清豁免账、不算首 token ⇒ 「一直有点动静、但永远收不了尾」的形态不再续命。
+     *   判据单源：`cli-transport/output-informative`（进度点剥离后为空 ⇒ 零信息量）。
+     *   事故形态：task_1798396193931_7（dsh 车道）98 分钟只吐 348 字符的进度点，
+     *   靠这些字节把 idle 窗刷了个遍 —— 零交付的活占了车道近 2 小时。
+     */
+    const noteOutputActivity = (markFirstOutput = false, outputText: string | null = null): void => {
+      // —— 判据闸：进度点 / 纯标点 ⇒ 这段输出**没有信息量** ⇒ 不算活动（逐字不变的部分在闸后）。
+      if (outputText !== null && !hasInformativeOutput(outputText)) return;
       // 输出活动 = 静默的终点：先把上一段静默关账，再重启计时窗（@since task_1797208582527_41）。
       if (terminateReason === null && !processHasExited) lastOutputAt = Date.now();
       // 首 token 到了 ⇒ 冷启动宽限窗立即失效（@since task_1797483518554_3）。
@@ -3084,7 +3100,6 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           //   恒 false ⇒ 本段对它们是零变化钉子。识别函数是纯函数（识别失败当 false），
           //   这里每行至多问一次，诊断段复用同一个结论。
           const retryNotice = isRetryNotice(adapter, line, logger);
-          if (!retryNotice) noteOutputActivity(true);
           deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
           // —— 重试通知诊断（@since mission_1796622577507_9）——
           //   只在 jsonl 模式（逐行才有「通知」这一说）、只对 isRetryNotice 判真的行、每行至多一次。
@@ -3105,6 +3120,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           }
           const events = safeParse(adapter, line, logger, 'stdout', swallowedParse);
           parsedEventCount += events.length;
+          // —— 输出活动按**信息量**记（@since task_1798406627999_3）——
+          //   判据单源：这一行解析出来的内容（正文 / 工具名）剥掉标点后为空 ⇒ 只是进度点
+          //   ⇒ 不刷新活性锚、不重启 idle 窗（事故：task_1798396193931_7 靠 348 字符进度点续命近 2 小时）。
+          //   解析不出内容的那一行（banner / 裸文本）⇒ 回落原始行判（既有行为逐字不变）。
+          if (!retryNotice) noteOutputActivity(true, activityTextOf(events, line));
           for (const event of pumpEvents(events)) yield event;
           if (rateLimited) break; // 已杀树：不再往下读剩余输出
         }
@@ -3115,7 +3135,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         const chunks: string[] = [];
         for await (const line of stdoutLines) {
           sawStdoutOutput = true;
-          if (line.trim().length > 0) noteOutputActivity(true);
+          // —— 输出活动按**信息量**记（@since task_1798406627999_3）——
+          //   纯文本模式下这一行就是 worker 写出来的东西 ⇒ 直接按行判信息量：
+          //   只有进度点（`.` / `…` / 进度条）的那一行 ⇒ 不算输出活动（不刷新 idle 窗）。
+          if (line.trim().length > 0) noteOutputActivity(true, line);
           deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
           chunks.push(line);
         }
@@ -3979,6 +4002,37 @@ function safeParse(
     }
     return [];
   }
+}
+
+/**
+ * 一个输出块里「worker 说的话」—— **信息量判据只看这些**（@since task_1798406627999_3）。
+ *
+ * 口径：
+ *   - `message` 的正文、`tool_use` 的工具名、`tool_result` 的正文 ⇒ 拼成这一块的正文；
+ *   - 一条都没解析出来（banner / 厂商裸文本 / 不认识的事件类型）⇒ **回落到原始行**，
+ *     按纯文本判（此时这一行就是 worker 写出来的东西）。
+ *
+ * why 工具名也算内容：worker 在调工具就是在干活 —— 若只认 `message` 的正文，
+ *   「只调工具、不说话」的正常形态会被误判成没产出 ⇒ idle 窗误杀。**判据只排进度点，不排工作。**
+ */
+function activityTextOf(events: readonly TransportEvent[], rawLine: string): string {
+  let text = '';
+  for (const event of events) {
+    if (event.type === 'message') {
+      text += event.text;
+      continue;
+    }
+    if (event.type === 'tool_use') {
+      text += event.tool;
+      continue;
+    }
+    if (event.type === 'tool_result') {
+      text += event.text ?? event.tool ?? '';
+    }
+  }
+  // —— 解析不出任何内容 ⇒ 回落原始行（这一行本身就是 worker 写出来的字节）。
+  if (text.length === 0) return rawLine;
+  return text;
 }
 
 /** 把任意异常转成一句话。 */

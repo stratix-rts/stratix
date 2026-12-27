@@ -22,6 +22,11 @@
  *   - **只记 running + 非空 output**：运行中才有「还在产出」这回事；
  *     终态快照落的是失败原因 / 全文（不是产出的证据）⇒ 不记；
  *     运行中但 output 为空（首轮还没吐字 / 产出被清空）⇒ 不是输出活动 ⇒ 不记。
+ *   - **只记有信息量的 output**（@since task_1798406627999_3）：剥掉空白 / 纯标点与进度符
+ *     （`.` / `…` / 进度条）后为空 ⇒ 那不是「在产出」，只是进度噪声 ⇒ 不记
+ *     （判据单源：`app/services/cli-transport/output-informative`）。
+ *     事故形态（task_1798396193931_7 · dsh 车道）：98 分钟只吐 348 字符的进度点、零文件写入 ——
+ *     按旧口径那 348 字符会把「这条任务多久没产出」读成「刚出过声」⇒ 读面骗人。
  *   - 其余相位（queued / awaiting_approval / completed / failed …）一律不记。
  *
  * ============ 已知偏差（写在这儿，别让人误读）============
@@ -32,6 +37,8 @@
  *   - 有界：条目数上限 {@link TASK_OUTPUT_ACTIVITY_LEDGER_MAX_ENTRIES}，超限丢最久没观测到的
  *     （perf 硬约束：数据不许无限增长）。
  */
+
+import { hasInformativeOutput } from '../../app/services/cli-transport/output-informative';
 
 /** 台账条目上限（条）—— 任务数受契约上限钉死，此值是双保险。 */
 export const TASK_OUTPUT_ACTIVITY_LEDGER_MAX_ENTRIES = 512;
@@ -81,6 +88,9 @@ export function createTaskOutputActivityLedger(options?: {
       if (record.status !== 'running') return;
       // 运行中但没有产出 ⇒ 没有输出活动（首轮还没吐字 / 产出被清空）。
       if ((record.output ?? '').length === 0) return;
+      // —— 只有进度点 / 纯标点的产出**不是**输出活动（@since task_1798406627999_3）——
+      //   判据单源：app/services/cli-transport/output-informative（剥掉标点后为空 ⇒ 零信息量）。
+      if (!hasInformativeOutput(record.output)) return;
       // 重插一次 ⇒ 插入序即观测序（LRU 淘汰）。
       lastActivityByTask.delete(record.id);
       lastActivityByTask.set(record.id, now());
