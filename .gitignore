@@ -172,3 +172,4 @@ reports/release-acceptance/python-selftests-*
 # 副本缓存整目录（@since task_1798265281839_67）：物化副本统一镜像在此（含缓存内反向锚点
 #   src/app、src/core -> 主仓活树），对 git 整体隐形 ⇒ git status 恒净、WIP 快照零误收。
 /.dev-fallback/
+stratix-*.tgz
