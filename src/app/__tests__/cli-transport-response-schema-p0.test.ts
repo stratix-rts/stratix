@@ -48,9 +48,22 @@
  *      （help 实读 + schema 文件缺席时 codex 自报「读文件失败」的反证）⇒ codex 的 reviewer 口径
  *      **写死为严格 JSON 校验面**（不是「忘了做」）；真机回合的终局 JSON 在 `agent_message`
  *      正文里，严格 JSON 校验面直接可用（第⑲⑳例）。
+ *      （口径演进：mission_1798353012567_32 起，装配层补上 schema 文件生命周期面
+ *      ⇒ codex 也走 schema 面 —— 见下方第 11 条与 S4 段，第⑫⑱⑳例已随新合同改钉。）
+ * ── mission_1798353012567_32（S4：schema 文件生命周期面）追加 ──────────────
+ *  11. **codex 同走 schema 面**：`--output-schema <FILE>` 只吃文件路径 ⇒ 调用方层
+ *      （eval-optimize-agent 的 runAgent）spawn 前把生产合同落成临时文件传
+ *      responseSchemaPath —— 唯一临时目录 / 目录 0700 + 文件 0600 / settle 后删除 /
+ *      异常与拒收路径也清（helper = cli-transport/schema-file.ts；
+ *      adapter 与 transport 仍零 IO，既有接线语义零改动）（第㉒–㉔例）。
+ *  12. **判定扩展仍由声明驱动**：resolver = 「adapter 声明了接线（任一形态）」的函数
+ *      ——codex ⇒ schema 面；无 schema 旗标的执行体（kimi / opencode / openclaw /
+ *      dsh / minimax + custom / aider）判定不变、capability 门禁不变
+ *      （第㉑㉖例；helper 单测第㉕例）。
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import { AGENT_KINDS, type CharacterView } from '../../core/types';
@@ -64,6 +77,7 @@ import { createClaudeAdapter } from '../services/cli-transport/adapters/claude';
 import { createCodexAdapter } from '../services/cli-transport/adapters/codex';
 import { createKimiAdapter, parseKimiStreamJsonLine } from '../services/cli-transport/adapters/kimi';
 import { createCliTransport } from '../services/cli-transport/runtime';
+import { writeEvalReviewSchemaFile } from '../services/cli-transport/schema-file';
 import type {
   CliAdapter,
   SpawnOptions,
@@ -449,16 +463,21 @@ describe('S3 守卫（task_1797914438765_3）：生产调用方真传 schema / �
   // 一、reviewer 口径写死（判据只有一个：adapter 的接线声明）
   // ==========================================================================
 
-  test('⑫ reviewer 口径表逐 kind 钉死：claude-code ⇒ schema 面；其余六家 + 动态段 ⇒ 严格 JSON 校验面', () => {
-    // schema 面：唯一判据是 adapter 声明了 inline-schema 能力（不是手写白名单）。
+  test('⑫ reviewer 口径表逐 kind 钉死：claude-code / codex ⇒ schema 面；其余五家 + 动态段 ⇒ 严格 JSON 校验面', () => {
+    // schema 面判据（@since mission_1798353012567_32）：adapter 声明了接线（任一形态）——
+    //   claude-code = inline-schema（内联真传）；codex = file-path（调用方层落盘传路径）。
     expect(createClaudeAdapter({}).responseSchemaSupport).toEqual({
       flag: '--json-schema',
       form: 'inline-schema',
     });
+    expect(createCodexAdapter({}).responseSchemaSupport).toEqual({
+      flag: '--output-schema',
+      form: 'file-path',
+    });
     expect(resolveEvalOptimizeReviewSchemaMode('claude-code')).toBe('schema');
-    // 其余六家：codex 的旗标吃**文件路径**（本单口径不在生产路径落盘 schema 文件），
-    // 另外五家未接线 ⇒ 一律严格 JSON 校验面（不许两可）。
-    for (const kind of ['codex', 'kimi', 'opencode', 'openclaw', 'dsh', 'minimax'] as const) {
+    expect(resolveEvalOptimizeReviewSchemaMode('codex')).toBe('schema');
+    // 其余五家未接线 ⇒ 一律严格 JSON 校验面（不许两可）。
+    for (const kind of ['kimi', 'opencode', 'openclaw', 'dsh', 'minimax'] as const) {
       expect(resolveEvalOptimizeReviewSchemaMode(kind)).toBe('strict-json');
     }
     // 动态段（custom:<id> / aider）：不在内置注册表 ⇒ 按「未接线」处理。
@@ -615,8 +634,9 @@ describe('S3 守卫（task_1797914438765_3）：生产调用方真传 schema / �
   // ==========================================================================
 
   test('⑱ 口径判定是 adapter 声明的**函数**（手写白名单会漂移 ⇒ 红）；返回值只能是两个字面量之一', () => {
-    // 判据只有一条：绑定的 adapter 声明了 inline-schema 能力 ⇒ schema 面；否则 strict-json 面。
-    // 逐 kind 穷举「注册表里有的」+「注册表里没有的（动态段 / 排除名单）」——
+    // 判据只有一条（@since mission_1798353012567_32）：绑定的 adapter 声明了接线（任一形态
+    //   inline-schema / file-path）⇒ schema 面；未接线 ⇒ strict-json 面。
+    //   逐 kind 穷举「注册表里有的」+「注册表里没有的（动态段 / 排除名单）」——
     //   resolver 的输出必须与 adapter 声明**逐字一致**（不许第二处真相源）。
     const registryKinds = Object.keys(CLI_ADAPTER_FACTORIES);
     const probed: string[] = [...registryKinds, 'aider', 'custom:agent-1', 'aider-not-registered'];
@@ -625,14 +645,15 @@ describe('S3 守卫（task_1797914438765_3）：生产调用方真传 schema / �
         kind
       ];
       const support = factory ? adapterResponseSchemaSupport(factory({})) : null;
-      const expected = support?.form === 'inline-schema' ? 'schema' : 'strict-json';
+      const expected = support !== null ? 'schema' : 'strict-json';
       expect({ kind, mode: resolveEvalOptimizeReviewSchemaMode(kind) }).toEqual({ kind, mode: expected });
       // 返回值只可能是这两个字面量（不许第三态、不许 undefined）。
       expect(['schema', 'strict-json']).toContain(resolveEvalOptimizeReviewSchemaMode(kind));
     }
-    // 现状的两条分支各有主：claude-code 是唯一走 schema 面的内置 kind。
+    // 现状的两条分支各有主：claude-code（inline-schema）与 codex（file-path，装配层落盘）
+    //   走 schema 面；其余内置 kind 未接线 ⇒ strict-json 面。
     const schemaKinds = registryKinds.filter((kind) => resolveEvalOptimizeReviewSchemaMode(kind) === 'schema');
-    expect(schemaKinds).toEqual(['claude-code']);
+    expect(schemaKinds).toEqual(['claude-code', 'codex']);
   });
 
   test('⑲ codex 侧真机回合（0.179.0 · --output-schema）⇒ 终局 JSON 上送成 message，严格 JSON 校验面直接可用', async () => {
@@ -663,7 +684,7 @@ describe('S3 守卫（task_1797914438765_3）：生产调用方真传 schema / �
     expect(parsed.differences).toEqual([]);
   });
 
-  test('⑳ codex 口径写死：旗标形态 = file-path ⇒ reviewer 走严格 JSON 校验面（生产路径不传任何 schema）', async () => {
+  test('⑳ codex 口径（mission_1798353012567_32 起）：旗标形态 = file-path ⇒ reviewer 也走 schema 面，生产路径传落盘后的 responseSchemaPath', async () => {
     // 机器级依据（真机）：help 原文吃 <FILE>；schema 文件缺席时 codex 自己报「读文件失败」。
     const help = fs.readFileSync(path.join(CODEX_FIX_DIR, 'codex-0.179.0-exec-help.txt'), 'utf8');
     expect(help).toMatch(/--output-schema <FILE>/);
@@ -678,9 +699,9 @@ describe('S3 守卫（task_1797914438765_3）：生产调用方真传 schema / �
       flag: '--output-schema',
       form: 'file-path',
     });
-    // ⇒ 口径判定落在 strict-json 面（不是「忘了做」，是**写死的第二分支**）。
-    expect(resolveEvalOptimizeReviewSchemaMode('codex')).toBe('strict-json');
-    // ⇒ 生产路径不传 schema（内联与路径两个键都不存在 ⇒ argv 与接线前逐字相同）。
+    // ⇒ 口径判定落在 schema 面（装配层的落盘生命周期面已补齐 —— helper 见 schema-file.ts）。
+    expect(resolveEvalOptimizeReviewSchemaMode('codex')).toBe('schema');
+    // ⇒ 生产路径传**落盘后的文件路径**（内联键不出现；两项同传是契约错配 ⇒ runtime 会拒）。
     const spawns: Array<{ prompt: string; options?: SpawnOptions }> = [];
     const agent = createTaskEvalOptimizeAgent({
       resolveCharacter: (id) => (id === 'reviewer' ? reviewerCharacter('codex') : undefined),
@@ -703,6 +724,182 @@ describe('S3 守卫（task_1797914438765_3）：生产调用方真传 schema / �
     expect(result.decision).toBe('pass');
     expect(spawns).toHaveLength(1);
     expect(spawns[0]?.options?.responseSchema).toBeUndefined();
+    expect(typeof spawns[0]?.options?.responseSchemaPath).toBe('string');
+    expect(fs.existsSync(spawns[0]?.options?.responseSchemaPath ?? '')).toBe(false);
+    // adapter 装配面：落盘路径原样进 argv（adapter 零 IO，只拼字面量）。
+    const args = createCodexAdapter({}).buildArgs('hi', {
+      responseSchemaPath: spawns[0]?.options?.responseSchemaPath,
+    });
+    expect(args[args.indexOf('--output-schema') + 1]).toBe(spawns[0]?.options?.responseSchemaPath);
+  });
+});
+
+// ============================================================================
+// 五、S4（mission_1798353012567_32）：schema 文件生命周期面（codex ⇒ responseSchemaPath）
+// ============================================================================
+
+describe('S4 守卫（mission_1798353012567_32）：responseSchema 临时文件生命周期 / codex schema 面', () => {
+  // ==========================================================================
+  // 一、helper 单测（唯一临时目录 / 0600 / 幂等清理）
+  // ==========================================================================
+
+  test('㉕ writeEvalReviewSchemaFile：spawn 前写入、唯一临时目录、目录 0700 + 文件 0600、内容逐字、dispose 幂等', () => {
+    const file = writeEvalReviewSchemaFile(EVAL_OPTIMIZE_REVIEW_SCHEMA);
+    try {
+      // spawn 前：文件已在（同步写完才返回）。
+      expect(fs.existsSync(file.path)).toBe(true);
+      // 唯一临时目录：路径落在 os.tmpdir() 下、前缀隔离的独立目录里。
+      const directory = path.dirname(file.path);
+      expect(path.dirname(directory)).toBe(os.tmpdir());
+      expect(path.basename(directory)).toMatch(/^stratix-eval-review-schema-/);
+      // 权限：目录 0700、文件 0600（不给同机其它用户读）。
+      expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(file.path).mode & 0o777).toBe(0o600);
+      // 内容 = 生产合同逐字（pretty JSON + 尾换行）。
+      expect(fs.readFileSync(file.path, 'utf8')).toBe(`${JSON.stringify(EVAL_OPTIMIZE_REVIEW_SCHEMA, null, 2)}\n`);
+      // dispose 幂等：删一次没了，再删一次也不抛。
+      file.dispose();
+      expect(fs.existsSync(file.path)).toBe(false);
+      expect(fs.existsSync(directory)).toBe(false);
+      expect(() => file.dispose()).not.toThrow();
+    } finally {
+      file.dispose();
+    }
+  });
+
+  // ==========================================================================
+  // 二、codex reviewer 生产路径：argv 带 --output-schema <FILE> + settle 后文件已清
+  // ==========================================================================
+
+  test('㉒ codex reviewer：spawn 前落盘 ⇒ argv 逐字带 --output-schema <路径>；settle 后临时文件已清；内容 = 生产合同', async () => {
+    const spawned: Array<{ options?: SpawnOptions; schemaOnDiskAtSpawn: string | null }> = [];
+    const agent = createTaskEvalOptimizeAgent({
+      resolveCharacter: (id) => (id === 'reviewer' ? reviewerCharacter('codex') : undefined),
+      createTransport: () => ({
+        spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+          // spawn 前已写入：spawn 当下拿到的路径可直接读出生产合同（真读盘，不 mock fs）。
+          const schemaPath = options?.responseSchemaPath;
+          const schemaOnDiskAtSpawn =
+            typeof schemaPath === 'string' && fs.existsSync(schemaPath)
+              ? fs.readFileSync(schemaPath, 'utf8')
+              : null;
+          spawned.push({ options, schemaOnDiskAtSpawn });
+          return (async function *(): AsyncGenerator<TransportEvent> {
+            yield {
+              type: 'message',
+              text: JSON.stringify({ decision: 'pass', summary: 'codex schema 面', differences: [] }),
+            };
+            yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+          })();
+        },
+      }),
+    });
+
+    const result = await agent.review(reviewInput());
+
+    expect(result.decision).toBe('pass');
+    expect(spawned).toHaveLength(1);
+    const options = spawned[0]?.options;
+    const schemaPath = options?.responseSchemaPath as string;
+    // 两个 schema 键只传其一（inline 键不存在；path 键在）。
+    expect(options?.responseSchema).toBeUndefined();
+    expect(typeof schemaPath).toBe('string');
+    // spawn 前已写入且内容 = 生产合同（spawn 桩里读到的盘上内容）。
+    expect(spawned[0]?.schemaOnDiskAtSpawn).toBe(`${JSON.stringify(EVAL_OPTIMIZE_REVIEW_SCHEMA, null, 2)}\n`);
+    // adapter 真把它装进 argv（--output-schema <FILE>）。
+    const codexAdapter = createCodexAdapter({});
+    const args = codexAdapter.buildArgs('hi', { responseSchemaPath: schemaPath });
+    expect(args[args.indexOf('--output-schema') + 1]).toBe(schemaPath);
+    // settle（review 返回）后文件与目录都已清。
+    expect(fs.existsSync(schemaPath)).toBe(false);
+    expect(fs.existsSync(path.dirname(schemaPath))).toBe(false);
+  });
+
+  // ==========================================================================
+  // 三、异常 / 拒收路径也要清（错误面分流：transport 直接抛 vs 事件流 error）
+  // ==========================================================================
+
+  test('㉓ codex reviewer 异常路径：transport.spawn 直接抛错（门禁拒收形态）⇒ 临时文件也要清', async () => {
+    const agent = createTaskEvalOptimizeAgent({
+      resolveCharacter: (id) => (id === 'reviewer' ? reviewerCharacter('codex') : undefined),
+      createTransport: () => ({
+        spawn(): AsyncIterable<TransportEvent> {
+          // 门禁拒收在 runtime 里是**单条 error 事件**；「transport 直接抛错面」用抛错桩复刻
+          //   （runAgent 的 catch/finally 对两者都要兜住清理）。
+          throw new Error('capability_unsupported（stub）');
+        },
+      }),
+    });
+
+    await expect(agent.review(reviewInput())).rejects.toThrow(/capability_unsupported/);
+    // 异常路径：全局临时区不留任何本轮目录。
+    expect(
+      fs
+        .readdirSync(os.tmpdir())
+        .filter((name) => name.startsWith('stratix-eval-review-schema-'))
+    ).toEqual([]);
+  });
+
+  test('㉔ codex reviewer 拒收路径：事件流 error（CLI 非零退出）⇒ 同样清干净', async () => {
+    const agent = createTaskEvalOptimizeAgent({
+      resolveCharacter: (id) => (id === 'reviewer' ? reviewerCharacter('codex') : undefined),
+      createTransport: () => ({
+        spawn(): AsyncIterable<TransportEvent> {
+          return (async function *(): AsyncGenerator<TransportEvent> {
+            yield { type: 'done', exitCode: 2, text: null, sessionId: null };
+          })();
+        },
+      }),
+    });
+
+    await expect(agent.review(reviewInput())).rejects.toThrow('CLI 非零退出：2');
+    expect(
+      fs
+        .readdirSync(os.tmpdir())
+        .filter((name) => name.startsWith('stratix-eval-review-schema-'))
+    ).toEqual([]);
+  });
+
+  // ==========================================================================
+  // 四、无 schema 旗标的执行体：判定不变、capability 门禁不变
+  // ==========================================================================
+
+  test('㉖ dsh reviewer：未接线 ⇒ 判定 strict-json、生产路径零 schema 键、capability 门禁照旧拒收', async () => {
+    // 判定不变（S3 既有口径）。
+    expect(resolveEvalOptimizeReviewSchemaMode('dsh')).toBe('strict-json');
+    const spawns: Array<{ prompt: string; options?: SpawnOptions }> = [];
+    const agent = createTaskEvalOptimizeAgent({
+      resolveCharacter: (id) => (id === 'reviewer' ? reviewerCharacter('dsh') : undefined),
+      createTransport: () => ({
+        spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+          spawns.push({ prompt, options });
+          return (async function *(): AsyncGenerator<TransportEvent> {
+            yield {
+              type: 'message',
+              text: JSON.stringify({ decision: 'pass', summary: '守卫齐了', differences: [] }),
+            };
+            yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+          })();
+        },
+      }),
+    });
+
+    const result = await agent.review(reviewInput());
+
+    expect(result.decision).toBe('pass');
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]?.options?.responseSchema).toBeUndefined();
     expect(spawns[0]?.options?.responseSchemaPath).toBeUndefined();
+    // capability 门禁照旧（未接线 + 调用方硬要 schema ⇒ 单条 error，工厂零调用）。
+    const fake = createFakeProcessFactory({ stdout: [] });
+    const transport = createCliTransport(stubAdapter(), { factory: fake.factory });
+    const events = await collect(transport.spawn('hi', { responseSchemaPath: '/tmp/x.json' }));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'error',
+      code: 'cli_error',
+      adapterCapability: 'capability_unsupported',
+    });
+    expect(fake.calls).toEqual([]);
   });
 });

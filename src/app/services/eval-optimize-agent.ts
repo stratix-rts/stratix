@@ -7,6 +7,14 @@
  *   「schema 面」（绑定的 CLI adapter 声明 inline-schema 能力 ⇒ 生产路径真传
  *   SpawnOptions.responseSchema）或「严格 JSON 校验面」（其余 adapter：不传 schema，
  *   靠本地严格校验 + 修复轮兜底）。判据与决策点只有一个（resolveEvalOptimizeReviewSchemaMode）。
+ * mission_1798353012567_32（schema 文件生命周期面）：codex 的 `--output-schema <FILE>`
+ *   只吃**文件路径**（0.179.0 help 实读）⇒ schema 面扩成两种装配形态 ——
+ *   inline-schema（claude）⇒ 内联真传；file-path（codex）⇒ 调用方层把
+ *   SpawnOptions.responseSchema 落成临时文件传 responseSchemaPath
+ *   （spawn 前写入、settle/cleanup 后删除、异常与拒收路径也清；helper 见
+ *   cli-transport/schema-file.ts）。adapter 仍零 IO，既有接线语义零改动；
+ *   判定仍由 adapter 接线声明驱动（不手写白名单）；无 schema 旗标的执行体
+ *   （kimi / opencode / openclaw / dsh / minimax + custom）判定与 capability 门禁零变化。
  */
 
 import type { CharacterView } from '../../core/types';
@@ -28,6 +36,10 @@ import {
   type EvalOptimizeReviewRepair,
   type EvalOptimizeReviewer,
 } from './eval-optimize-loop';
+import {
+  writeEvalReviewSchemaFile,
+  type ReviewSchemaFile,
+} from './cli-transport/schema-file';
 import type { TaskTransportFactory } from './task-service';
 import { renderWorkerContext } from './worker-context';
 
@@ -102,13 +114,18 @@ function reviewSchemaSupportOf(
 /**
  * reviewer 的 schema 口径判据（@since task_1797914438765_3 · S3）—— **唯一的决策点**。
  *
- * 判据：绑定的 CLI adapter 声明了 **inline-schema** 能力 ⇒ `schema` 面；否则 ⇒ `strict-json` 面。
- * why 只认 inline-schema：codex 的 `--output-schema <FILE>` 吃**文件路径**，要让它走 schema 面
- *   就得在生产路径落盘 schema 文件（新的临时文件生命周期面）—— 本单不做（另立单）。
- *   其余五家（kimi / opencode / openclaw / dsh / minimax）与动态段（custom / aider）未接线 ⇒ strict-json。
+ * 判据：绑定的 CLI adapter 声明了 schema 旗标接线（inline-schema **或** file-path）⇒ `schema` 面；
+ *   **未接线 ⇒ `strict-json` 面**。
+ * why file-path 也算 schema 面（@since mission_1798353012567_32）：codex 的
+ *   `--output-schema <FILE>` 吃文件路径（0.179.0 help 实读），装配层现在有真实的落盘
+ *   生命周期面（cli-transport/schema-file.ts：spawn 前写入 / settle 后删除 / 异常与
+ *   拒收路径也清）⇒ codex 与 claude 同走 schema 面，只是装配形态不同（内联 vs 落盘传路径）。
+ * 判定仍由 adapter 接线声明驱动（`reviewSchemaSupportOf` 读 `responseSchemaSupport.form`），
+ *   不手写白名单。无 schema 旗标的执行体（kimi / opencode / openclaw / dsh / minimax）
+ *   与动态段（custom / aider）仍未接线 ⇒ 判定不变、capability 门禁不变。
  */
 export function resolveEvalOptimizeReviewSchemaMode(agentKind: string): EvalOptimizeReviewSchemaMode {
-  return reviewSchemaSupportOf(agentKind)?.form === 'inline-schema' ? 'schema' : 'strict-json';
+  return reviewSchemaSupportOf(agentKind) !== null ? 'schema' : 'strict-json';
 }
 
 /** task_251：有界化原输出（敏感原文按既有 bounded 口径截断）。 */
@@ -365,12 +382,25 @@ export function createTaskEvalOptimizeAgent(
     if (!character) throw new Error(`找不到自循环角色：${characterId}`);
     if (!character.agentKind) throw new Error(`自循环角色未绑定 CLI agent：${characterId}`);
     const transport = options.createTransport(character.agentKind);
-    // reviewer 的 schema 口径（写死的单一决策点，@since task_1797914438765_3 · S3）：
-    //   绑定的 adapter 声明 inline-schema 能力 ⇒ schema 面（真传 responseSchema）；
-    //   否则 ⇒ strict-json 面（不传 schema，靠本地严格校验 + 修复轮）。
+    // reviewer 的 schema 口径（写死的单一决策点，@since task_1797914438765_3 · S3；
+    //   @since mission_1798353012567_32 扩成两种装配形态）：
+    //   绑定的 adapter 声明了 schema 旗标接线 ⇒ schema 面（inline-schema 真传 responseSchema、
+    //   file-path 落盘传 responseSchemaPath）；未接线 ⇒ strict-json 面（不传 schema，
+    //   靠本地严格校验 + 修复轮）。
     const schemaMode = wantsReviewSchema
       ? resolveEvalOptimizeReviewSchemaMode(character.agentKind)
       : null;
+    // mission_1798353012567_32：file-path 形态的落盘装配（codex ⇒ responseSchemaPath）。
+    //   生命周期面：spawn 前写入（唯一临时目录、目录 0700 + 文件 0600）⇒ settle/cleanup
+    //   后删除；异常与拒收路径也要清 ⇒ try/finally 包住整条 spawn 链（spawn 抛错、
+    //   transport 直接抛错面、事件流 error / 非零退出，只要离开 spawn 链就 dispose）。
+    //   inline-schema 形态（claude）不落盘；strict-json 面 / 实现者 ⇒ 两个 schema 键都
+    //   不存在 ⇒ argv 与接线前逐字相同（增强缺席 = 零行为变更）。
+    const schemaFile: ReviewSchemaFile | null =
+      schemaMode === 'schema'
+      && reviewSchemaSupportOf(character.agentKind)?.form === 'file-path'
+        ? writeEvalReviewSchemaFile(EVAL_OPTIMIZE_REVIEW_SCHEMA)
+        : null;
     const spawnOptions: SpawnOptions = {
       // task_209：会话凭据由 loop 按「同一 task 上一轮实现者会话 id」显式传入；
       // 首轮 / 跨 task、loop / reviewer 一律 null，这里不做任何按 characterId 的跨任务复用。
@@ -379,9 +409,15 @@ export function createTaskEvalOptimizeAgent(
       timeoutMs: phase.remainingMs,
       ...(phase.remainingOutputEvents !== null ? { maxOutputEvents: phase.remainingOutputEvents } : {}),
       cwd,
-      // schema 面：生产路径**第一次**真传 SpawnOptions.responseSchema（此前零生产调用方传过）。
+      // schema 面（inline-schema 形态，claude）：生产路径真传 SpawnOptions.responseSchema。
       //   strict-json 面 / 实现者 ⇒ 这个键**不存在** ⇒ argv 与接线前逐字相同。
-      ...(schemaMode === 'schema' ? { responseSchema: EVAL_OPTIMIZE_REVIEW_SCHEMA } : {}),
+      ...(schemaMode === 'schema' && schemaFile === null
+        ? { responseSchema: EVAL_OPTIMIZE_REVIEW_SCHEMA }
+        : {}),
+      // schema 面（file-path 形态，codex）：调用方层落盘后传路径 —— adapter 仍零 IO，
+      //   只把路径原样拼进 `--output-schema <FILE>`。同一时刻只传一个键（两项同传是
+      //   契约错配 ⇒ runtime 拒收）。
+      ...(schemaFile !== null ? { responseSchemaPath: schemaFile.path } : {}),
     };
     let text = '';
     const messages: string[] = [];
@@ -389,26 +425,33 @@ export function createTaskEvalOptimizeAgent(
     let outputEvents = 0;
     const usage = (): AgentRunResult['usage'] => ({ outputEvents, costUnits: 0 });
     try {
-      for await (const event of transport.spawn(characterPrompt(character, instruction, contextBlock), spawnOptions)) {
-        if (event.type !== 'done') outputEvents += 1;
-        if (event.type === 'message') {
-          text += event.text;
-          messages.push(event.text);
+      try {
+        for await (const event of transport.spawn(characterPrompt(character, instruction, contextBlock), spawnOptions)) {
+          if (event.type !== 'done') outputEvents += 1;
+          if (event.type === 'message') {
+            text += event.text;
+            messages.push(event.text);
+          }
+          // task_209：session / done.sessionId 的真实会话 id 原样收集，作为该轮实现者会话凭据；
+          // done.sessionId 是收尾值，优先于流中的 session 事件。
+          if (event.type === 'session' && event.sessionId.trim()) capturedSessionId = event.sessionId.trim();
+          if (event.type === 'done' && event.sessionId?.trim()) capturedSessionId = event.sessionId.trim();
+          if (event.type === 'error') throw new AgentRunError(event.message, event.code, usage());
+          if (event.type === 'done' && event.exitCode !== 0) {
+            throw new AgentRunError(`CLI 非零退出：${event.exitCode}`, 'nonzero_exit', usage());
+          }
         }
-        // task_209：session / done.sessionId 的真实会话 id 原样收集，作为该轮实现者会话凭据；
-        // done.sessionId 是收尾值，优先于流中的 session 事件。
-        if (event.type === 'session' && event.sessionId.trim()) capturedSessionId = event.sessionId.trim();
-        if (event.type === 'done' && event.sessionId?.trim()) capturedSessionId = event.sessionId.trim();
-        if (event.type === 'error') throw new AgentRunError(event.message, event.code, usage());
-        if (event.type === 'done' && event.exitCode !== 0) {
-          throw new AgentRunError(`CLI 非零退出：${event.exitCode}`, 'nonzero_exit', usage());
-        }
+      } catch (error) {
+        if (error instanceof AgentRunError) throw error;
+        throw new AgentRunError(error instanceof Error ? error.message : String(error), 'cli_error', usage());
       }
-    } catch (error) {
-      if (error instanceof AgentRunError) throw error;
-      throw new AgentRunError(error instanceof Error ? error.message : String(error), 'cli_error', usage());
+      return { text, messages, schemaMode, sessionId: capturedSessionId, usage: usage() };
+    } finally {
+      // mission_1798353012567_32 · 生命周期收口：settle/cleanup 后删除（幂等）——
+      //   成功、事件流 error / 非零退出、spawn 抛错、transport 直接抛错面（如门禁拒收），
+      //   只要离开 spawn 链就整树清盘，临时 schema 文件绝不跨轮残留。
+      schemaFile?.dispose();
     }
-    return { text, messages, schemaMode, sessionId: capturedSessionId, usage: usage() };
   };
 
   return {
