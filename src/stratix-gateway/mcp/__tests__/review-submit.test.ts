@@ -144,6 +144,7 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
     //   task_1798423742012_33 再追加 team 域一件（team_wizard 36.6）⇒ 段尾再后移一位；
     //   task_1798433676158_24 再追加 S2a 四域工具（37 / 37.1 / 37.2 / 37.3）⇒ 段尾再后移四位；
     //   task_1798435694482_36 再追加 S2b 七域工具（37.4–37.91，清单末位）⇒ 段尾再后移七位。
+    //   task_1798436504035_39 再追加 S2c 七域工具（38–38.6）⇒ 段尾再后移七位。
     expect(names.indexOf('stratix_review_submit')).toBe(names.length - 30);
     expect(names.slice(-29)).toEqual([
       'stratix_goal_get',
@@ -175,6 +176,13 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
       'stratix_executor', // task_1798435694482_36（S2b：executor 域工具，排序位 37.8）
       'stratix_dispatch', // task_1798435694482_36（S2b：dispatch 域工具，排序位 37.9）
       'stratix_program', // task_1798435694482_36（S2b：program 域工具，排序位 37.91，清单末位）
+      'stratix_team', // task_1798436504035_39（S2c：team 域工具，排序位 38）
+      'stratix_context', // S2c：context 域工具，排序位 38.1
+      'stratix_field', // S2c：field 域工具，排序位 38.2
+      'stratix_ledger', // S2c：ledger 域工具，排序位 38.3
+      'stratix_governance', // S2c：governance 域工具，排序位 38.4
+      'stratix_vision', // S2c：vision 域工具，排序位 38.5
+      'stratix_label', // S2c：label 域工具，排序位 38.6，清单末位
     ]);
     expect(reviewSubmitTool.order).toBe(29.93);
     expect(reviewSubmitTool.domain).toBe('task');

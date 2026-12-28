@@ -161,6 +161,13 @@ describe('MCP 工具注册表', () => {
       'stratix_executor', //                 §2.89（task_1798435694482_36 · S2b：executor 域工具 —— action 分发到执行体上架两件 + stratix_capability_get，排序位 37.8）
       'stratix_dispatch', //                 §2.90（task_1798435694482_36 · S2b：dispatch 域工具 —— action 分发到 dispatch_policy 两件，排序位 37.9）
       'stratix_program', //                  §2.91（task_1798435694482_36 · S2b：program 域工具 —— action 分发到 program 三件，排序位 37.91，清单末位）
+      'stratix_team', //                  §2.85（S2c：team 域工具，排序位 38）
+      'stratix_context', //               §2.86（S2c：context 域工具，排序位 38.1）
+      'stratix_field', //                 §2.87（S2c：field 域工具，排序位 38.2）
+      'stratix_ledger', //                §2.88（S2c：ledger 域工具，排序位 38.3）
+      'stratix_governance', //            §2.89（S2c：governance 域工具，排序位 38.4）
+      'stratix_vision', //                §2.90（S2c：vision 域工具，排序位 38.5）
+      'stratix_label', //                 §2.91（S2c：label 域工具，排序位 38.6，清单末位）
     ]);
   });
 

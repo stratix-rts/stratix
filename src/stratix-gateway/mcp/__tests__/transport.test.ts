@@ -178,6 +178,13 @@ describe('MCP 传输层', () => {
       'stratix_executor', // task_1798435694482_36（S2b：executor 域工具，排序位 37.8）
       'stratix_dispatch', // task_1798435694482_36（S2b：dispatch 域工具，排序位 37.9）
       'stratix_program', // task_1798435694482_36（S2b：program 域工具，排序位 37.91，清单末位）
+      'stratix_team', // task_1798436504035_39（S2c：team 域工具，排序位 38）
+      'stratix_context', // S2c：context 域工具，排序位 38.1
+      'stratix_field', // S2c：field 域工具，排序位 38.2
+      'stratix_ledger', // S2c：ledger 域工具，排序位 38.3
+      'stratix_governance', // S2c：governance 域工具，排序位 38.4
+      'stratix_vision', // S2c：vision 域工具，排序位 38.5
+      'stratix_label', // S2c：label 域工具，排序位 38.6，清单末位
     ]);
   });
 

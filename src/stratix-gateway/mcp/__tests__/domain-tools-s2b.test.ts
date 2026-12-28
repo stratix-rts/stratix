@@ -82,6 +82,10 @@ const S2B_NAMES = [
   'stratix_program',
 ] as const;
 const S2A_NAMES = ['stratix_mission', 'stratix_task', 'stratix_pipeline', 'stratix_goal'] as const;
+const S2C_NAMES = [
+  'stratix_team', 'stratix_context', 'stratix_field', 'stratix_ledger',
+  'stratix_governance', 'stratix_vision', 'stratix_label',
+] as const;
 
 /** 会话管理器的确定性 id：`session_<kind>_<now>_<seq>`（夹具把 now 钉死、首条会话 seq=1）。 */
 const PEER_SESSION_ID = `session_peer_chat_${FIXED_AT}_1`;
@@ -347,7 +351,7 @@ describe('S2b 域工具 · 可见面（tools/list）', () => {
     expect(names).toHaveLength(87 + 5 + S2B_NAMES.length);
   });
 
-  it('副驾白名单含七域工具（67 → 74）；worker 白名单一件都不含（worker 永不接触编排面域工具）', async () => {
+  it('副驾白名单含七域工具（S2b 七件全部在列）；worker 白名单一件都不含（worker 永不接触编排面域工具）', async () => {
     for (const name of S2B_NAMES) expect(ATLAS_COPILOT_MCP_TOOL_NAMES).toContain(name);
     const workerNames = await listToolNames(createWorkerMcpServer(sharedHost));
     for (const name of S2B_NAMES) {
@@ -356,13 +360,13 @@ describe('S2b 域工具 · 可见面（tools/list）', () => {
     }
     const copilotNames = await listToolNames(createAtlasCopilotMcpServer(sharedHost));
     for (const name of S2B_NAMES) expect(copilotNames).toContain(name);
-    expect(copilotNames).toHaveLength(74);
+    expect(copilotNames).toHaveLength(81);
   });
 
-  it('DEFAULT_MCP_TOOLS 恰好追加七件（87 → 94）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序（S2a 四件在前）', () => {
-    expect(DEFAULT_MCP_TOOLS.length).toBe(94);
-    expect(DOMAIN_MCP_TOOLS.map((tool) => tool.name)).toEqual([...S2A_NAMES, ...S2B_NAMES]);
-    expect(Object.keys(DOMAIN_ROUTES_BY_TOOL)).toEqual([...S2A_NAMES, ...S2B_NAMES]);
+  it('DEFAULT_MCP_TOOLS 含七域工具（S2b 与 S2c 并行批合并后注册 101 件）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序（S2a 四件在前）', () => {
+    expect(DEFAULT_MCP_TOOLS.length).toBe(101);
+    expect(DOMAIN_MCP_TOOLS.map((tool) => tool.name)).toEqual([...S2A_NAMES, ...S2B_NAMES, ...S2C_NAMES]);
+    expect(Object.keys(DOMAIN_ROUTES_BY_TOOL)).toEqual([...S2A_NAMES, ...S2B_NAMES, ...S2C_NAMES]);
     for (const tool of DOMAIN_MCP_TOOLS.slice(4)) expect(tool.order).toBeGreaterThanOrEqual(37.4);
   });
 });

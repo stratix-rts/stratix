@@ -77,6 +77,15 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   // program 域（registry 实况：create 回执顶层是 program 视图 + next，**没有** program_id 键 ——
   //   主键在嵌套的 program.id（task_1798435694482_36 S2b 核对实况后改指嵌套源，见 KEY_SOURCES）；
   //   advance 回执顶层 program_id）。
+  // S2c team 域：建队回执顶层 mission_id；roster 建档 / 改档回执顶层 character_id。
+  'team.bootstrap': 'missionId',
+  'team.create': 'missionId',
+  'team.wizard': 'missionId',
+  'team.roster_create': 'characterId',
+  'team.roster_edit': 'characterId',
+  // S2c governance 域：评审提交回执顶层 task_id；自循环确认回执顶层 loop_id。
+  'governance.review_submit': 'taskId',
+  'governance.eval_confirm': 'evalId',
   'program.create': 'programId',
   'program.advance': 'programId',
   // goal 域（registry 实况：verbs get/propose/advance；propose/advance 回执顶层是 task_id，
@@ -139,6 +148,11 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   //   task_1798435694482_36（S2b）按回执实况改指嵌套源 program.id。advance 顶层有 program_id，不动。
   'program.create': { source: 'nested', path: ['program', 'id'] },
   'program.advance': { source: 'snake', key: 'program_id' },
+  ...domainKeySources('team', 'mission_id', ['bootstrap', 'create', 'wizard']),
+  ...domainKeySources('team', 'character_id', ['roster_create', 'roster_edit']),
+  'governance.review_submit': { source: 'snake', key: 'task_id' },
+  'governance.eval_confirm': { source: 'snake', key: 'loop_id' },
+  ...domainKeySources('program', 'program_id', ['create', 'advance']),
   'session.interrupt': { source: 'snake', key: 'session_id' },
   'session.resume': { source: 'snake', key: 'session_id' },
   'session.fork': { source: 'snake', key: 'session_id' },

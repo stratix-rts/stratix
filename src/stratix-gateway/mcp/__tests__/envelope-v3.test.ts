@@ -31,6 +31,7 @@ import { MCP_ERROR_CATALOG, type McpErrorPayload } from '../envelope';
 import { createMcpServer, DEFAULT_MCP_TOOLS } from '../server';
 import { buildToolRegistry } from '../registry';
 import { DOMAIN_ROUTES_BY_TOOL, isDomainTool } from '../tools/domain';
+import { DOMAIN_ROUTES_BY_TOOL } from '../tools/domain';
 import type { McpHost, ToolCallResult } from '../types';
 
 function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
@@ -214,9 +215,12 @@ describe('v3 信封层 · 注册表相干性（桥接表 ⊆ registry 实况，�
 
   it('桥接表的每个「域.动词」都是 registry 里真实注册的动作（不立假契约）', () => {
     const registered = new Set(
-      DEFAULT_MCP_TOOLS.map((tool) => resolveV3DomainAction(tool)).filter(
-        (action): action is string => action !== null
-      )
+      DEFAULT_MCP_TOOLS.flatMap((tool) => {
+        const domainRoutes = DOMAIN_ROUTES_BY_TOOL[tool.name];
+        if (domainRoutes && tool.domain) return Object.keys(domainRoutes).map((action) => `${tool.domain}.${action}`);
+        const action = resolveV3DomainAction(tool);
+        return action === null ? [] : [action];
+      })
     );
     // 域工具的动词是运行期的 action 入参（S2a task_1798433676158_24 / S2b task_1798435694482_36）：
     //   「域.动作」按它的 action 枚举逐个解析进集合（delivery.merge 这类只在域工具 action 面上存在的动作由此入集）。

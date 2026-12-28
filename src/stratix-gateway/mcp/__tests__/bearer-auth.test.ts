@@ -109,6 +109,7 @@ describe('MCP 端点鉴权 · 未配置 token（行为与现状逐字一致）',
   });
 
   it('POST tools/list 不带头 → 200 且九十四件（默认无豁免一说 —— 根本没有门；83 件逐动作工具 + S2a 四域工具 + S2b 七域工具）', async () => {
+  it('POST tools/list 不带头 → 200 且九十四件（默认无豁免一说 —— 根本没有门；83 件逐动作工具 + 11 件域工具）', async () => {
     const response = await post(url, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     expect(response.status).toBe(200);
     const body = (await response.json()) as { result: { tools: unknown[] } };

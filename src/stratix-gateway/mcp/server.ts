@@ -202,13 +202,17 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   teamCreateTool, //      §2.74（task_1797772802273_4：team 域新开 —— 一句话建队服务端工具面，排序位 36 排在末段）
   teamBootstrapTool, //   §2.78（task_1798260696683_40：一句话建队向导的一键入口 —— 组合队形 + 自循环护栏 + 建队事件流，排序位 36.5）
   teamWizardTool, //       §2.80（task_1798423742012_33：一句话建队向导的行业模板入口 —— 关键词选行业模板 + 定死 1+2+1 队形 + 硬编码护栏 + 目标层 program，排序位 36.6）
-  ...DOMAIN_MCP_TOOLS, // §2.81–§2.84（task_1798433676158_24 · S2a 域工具化第一批：mission / task / pipeline / goal 四域工具 ——
+  ...DOMAIN_MCP_TOOLS, // §2.81 起（S2a 四域 + task_1798436504035_39 · S2c 七域：
+  //                        team / context / field / ledger / governance / vision / label；
   //                        action 参数分发到上列旧面工具，旧工具一个不删、行为逐字不变（新旧并存金丝雀）；
   //                        排序位 37 / 37.1 / 37.2 / 37.3 追加在清单末位，既有工具位次不动）
   //                        §2.85–§2.91（task_1798435694482_36 · S2b 域工具化第二批：session / driver / delivery /
   //                        release / executor / dispatch / program 七域工具 —— 同一装配框架，action 分发到上列旧面
   //                        工具 + 组合根自装的执行体上架两件（stratix_executor_probe / _verify）；排序位 37.4–37.91
   //                        追加在 S2a 四件之后，清单末位；旧工具一个不删）
+  //                        §2.92–§2.98（task_1798436504035_39 · S2c 域工具化第三批：team / context / field /
+  //                        ledger / governance / vision / label 七域工具 —— 同一装配框架；排序位 38–38.6；
+  //                        旧工具一个不删）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {

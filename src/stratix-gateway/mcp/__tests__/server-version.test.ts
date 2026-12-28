@@ -103,6 +103,7 @@ describe('world_snapshot 的 server 段（挂 / 不挂端口）', () => {
 
 describe('版本面事实（注册表 / 结果面唯一性）', () => {
   it('toolCount 的取值来源恒等注册表件数（九十四件：83 件逐动作工具 + S2a 四域工具 + S2b 七域工具）', () => {
+  it('toolCount 的取值来源恒等注册表件数（九十四件：83 件逐动作工具 + 11 件域工具）', () => {
     expect(buildToolRegistry(DEFAULT_MCP_TOOLS).size).toBe(94);
   });
 

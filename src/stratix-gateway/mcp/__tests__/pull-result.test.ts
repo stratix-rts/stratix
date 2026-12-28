@@ -185,6 +185,8 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     //   排序位 37 / 37.1 / 37.2 / 37.3）⇒ 收尾段再往后挪四位，段内相对次序不变；
     //   task_1798435694482_36 再在清单末位追加 S2b 七域工具（stratix_session / stratix_driver / stratix_delivery /
     //   stratix_release / stratix_executor / stratix_dispatch / stratix_program，排序位 37.4–37.91）⇒ 收尾段再往后挪七位。
+    //   排序位 37 / 37.1 / 37.2 / 37.3）⇒ 收尾段再往后挪四位，段内相对次序不变。
+    //   task_1798436504035_39 再追加 S2c 七域工具（38–38.6）⇒ 再后移七位。
     expect(names.slice(-34)).toEqual([
       'stratix_task_heartbeat',
       'stratix_task_complete',
@@ -220,6 +222,13 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
       'stratix_executor', //           §2.89（task_1798435694482_36 · S2b）：executor 域工具，排序位 37.8
       'stratix_dispatch', //           §2.90（task_1798435694482_36 · S2b）：dispatch 域工具，排序位 37.9
       'stratix_program', //            §2.91（task_1798435694482_36 · S2b）：program 域工具，排序位 37.91，清单末位
+      'stratix_team', //            §2.85（S2c）：team 域工具，排序位 38
+      'stratix_context', //         §2.86（S2c）：context 域工具，排序位 38.1
+      'stratix_field', //           §2.87（S2c）：field 域工具，排序位 38.2
+      'stratix_ledger', //          §2.88（S2c）：ledger 域工具，排序位 38.3
+      'stratix_governance', //      §2.89（S2c）：governance 域工具，排序位 38.4
+      'stratix_vision', //          §2.90（S2c）：vision 域工具，排序位 38.5
+      'stratix_label', //           §2.91（S2c）：label 域工具，排序位 38.6，清单末位
     ]);
     // 位次是 JS 数：29.10 就是 29.1（会排到 29.2 之前）⇒ 29.9 之后用 29.91 / 29.92。
     expect([taskCompleteTool.order, taskFailTool.order, taskQuestionTool.order]).toEqual([29.9, 29.91, 29.92]);
