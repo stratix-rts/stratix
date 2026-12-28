@@ -232,6 +232,59 @@
 - **留痕可复算纪律不变**：真放行的检查点必须带「任务 id ↔ commit」（交付末端提交，是
   `origin/master` 的祖先 ⇒ 事后可复算）—— 一条都点不出来却自称「已并回」，就是本轮修掉的形状。
 
+**R6 增补（@since task_1798418256307_41 · docs 线交付的血统基线表）**：
+
+docs 线 = stratix **同仓**的长期分支 `docs/product-atlas`（文档单经 `target_repo=docs` 派单，worktree 从该
+分支 tip 拉起，交付并回该分支而**不并回 master**）。只拿 `origin/master` 判它，会把每条文档交付都误报成
+「未并回」（实证 task_1798415779431_24 的文档提交 `7bde9743` 已在 docs/product-atlas 血统上，编组恒停待复核）。
+
+- **基线表是判据单源**：`src/core/dispatch/target-repo.ts` 的 `DELIVERY_LINEAGE_BASELINE_REFS`
+  = `origin/master` ∪ `origin/docs/product-atlas`；一条交付 head 是**任一**基线的祖先 ⇒ 已并回它那条线。
+  mission 守门探针（`src/app/services/task-service.ts` 的 `createGitDeliveryLineageProbe`）与
+  needs_you / 未并回清单的布尔探针（`src/app/services/delivery-lineage-node.ts`）问同一张表。
+- **结论词多一值**：`ancestor-docs-line`（head 是 `origin/docs/product-atlas` 的祖先）—— 与 `ancestor`
+  **同等放行**（进 `onMaster`），但条目带 `lineageRef` 点名是哪条线：审计串写
+  「任务 X 的交付 commit Y（origin/docs/product-atlas 血统）」，不把 docs 线交付说成「在 master 上」；
+  自动关单 detail 点名「其中 N 条按 docs 线血统放行」。R5 的兜底证据门把带 `lineageRef` 的条目**算证据**
+  （锚点是 `origin/docs/product-atlas` 的祖先链，可复算性与 master 那条同宽）。
+- **「推上远端才算并回」不变**：docs 线本地合并后未 push ⇒ 仍判 `off-master`，与 `origin/master` 同宽；
+  触发时机仍是读面惰性重评（推完之后父会话第一次查状态）。
+- **没配 docs 线的部署**：`origin/docs/product-atlas` 引用解不出来 ⇒ 该基线不参与、不告警 ——
+  结论与引入前逐字相同（「没有这条线」≠「判不了」）；任一基线**判不了** ⇒ `unknown`，不猜、不关。
+- **纯报告豁免道一字不动**：主仓战报（`reports/weak-model/**`）照旧走纯报告豁免 / 本就在 master 血统。
+
+## docs 线承接：target_repo=docs 的受理、归属与合并落点（task_1798418256307_41）
+
+派单面 `target_repo` 的第三值 `docs`（词表单源 `src/core/dispatch/target-repo.ts`；派单脚本
+`scripts/stratix-dispatch.py --target-repo docs` 与 MCP `stratix_task_assign` 的 `workspace.target_repo=docs`
+同源）。与 world 线的差异别抹平：world = **另一份仓**（projectRegistry 直登的检出）；docs = **同仓分支线**。
+
+- **受理面**（`src/stratix-gateway/mcp/tools/task.ts`）：`target_repo=docs` 且没给 `base_ref`（也没续 WIP）
+  ⇒ 基点钉 `docs/product-atlas`（缺省 HEAD 是 master 系的，不钉就把文档单切在代码基线上）；显式
+  `base_ref` / 续 WIP 基点都优先。派单脚本按自己的口径缺省发 `origin/docs/product-atlas`，基线漂移警告
+  对 docs 线改对照本地 `docs/product-atlas`。
+- **归属判据**（`src/stratix-gateway/service/repo-ownership.ts` 的 `validateOwnershipAgainstTarget`）是
+  **否定式**：拆仓清单（`scripts/repo-split/manifest.json`）只列 `src/` 代码面、没有 docs 归属词 ⇒ 清单
+  **列到**的路径（精确命中 / 前缀盖住，不分纯与混合）一条不受理、`invalid_arguments` 零副作用拒收（文案含
+  仓归属与改派建议）；清单**之外**的文档面（`docs/**`、`reports/**` 等）放行；清单判不了 ⇒ fail-open 留痕
+  （与 server / world 同宽）。world 线「混合前缀不判死」的宽口径**不**套给 docs 线（迁移期两仓都要承接的
+  是代码，文档线不承接任何代码）。
+- **worktree 物化**走既有 `task-workspace-lifecycle-node.ts` 的 `prepare`（零新代码）：派单根 = 主仓，
+  `git worktree add -b stratix/task_<id> <dataDir>/task-workspaces/<id>/worktree <docs tip>`，租约
+  `baseCommit` = docs tip（交付门禁 G2 的差量基点由此而来）。
+- **合并落点**（`src/stratix-gateway/service/delivery-merge-node.ts`，`stratix_delivery_merge`）：识别靠 git
+  事实 —— 信封 `base_commit`（交付分叉点）是 `origin/docs/product-atlas` 的祖先**且不是** `origin/master`
+  的祖先 ⇒ docs 线交付，**绝不并回 master**。配了 docs 检出（env `STRATIX_DOCS_PATH`，缺省探主仓兄弟目录
+  `stratix-docs`，解析在 `src/app/services/docs-line-path.ts`）且其 HEAD 在 `docs/product-atlas` 上 ⇒ 在
+  该检出里跑同一套守卫 + no-ff 合并；没配 / 检出不在那条分支上 ⇒ 先问幂等（已在 docs 血统 ⇒
+  `already_merged`），真未并回才 `failed`，死因写明 `STRATIX_DOCS_PATH` 与人工并回指引。识别探针判不了 ⇒
+  按普通交付落回既有路径（不猜、不误路由）。
+- **已知边界（如实）**：续 WIP（`continue_from_task_id`）× `target_repo` 的互斥此前就未在代码里强制
+  （schema 文案说不能同给；world 线同样），本单未加门以免改既有行为 —— docs + 续 WIP 时续接基点优先。
+- **验证落点**：派单脚本 `--target-repo` 的 unittest 真身在 `scripts/tests/test_stratix_dispatch_target_repo.py`，
+  合同验收命令 `python3 -m unittest discover -s scripts/__tests__ -p 'test_stratix_dispatch*'` 经
+  `scripts/__tests__/test_stratix_dispatch_target_repo.py`（`load_tests` 桥，不复制用例）收集它。
+
 ## rebase 重写链的证据覆盖回写（mission_1798120739837_122）
 
 **事故（2026-12-24 两案：mission_97 / mission_34 R4）**：父会话收割的常规流程是

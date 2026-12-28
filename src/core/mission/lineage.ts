@@ -9,6 +9,9 @@
  * 口径（SPEC §1）：
  *   1. 判据只对**有 headCommit 的 completed 交付**生效（没有交付证据 = 没有可判的对象，跳过）；
  *   2. `git merge-base --is-ancestor <headCommit> origin/master` 不成立 ⇒ 该交付**不在 master 血统**；
+ *      **docs 线交付**（@since task_1798415991026_31）：head 是 `origin/docs/product-atlas` 的祖先 ⇒ 在
+ *      **docs 线血统**上，与「在 master 血统上」同等放行（同仓分支线：文档交付按设计永不并回 master，
+ *      拿 master 判它是把设计事实当事故）；结论带 `lineageRef` 点名是哪条线，审计不冒充「在 master 上」；
  *   3. 不在血统的交付里，**含代码改动**的（changedFiles 有 reports/ 之外的文件）⇒ 关单被拒；
  *   4. **纯报告交付**（changedFiles 全在 reports/ 下）或 **allowEmptyDelivery** ⇒ 豁免放行
  *      （报告分支从不合并是设计事实，不是漏合）；
@@ -21,6 +24,7 @@
  * @since mission_1797133068050_9
  */
 
+import { DOCS_LINE_LINEAGE_REF } from '../dispatch/target-repo';
 import type { MissionCheckpoint, MissionView } from '../types';
 
 import {
@@ -54,9 +58,14 @@ export interface MissionDeliveryEvidence {
 export type MissionLineageProbeResult =
   /** 该 commit 已是 origin/master 的祖先（在 master 血统上）。 */
   | 'ancestor'
-  /** 该 commit 不在 master 血统上。 */
+  /**
+   * 该 commit 已是 docs 线基线（origin/docs/product-atlas）的祖先（在 **docs 线血统**上 · @since task_1798415991026_31）。
+   * 与 'ancestor' 同等放行（文档交付按设计永不并回 master）；单列一个值是为了审计能点名是哪条线。
+   */
+  | 'ancestor-docs-line'
+  /** 该 commit 不在任何血统基线上（master 与 docs 线都不是）。 */
   | 'off-master'
-  /** 判不了（origin/master 缺失 / git 不可用 / commit 不存在）⇒ 跳过，不误杀。 */
+  /** 判不了（基线缺失 / git 不可用 / commit 不存在）⇒ 跳过，不误杀。 */
   | 'unknown';
 
 /**
@@ -87,8 +96,13 @@ export interface MissionLineageViolation {
 export interface MissionLineageOnMaster {
   /** 交付这条的角色任务 id（审计要能追到单）。 */
   readonly taskId: string;
-  /** 交付的末端提交（已并回 master 血统 ⇒ 它是 origin/master 的祖先）。 */
+  /** 交付的末端提交（已并回目标基线血统 ⇒ 它是该基线的祖先）。 */
   readonly commit: string;
+  /**
+   * 并回到的**那条线**的基线引用（@since task_1798415991026_31）：缺席 = 主仓 origin/master（既有语义，
+   * 零回归）；docs 线交付 = `origin/docs/product-atlas`。审计串据此点名，不把 docs 线交付说成「在 master 上」。
+   */
+  readonly lineageRef?: string;
 }
 
 /** 血统判定的结论。 */
@@ -201,8 +215,14 @@ export function evaluateMissionDeliveryLineage(
       onMaster.push({ taskId: item.taskId, commit });
       continue;
     }
+    if (result === 'ancestor-docs-line') {
+      // docs 线交付已并回 docs/product-atlas 血统（@since task_1798415991026_31）：与 master 同等放行，
+      //   但 lineageRef 点名是哪条线 —— 审计不冒充「在 master 上」。
+      onMaster.push({ taskId: item.taskId, commit, lineageRef: DOCS_LINE_LINEAGE_REF });
+      continue;
+    }
     if (result === 'unknown') {
-      skipped.push(`任务 ${item.taskId}：commit ${commit} 判不了（origin/master 缺失或 git 不可用，跳过）`);
+      skipped.push(`任务 ${item.taskId}：commit ${commit} 判不了（血统基线缺失或 git 不可用，跳过）`);
       continue;
     }
     // 不在 master 血统：先看豁免（空交付合同 / 纯报告），再看是不是代码改动。

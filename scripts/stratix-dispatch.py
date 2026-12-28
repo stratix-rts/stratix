@@ -15,7 +15,7 @@
       [--whitespace-exempt-path PATH ...] \
       [--preset-path PATH ...] \
       [--baseline-preflight fast|all|off] \
-      [--target-repo server|world] \
+      [--target-repo server|world|docs] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
@@ -267,17 +267,26 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
                           （既有请求形状逐字不变）。
 
 目标仓（仅 assign 生效；缺省不发送，保持公开默认）：
-  --target-repo server|world   这条单的 worktree 物化在哪**一份**仓（透传 MCP 的
+  --target-repo server|world|docs   这条单的 worktree 物化在哪**一份**仓（透传 MCP 的
                           workspace.target_repo，线上键名 snake_case 零映射）。
                           world = Stratix World 仓（拆仓规划的 UI / HUD / Electron /
                           画布份），前提是该实例（--instance）已在 projectRegistry
                           按 projectId 直登 world 检出（projectId = 实例 id 字面量）；
+                          docs = 文档线（stratix **同仓**的长期分支 docs/product-atlas，
+                          @since task_1798415991026_31）：worktree 从该分支 tip 拉起
+                          stratix/task_<id>（物化位置与 world 同机制，在仓 .git/worktrees/
+                          注册），没给 --base-ref 时脚本缺省发 origin/docs/product-atlas
+                          （与 origin/master 同宽：推上远端才算并回；本地分支领先时照旧
+                          打基线漂移警告），交付并回 docs/product-atlas 而不是 master；
                           受理面按拆仓归属清单（scripts/repo-split/manifest.json）
                           交叉校验写范围，归属冲突即零副作用拒收（报错含仓归属与
-                          改派建议）；清单判不了（缺文件 / 坏 JSON）⇒ 放行留痕。
-                          显式给出（server / world 都算）⇒ --instance 会随 assign
+                          改派建议）；docs 单的判据是否定式 —— 清单列到的路径全是代码面，
+                          一条不受理，清单外的文档面（docs/** 等）放行；清单判不了
+                          （缺文件 / 坏 JSON）⇒ 放行留痕。
+                          显式给出（server / world / docs 都算）⇒ --instance 会随 assign
                           透传（MCP schema 顶层 instance：守门要求承接角色归属该副本，
-                          world 派单根按 projectId 直登命中登记检出）；
+                          world 派单根按 projectId 直登命中登记检出；docs 派单根 = 主仓
+                          —— linked worktree 共用 .git，docs/product-atlas 引用直接可达）；
                           不传 ⇒ 请求体不出现 target_repo 键、instance 键也不发
                           （缺省 server 语义，既有请求形状逐字不变，零回归）。
 
@@ -1356,35 +1365,46 @@ WORKER_MERGE_STEP_GUIDANCE = (
 BASE_REF_DEFAULT = "origin/master"
 LOCAL_MASTER_REF = "master"
 
-# 目标仓词表（@since task_1798354347777_3 · world-源任务交付形态）——
-# 与 MCP 侧 src/stratix-gateway/service/repo-ownership.ts 的 TARGET_REPO_VALUES 逐字同源：
+# 目标仓词表（@since task_1798354347777_3 · world-源任务交付形态；docs 线 @since task_1798415991026_31）——
+# 与 MCP 侧 src/core/dispatch/target-repo.ts 的 TARGET_REPO_VALUES 逐字同源（repo-ownership.ts 再导出）：
 # choices=sorted(...)（帮助文本按字母序展示，词表本身保持与 TS 侧同序）。
-TARGET_REPO_CHOICES = ("server", "world")
+TARGET_REPO_CHOICES = ("server", "world", "docs")
+
+# docs 线（@since task_1798415991026_31）：stratix 同仓的长期分支 —— 与 TS 侧 DOCS_LINE_BRANCH 同名。
+# 脚本缺省基点按 target_repo 选：server / world ⇒ origin/master（既有语义不变）；
+# docs ⇒ origin/docs/product-atlas（与 origin/master 同宽：推上远端才算并回）。
+# 显式 --base-ref 赢（调用方自己的选择，不出漂移警告）。
+DOCS_LINE_BRANCH = "docs/product-atlas"
+BASE_REF_DEFAULT_BY_TARGET_REPO = {"docs": f"origin/{DOCS_LINE_BRANCH}"}
+# 基线漂移警告的本地对照分支（server / world ⇒ 本地 master；docs ⇒ 本地 docs/product-atlas）。
+LOCAL_REF_BY_TARGET_REPO = {"docs": DOCS_LINE_BRANCH}
 
 
 def find_base_ref_drift_warning(repo_root: str, base_ref: str,
-                                base_ref_explicit: bool) -> str | None:
+                                base_ref_explicit: bool,
+                                local_ref: str = LOCAL_MASTER_REF) -> str | None:
     """基线漂移警告判定（纯读：只 rev-parse，零副作用）。
 
     返回一行警告文案；下列情形返回 None（不出警告）：
       - 显式 --base-ref（调用方已自行选择基线）；
-      - base_ref 解析值 == 本地 master HEAD（无漂移）；
-      - 任一侧解析不出（判不了不猜：origin/master 解析失败已由预检 A 留警告；
-        无本地 master 分支的仓没有可比对象，静默避免噪音）。
+      - base_ref 解析值 == 本地 local_ref HEAD（无漂移；缺省对照本地 master，
+        docs 线（@since task_1798415991026_31）对照本地 docs/product-atlas）；
+      - 任一侧解析不出（判不了不猜：origin/<主链> 解析失败已由预检 A 留警告；
+        无本地主链分支的仓没有可比对象，静默避免噪音）。
     """
     if base_ref_explicit:
         return None
     base_commit, _ = resolve_base_commit(repo_root, base_ref)
     if base_commit is None:
         return None
-    local_commit, _ = resolve_base_commit(repo_root, LOCAL_MASTER_REF)
+    local_commit, _ = resolve_base_commit(repo_root, local_ref)
     if local_commit is None:
         return None
     if base_commit == local_commit:
         return None
     return (f"# 基线漂移警告：{base_ref} 解析值 = {base_commit[:8]} ≠ "
-            f"本地 master HEAD = {local_commit[:8]} —— "
-            f"本地合并未 push 时必须 --base-ref 钉本地头（如 --base-ref master）；"
+            f"本地 {local_ref} HEAD = {local_commit[:8]} —— "
+            f"本地合并未 push 时必须 --base-ref 钉本地头（如 --base-ref {local_ref}）；"
             f"派单 worktree 缺省从 {base_ref} 切出，落后于本地头时 worker 改动"
             f"引用新代码会让验收全红（实证 task_1797768477783_30）；"
             f"没钉本地头也不必让 worker 尝试 merge —— 沙箱 .git 只读、merge 不可达，"
@@ -3999,8 +4019,9 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--prompt-file")
     ap.add_argument("--idempotency-key")
     ap.add_argument("--base-ref", default=None,
-                    help="派单基线 ref（缺省 origin/master —— 对外安全缺省，语义不变）；"
-                         "未显式给出且 origin/master 解析值 ≠ 本地 master HEAD 时，"
+                    help="派单基线 ref（缺省 origin/master —— 对外安全缺省，语义不变；"
+                         "--target-repo docs 时缺省 origin/docs/product-atlas）；"
+                         "未显式给出且基线解析值 ≠ 本地主链 HEAD（master / docs 线 docs/product-atlas）时，"
                          "预检打一行基线漂移警告（不阻断派单）；"
                          "本地合并未 push 时必须用本旗标钉本地头（如 --base-ref master）；"
                          "没钉也不必让 worker 尝试 merge —— 沙箱 .git 只读、merge 不可达，"
@@ -4028,14 +4049,16 @@ def parser() -> argparse.ArgumentParser:
     # 显式 world ⇒ MCP 受理面按拆仓归属清单交叉校验写范围（归属冲突 ⇒ 零副作用拒收，
     # 报错含仓归属与改派建议），且 --instance 会随 assign 透传（定位 world 项目）。
     ap.add_argument("--target-repo", dest="target_repo", choices=sorted(TARGET_REPO_CHOICES),
-                    default=None, metavar="{server,world}",
+                    default=None, metavar="{server,world,docs}",
                     help="目标仓：这条单的 worktree 物化在哪一份仓。"
                          "缺省（不给旗标）= server（Stratix 主仓，行为逐字不变）；"
                          "world = Stratix World 仓（UI / HUD / Electron / 画布份），"
                          "前提是该实例（--instance）已在 projectRegistry 按 projectId 直登 world 检出；"
+                         "docs = 文档线（stratix 同仓长期分支 docs/product-atlas：worktree 从该分支 tip 拉起，"
+                         "缺省基点改发 origin/docs/product-atlas，交付并回该分支而不是 master）；"
                          "受理面按拆仓归属清单（scripts/repo-split/manifest.json）交叉校验写范围，"
-                         "归属冲突即拒收并给改派建议；"
-                         "显式 world 时 --instance 会随 assign 透传（定位 world 项目）；"
+                         "归属冲突即拒收并给改派建议（docs 单：清单列到的代码面一条不受理）；"
+                         "显式给出时 --instance 会随 assign 透传（world 定位 world 项目 / docs 落主仓）；"
                          "不传 ⇒ 请求体不出现 target_repo 键（既有请求形状逐字不变）")
     # --no-retain 缺省 None（不是 True）：「没给这个旗标」与「显式给了 false」是两回事 ——
     #   缺省 ⇒ 请求里不出现 retain 键（不被物化成「显式保留」）；
@@ -4255,7 +4278,10 @@ def main(argv: list[str] | None = None) -> int:
     # 基线漂移警告只对「没给旗标」出；显式给了就是调用方自己的选择，不出警告。
     # 缺省基线语义不变：请求体 workspace.base_ref 照发 origin/master。
     base_ref_explicit = a.base_ref is not None
-    base_ref = a.base_ref if base_ref_explicit else BASE_REF_DEFAULT
+    # 基点缺省按目标仓选（@since task_1798415991026_31）：docs 线 ⇒ origin/docs/product-atlas；
+    #   server / world ⇒ origin/master（既有语义逐字不变）。显式 --base-ref 赢。
+    base_ref = a.base_ref if base_ref_explicit else BASE_REF_DEFAULT_BY_TARGET_REPO.get(
+        a.target_repo, BASE_REF_DEFAULT)
     # 续 WIP 派单标记（m45 · task_1797884560491_8）：给了 --continue-from-task-id
     # ⇒ 基点由**登记处**解析（请求里不发 workspace.base_ref），下面几处按基点口径的
     # 本地预检（基线漂移警告 / 预检 A）改走跳过分支（各自留痕，不静默）。
@@ -4363,7 +4389,8 @@ def main(argv: list[str] | None = None) -> int:
                   "不按 --base-ref 口径比漂移", file=sys.stderr)
         elif drift_repo_root is not None:
             drift_warning = find_base_ref_drift_warning(
-                drift_repo_root, base_ref, base_ref_explicit)
+                drift_repo_root, base_ref, base_ref_explicit,
+                LOCAL_REF_BY_TARGET_REPO.get(a.target_repo, LOCAL_MASTER_REF))
             if drift_warning:
                 print(drift_warning, file=sys.stderr)
         # 派单前预检 A：合同点名的删除/改名标识符 ⇒ 基线上的引用处必须都在写范围内。

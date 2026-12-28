@@ -261,11 +261,13 @@ export function decideLineageProbeOutcome(
   }
   // 兜底证据门（@since task_1798213226396_23）：三态判「全过」却零并回证据 ⇒ 不许判「已并回」。
   //   onMaster 每条都是一次「merge-base --is-ancestor 成立」的可复算锚点（任务 id ↔ commit）；
-  //   一条都没有 ⇒ 这轮守门没有对任何交付证得「在 master 祖先链上」—— 判不了 ≠ 判过了，
+  //   一条都没有 ⇒ 这轮守门没有对任何交付证得「在目标基线祖先链上」—— 判不了 ≠ 判过了，
   //   外部归宿放行（externalHomes 非空）不受此门影响（跨仓收割型交付本就不落本仓 master 血统）；
   //   素材落点放行（assetLandings 非空）同理（@since mission_1798260743354_41：素材类交付
   //   按资源落点纪律**不进主仓**，它本就不该在 master 血统上 —— 双落点判定里素材侧那半
   //   由合同登记的落点承担，见 decideAssetLandingRelease）。
+  //   docs 线交付（lineageRef 在场）算证据（@since task_1798415991026_31）：它的锚点是
+  //   origin/docs/product-atlas 的祖先链，可复算性与 master 那条同宽。
   if (verdict.onMaster.length === 0 && externalHomes.length === 0 && assetLandings.length === 0) {
     return {
       code: 'no-auditable-merge-evidence',
@@ -279,6 +281,7 @@ export function decideLineageProbeOutcome(
       assetLandings,
     };
   }
+  const docsLineCommits = verdict.onMaster.filter((item) => item.lineageRef !== undefined);
   return {
     code: 'auto-closed',
     closable: true,
@@ -286,7 +289,9 @@ export function decideLineageProbeOutcome(
       ? '血统重评通过，已受控关单（awaiting_review → done；素材侧按合同登记的素材落点放行，双落点判定成立）'
       : externalHomes.length > 0
         ? '血统重评通过，已受控关单（awaiting_review → done；交付落在外部仓，按外部归宿放行）'
-        : '血统重评通过，已受控关单（awaiting_review → done）',
+        : docsLineCommits.length > 0
+          ? `血统重评通过，已受控关单（awaiting_review → done；其中 ${docsLineCommits.length} 条按 docs 线血统放行：${docsLineCommits.map((item) => item.lineageRef).join('、')})`
+          : '血统重评通过，已受控关单（awaiting_review → done）',
     mergedCommits: verdict.onMaster,
     externalHomes,
     assetLandings,
@@ -454,13 +459,20 @@ export function describeAssetLandingEvidence(
  * why 要点名到任务 id：单看 commit 查不出「是哪条角色任务的交付」—— 审计要能从
  *   编组任务这一头追到具体那笔交付（反查也是：commit → 任务 id）。
  *
- * @param commits 已并回 master 血统的交付清单；空数组 ⇒ 没有可点名的（纯报告豁免交付）。
+ * @param commits 已并回目标基线血统的交付清单；空数组 ⇒ 没有可点名的（纯报告豁免交付）。
+ *   docs 线交付（lineageRef 在场 · @since task_1798415991026_31）逐条点名是哪条线 —— 审计不冒充「在 master 上」。
  */
 export function describeMergedLineageCommits(
   commits: readonly MissionLineageOnMaster[]
 ): string {
   if (commits.length === 0) return '';
-  return commits.map((item) => `任务 ${item.taskId} 的交付 commit ${item.commit}`).join('；');
+  return commits
+    .map((item) =>
+      item.lineageRef
+        ? `任务 ${item.taskId} 的交付 commit ${item.commit}（${item.lineageRef} 血统）`
+        : `任务 ${item.taskId} 的交付 commit ${item.commit}`
+    )
+    .join('；');
 }
 
 /**

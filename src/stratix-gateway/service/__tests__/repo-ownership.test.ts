@@ -3,11 +3,16 @@
  *
  * 钉子：清单读取分档（ok / missing / unreadable / invalid + env 覆盖）、归属判定
  * （精确命中 + 前缀覆盖面 + unlisted）、交叉校验（world 单拦纯 server 前缀；
- * server 单拦 world 专属文件；混合前缀与 unlisted 放行；清单判不了 fail-open）。
+ * server 单拦 world 专属文件；混合前缀与 unlisted 放行；清单判不了 fail-open；
+ * docs 单（@since task_1798415991026_31）否定式判据：清单列到的代码面一条不受理、混合也拒、
+ * 清单外文档面放行；词表 / 归属表 / 标签表三处都带 docs 键且与 core/dispatch 单源同名）。
  * 全部走注入 reader，不触真仓文件。
  */
 
 import {
+  TARGET_REPO_LABELS,
+  TARGET_REPO_OWNERSHIP,
+  TARGET_REPO_VALUES,
   classifyPaths,
   loadRepoOwnershipManifest,
   validateOwnershipAgainstTarget,
@@ -134,6 +139,66 @@ describe('repo-ownership 判定与交叉校验（classifyPaths / validateOwnersh
     expect(validateOwnershipAgainstTarget({ targetRepo: 'world', allowedPaths: ['src/db'], manifest: missing })).toMatchObject({
       ok: true,
       checked: false,
+    });
+  });
+
+  it('docs 线：词表 / 归属表 / 标签表三处带 docs 键（Record 钉死漏键），与 core/dispatch 单源同名', () => {
+    expect(TARGET_REPO_VALUES).toEqual(['server', 'world', 'docs']);
+    expect(Object.keys(TARGET_REPO_OWNERSHIP).sort()).toEqual(['docs', 'server', 'world']);
+    expect(TARGET_REPO_OWNERSHIP.docs).toBe('docs');
+    expect(TARGET_REPO_LABELS.docs).toContain('docs/product-atlas');
+  });
+
+  it('docs 单：清单列到的代码面一条不受理（精确命中 / 纯前缀 / 混合前缀都拒，报错含归属与改派建议）', () => {
+    // 精确命中：清单里没有 docs 词 ⇒ 命中即违规，归属词 = 那条清单事实。
+    const exact = validateOwnershipAgainstTarget({ targetRepo: 'docs', allowedPaths: ['src/db/store.ts'], manifest });
+    expect(exact).toMatchObject({ ok: false, checked: true, ownership: 'server', path: 'src/db/store.ts' });
+    if (exact.ok) return;
+    expect(exact.reason).toContain('target_repo=docs');
+    expect(exact.reason).toContain('target_repo=server');
+    expect(exact.reason).toContain('docs/**');
+    // 纯前缀（world 归属）⇒ 同样拒，建议改派 world。
+    expect(validateOwnershipAgainstTarget({ targetRepo: 'docs', allowedPaths: ['src/hud'], manifest })).toMatchObject({
+      ok: false,
+      ownership: 'stratix-world',
+    });
+    // 混合前缀（src/app：server + stratix-world）⇒ **也拒** —— world 线的「混合不判死」宽口径不套给文档线。
+    expect(validateOwnershipAgainstTarget({ targetRepo: 'docs', allowedPaths: ['src/app'], manifest })).toMatchObject({
+      ok: false,
+      ownership: 'server',
+    });
+  });
+
+  it('docs 单：清单外的文档面放行（docs/** 、reports/weak-model 战报、README）', () => {
+    expect(
+      validateOwnershipAgainstTarget({
+        targetRepo: 'docs',
+        allowedPaths: ['docs/integration-swimlanes.md', 'docs', 'reports/weak-model', 'README.md'],
+        manifest,
+      }),
+    ).toEqual({ ok: true, checked: true });
+    // 文档面与代码面同给 ⇒ 只拦代码那条，文档那条不连坐（报错点名的是代码路径）。
+    expect(
+      validateOwnershipAgainstTarget({ targetRepo: 'docs', allowedPaths: ['docs/x.md', 'src/db'], manifest }),
+    ).toMatchObject({ ok: false, path: 'src/db', ownership: 'server' });
+  });
+
+  it('docs 单：清单判不了 ⇒ fail-open（与 server / world 同宽）', () => {
+    const missing: RepoOwnershipManifest = { kind: 'missing', filePath: '/x', reason: '文件不存在' };
+    expect(validateOwnershipAgainstTarget({ targetRepo: 'docs', allowedPaths: ['src/db'], manifest: missing })).toMatchObject({
+      ok: true,
+      checked: false,
+    });
+  });
+
+  it('既有两线的判定不因 docs 键入场而变（回归钉：world 混合放行 / server 混合放行）', () => {
+    expect(validateOwnershipAgainstTarget({ targetRepo: 'world', allowedPaths: ['src/app'], manifest })).toEqual({
+      ok: true,
+      checked: true,
+    });
+    expect(validateOwnershipAgainstTarget({ targetRepo: 'server', allowedPaths: ['src/app', 'src/db'], manifest })).toEqual({
+      ok: true,
+      checked: true,
     });
   });
 });

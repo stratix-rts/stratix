@@ -14,10 +14,14 @@
      ③ 不传旗标 ⇒ 请求体**两键都不出现**（target_repo / instance 都不发 ——
         既有请求形状逐字不变，零回归）；
      ④ 回显：显式给了才打一行 target_repo: world；没给不打；
-  b) 词表门禁：--target-repo 取值只在 server|world 里（choices ⇒ 退出码 2）；
+  b) 词表门禁：--target-repo 取值只在 server|world|docs 里（choices ⇒ 退出码 2）；
   c) assign-only：status 子命令带该旗标 ⇒ discover 之前 ap.error（退出码 2，
      零 MCP 调用）；
-  d) help 与模块 docstring 写明口径（词表 / 缺省 server / 归属清单交叉校验）。
+  d) help 与模块 docstring 写明口径（词表 / 缺省 server / 归属清单交叉校验）；
+  e) docs 线（@since task_1798415991026_31）：--target-repo docs ⇒ workspace.target_repo="docs"、
+     缺省基点改发 origin/docs/product-atlas（显式 --base-ref 赢）、instance 照旧透传、回显一行；
+     不带旗标的 server 单基点仍是 origin/master（零回归）；基线漂移警告对 docs 线改对照本地
+     docs/product-atlas（临时真 git 仓里验，跑完即清）。
 
 跑法（零第三方依赖，python3 直接跑）：
     python3 scripts/tests/test_stratix_dispatch_target_repo.py
@@ -26,6 +30,8 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -152,6 +158,132 @@ class AssignOnlyTest(unittest.TestCase):
                     dispatch.main(argv)
         self.assertEqual(caught.exception.code, 2)
         self.assertIn("只适用于 assign", stderr.getvalue())
+
+
+class DocsLineTest(unittest.TestCase):
+    """docs 线（@since task_1798415991026_31）：同仓分支线 docs/product-atlas 的脚本侧合同表达。"""
+
+    def test_docs_choice_lands_in_workspace_and_defaults_base_ref_to_docs_line(self):
+        calls = []
+
+        def fake_call(base, tool, args, timeout=90):
+            calls.append((tool, args))
+            if tool == "stratix_task_assign":
+                return {"task_id": "task_1"}
+            return {}
+
+        argv = [
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
+            "--prompt-file", prompt_file(),
+            "--allowed-path", "docs/x.md", "--verification-command", "npm test",
+            "--target-repo", "docs",
+        ]
+        stdout = io.StringIO()
+        with mock.patch.object(dispatch, "discover", return_value="http://mock/mcp"), \
+                mock.patch.object(dispatch, "call", side_effect=fake_call), \
+                contextlib.redirect_stdout(stdout):
+            code = dispatch.main(argv)
+        self.assertEqual(code, 0)
+        _tool, args = next(item for item in calls if item[0] == "stratix_task_assign")
+        self.assertEqual(args["workspace"]["target_repo"], "docs")
+        # 词表与 TS 侧 core/dispatch/target-repo.ts 同源。
+        self.assertIn("docs", dispatch.TARGET_REPO_CHOICES)
+        self.assertEqual(dispatch.DOCS_LINE_BRANCH, "docs/product-atlas")
+        # 缺省基点按目标仓选：docs ⇒ origin/docs/product-atlas（与 origin/master 同宽）。
+        self.assertEqual(args["workspace"]["base_ref"], "origin/docs/product-atlas")
+        # instance 照旧随显式 target_repo 透传（docs 派单根 = 主仓）。
+        self.assertEqual(args["instance"], "wsp_1")
+        self.assertIn("target_repo: docs", stdout.getvalue())
+
+    def test_docs_with_explicit_base_ref_keeps_callers_choice(self):
+        calls = []
+
+        def fake_call(base, tool, args, timeout=90):
+            calls.append((tool, args))
+            if tool == "stratix_task_assign":
+                return {"task_id": "task_1"}
+            return {}
+
+        argv = [
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
+            "--prompt-file", prompt_file(),
+            "--allowed-path", "docs/x.md", "--verification-command", "npm test",
+            "--target-repo", "docs", "--base-ref", "docs/product-atlas",
+        ]
+        with mock.patch.object(dispatch, "discover", return_value="http://mock/mcp"), \
+                mock.patch.object(dispatch, "call", side_effect=fake_call), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = dispatch.main(argv)
+        self.assertEqual(code, 0)
+        _tool, args = next(item for item in calls if item[0] == "stratix_task_assign")
+        self.assertEqual(args["workspace"]["base_ref"], "docs/product-atlas")
+
+    def test_omitted_flag_keeps_origin_master_default(self):
+        # 零回归钉：不带 --target-repo ⇒ 基点仍发 origin/master（docs 缺省只给 docs 单）。
+        calls = []
+
+        def fake_call(base, tool, args, timeout=90):
+            calls.append((tool, args))
+            if tool == "stratix_task_assign":
+                return {"task_id": "task_1"}
+            return {}
+
+        argv = [
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
+            "--prompt-file", prompt_file(),
+            "--allowed-path", "src/app", "--verification-command", "npm test",
+        ]
+        with mock.patch.object(dispatch, "discover", return_value="http://mock/mcp"), \
+                mock.patch.object(dispatch, "call", side_effect=fake_call), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = dispatch.main(argv)
+        self.assertEqual(code, 0)
+        _tool, args = next(item for item in calls if item[0] == "stratix_task_assign")
+        self.assertEqual(args["workspace"]["base_ref"], "origin/master")
+
+    def test_drift_warning_for_docs_line_compares_local_docs_branch(self):
+        # 临时真 git 仓（跑完即清）：本地 docs/product-atlas 领先 origin/docs/product-atlas ⇒ 警告点名
+        #   本地 docs/product-atlas HEAD 与 --base-ref docs/product-atlas；两者相等 ⇒ 不出警告。
+        repo = tempfile.mkdtemp(prefix="stratix-dispatch-docs-drift-")
+        try:
+            def git(*args):
+                return subprocess.run(["git", "-C", repo, *args], check=True,
+                                      capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q", "-b", "master")
+            git("config", "user.email", "t@example.invalid")
+            git("config", "user.name", "T")
+            (Path(repo) / "a.txt").write_text("a\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-q", "-m", "A")
+            git("branch", "docs/product-atlas")
+            git("update-ref", "refs/remotes/origin/docs/product-atlas", "docs/product-atlas")
+            git("checkout", "-q", "docs/product-atlas")
+            (Path(repo) / "b.txt").write_text("b\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-q", "-m", "B local only")
+            warning = dispatch.find_base_ref_drift_warning(
+                repo, "origin/docs/product-atlas", False, "docs/product-atlas")
+            self.assertIsNotNone(warning)
+            self.assertIn("本地 docs/product-atlas HEAD", warning)
+            self.assertIn("--base-ref docs/product-atlas", warning)
+            # 本地与远端齐平 ⇒ 不出警告。
+            git("update-ref", "refs/remotes/origin/docs/product-atlas", "docs/product-atlas")
+            self.assertIsNone(dispatch.find_base_ref_drift_warning(
+                repo, "origin/docs/product-atlas", False, "docs/product-atlas"))
+            # 显式 --base-ref ⇒ 调用方自己的选择，不出警告。
+            git("checkout", "-q", "master")
+            self.assertIsNone(dispatch.find_base_ref_drift_warning(
+                repo, "origin/docs/product-atlas", True, "docs/product-atlas"))
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+    def test_help_mentions_docs_line(self):
+        help_text = dispatch.parser().format_help()
+        self.assertIn("docs/product-atlas", help_text)
+        self.assertIn("{server,world,docs}", help_text)
 
 
 class HelpTextTest(unittest.TestCase):

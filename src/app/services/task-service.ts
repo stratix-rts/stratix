@@ -274,6 +274,7 @@ import {
   type CliCrashButGatesGreen,
   type ExecutionSiteState,
   type ExtraRepoLineageProbe,
+  type ExtraRepoLineageProbeResult,
   type MissionExtraRepoDelivery,
   type TaskDeliveryExtraRwChange,
   type MissionDeferralResult,
@@ -286,6 +287,7 @@ import {
 import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
 import { CHARACTER_UNIT_ID_PREFIX } from '../../core/character/unit-projection';
+import { DELIVERY_LINEAGE_BASELINE_REFS, DELIVERY_LINEAGE_MASTER_REF } from '../../core/dispatch/target-repo';
 import {
   evaluateMissionDeliveryLineage,
   setMissionDeliveryLineageGuard,
@@ -5025,39 +5027,73 @@ function resolveMergedDeliveryHead(
 }
 
 /**
- * 血统探针（服务侧真跑 git）：`git merge-base --is-ancestor <commit> origin/master`。
+ * 血统探针（服务侧真跑 git）：`git merge-base --is-ancestor <commit> origin/master`；
+ * 不是祖先时再问 docs 线基线 `origin/docs/product-atlas`（@since task_1798415991026_31，基线表单源
+ * core/dispatch/target-repo.ts 的 DELIVERY_LINEAGE_BASELINE_REFS）⇒ 成立回 'ancestor-docs-line'。
  *
  * 状态码口径（git 自己的约定）：
- *   0 = 该 commit 已是 origin/master 的祖先（在血统上）；1 = 不是祖先（越线）；
- *   其它（128 等：origin/master 不存在 / commit 不存在 / git 不可用）⇒ **判不了 ⇒ 跳过**。
+ *   0 = 该 commit 已是基线的祖先（在血统上）；1 = 不是祖先（越线）；
+ *   其它（128 等：基线不存在 / commit 不存在 / git 不可用）⇒ **判不了 ⇒ 跳过**。
  *
- * why 正结论要缓存：master 只会往前走 ⇒ 「是祖先」这个结论**单调有效**，缓存它省掉重复的 git 调用；
+ * why 正结论要缓存：基线只会往前走 ⇒ 「是祖先」这个结论**单调有效**，缓存它省掉重复的 git 调用；
  *   反过来「不是祖先」可能随后就变成真的（父会话合并之后），所以**不缓存**（每次重判）。
+ *
+ * docs 线判据（m15 实证 task_1798415779431_24：文档提交 7bde9743 已在 docs/product-atlas 血统上，
+ *   旧探针恒判「不在 master 血统」⇒ 编组永远停在待复核）：主基线上不是祖先 ⇒ 逐条问次基线；
+ *   这台机器上没有那条线（引用解不出来）⇒ 不参与、不告警（没有这条线 ≠ 判不了）。
  */
 export function createGitDeliveryLineageProbe(
   options: DeliveryLineageProbeOptions = {}
 ): MissionLineageProbe {
   const logger = options.logger ?? ((): void => {});
   const runGit = options.runGit ?? runGitForLineage;
-  const ancestors = new Set<string>();
+  const ancestors = new Map<string, 'ancestor' | 'ancestor-docs-line'>();
+  // 这台机器上**没有**的次基线（引用解不出来）按引用记一次（不反复问、不刷告警）。
+  const absentBaselines = new Set<string>();
   return (commit: string): MissionLineageProbeResult => {
     const key = commit.trim();
     if (key.length === 0) return 'unknown';
-    if (ancestors.has(key)) return 'ancestor';
+    // 正结论缓存**带线名**：命中时照旧回它是并回到哪条线（审计点名不因缓存丢 lineageRef）。
+    const cached = ancestors.get(key);
+    if (cached !== undefined) return cached;
     const cwd = options.cwd?.() ?? processCwd();
     if (!cwd) {
       logger('[task-service] 交付血统校验跳过：拿不到仓库目录');
       return 'unknown';
     }
-    const result = runGit(['merge-base', '--is-ancestor', key, 'origin/master'], cwd);
+    const primaryRef = DELIVERY_LINEAGE_BASELINE_REFS[0] ?? DELIVERY_LINEAGE_MASTER_REF;
+    const extraRefs = DELIVERY_LINEAGE_BASELINE_REFS.filter((ref) => ref !== primaryRef);
+    const result = runGit(['merge-base', '--is-ancestor', key, primaryRef], cwd);
     if (result.status === 0) {
-      ancestors.add(key);
+      ancestors.set(key, 'ancestor');
       return 'ancestor';
     }
-    if (result.status === 1) return 'off-master';
+    if (result.status === 1) {
+      // 主基线上不是祖先 ⇒ 逐条问次基线（docs 线 origin/docs/product-atlas）：成立 ⇒ 已并回它那条线。
+      for (const ref of extraRefs) {
+        if (absentBaselines.has(ref)) continue;
+        if (runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd).status !== 0) {
+          absentBaselines.add(ref);
+          continue;
+        }
+        const extra = runGit(['merge-base', '--is-ancestor', key, ref], cwd);
+        if (extra.status === 0) {
+          ancestors.set(key, 'ancestor-docs-line');
+          return 'ancestor-docs-line';
+        }
+        if (extra.status !== 1) {
+          logger(
+            `[task-service] 交付血统校验跳过（commit ${key}）：次基线 ${ref} git merge-base 判不了`
+              + `（${extra.stderr.trim() || '未知原因'}）—— 不误杀`
+          );
+          return 'unknown';
+        }
+      }
+      return 'off-master';
+    }
     logger(
       `[task-service] 交付血统校验跳过（commit ${key}）：git merge-base 判不了` +
-        `（${result.stderr.trim() || '未知原因'}）—— origin/master 缺失或 git 不可用，不误杀`
+        `（${result.stderr.trim() || '未知原因'}）—— ${primaryRef} 缺失或 git 不可用，不误杀`
     );
     return 'unknown';
   };
@@ -5105,7 +5141,10 @@ export function createGitExtraRepoDeliveryLineageProbe(
     baseRefByRepo.set(repo, resolved);
     return resolved;
   };
-  return (repo: string, commit: string): MissionLineageProbeResult => {
+  // 附加仓探针的结论词表是 task-engine 的 ExtraRepoLineageProbeResult（附加仓没有 docs 线一说的
+  //   「单基线」语义）—— 不借用主仓探针的 MissionLineageProbeResult（那份 @since task_1798415991026_31
+  //   多了 ancestor-docs-line 一值，附加仓这边不产出）。
+  return (repo: string, commit: string): ExtraRepoLineageProbeResult => {
     const key = commit.trim();
     const cacheKey = `${repo}\0${key}`;
     if (key.length === 0) return 'unknown';

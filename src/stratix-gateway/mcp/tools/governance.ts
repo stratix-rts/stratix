@@ -1328,6 +1328,7 @@ export const copilotStatusTool: ToolSpec = {
     'needs_you 的时间口径：since 只取实体上已有的时间戳，没有就 ageUnknown=true、不编造（待批准任务没有「进入待批准」的时间戳，一律 ageUnknown）。',
     'needs_you.sources 逐路如实报数据源在不在：not_available / unavailable 的那一路不计入 items，它在 counts 里是 0 不表示没有；Atlas 段一路恒为 not_available；task_results 一路（未并回交付）在探针判不了若干条时如实报 unavailable，判不了的条数不冒充结论。告警类（命令被拒、driver_not_active、熔断 open）不是待办、不进这一段。',
     'needs_you 未并回一路的废弃口径（@since mission_1797525504779_18）：已废弃交付（task_id 在 discard 账本里，无论 reason）⇒ 判「已废弃」，从第七类 unmerged_delivery 排除，counts 只数未废弃条目；账本读不到（损坏 / 没落盘目录）⇒ 按分支实况照报（task_results 源 available 但 reason 里如实说降级），判不了 ≠ 判没了。',
+    'needs_you 未并回一路的 docs 线口径（@since task_1798415991026_31）：交付提交是 origin/docs/product-atlas 的祖先 ⇒ 同样判「已并回」（文档线交付按设计不并回 master），不进第七类 unmerged_delivery；两条基线都不是才照列。',
     'needs_you 未并回一路的合并台账口径（@since mission_1797805713196_13）：交付已在 stratix_delivery_merge 合并台账里（outcome=merged / already_merged）且台账并回提交经同一探针判「在当前基线血统上」⇒ 判「已并回」，从第七类 unmerged_delivery 排除 —— cherry-pick 并回的交付信封 head 恒不在血统上，只认台账才不误报；台账没记录、或台账提交判不了 / 不在血统上 ⇒ 照列（不假绿）；台账读不到 ⇒ 按分支实况照报，判不了 ≠ 判没了。',
     '自循环 needs_driver 的那条先用 stratix_driver_claim 认领当前副本；确认本身走 service 的 HTTP 口（MCP 面没有对应工具）。',
     '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界风险聚合本副本最近 200 条终态任务结果信封：',
@@ -1780,7 +1781,7 @@ export const unmergedDeliveriesTool: ToolSpec = {
   readOnly: true,
   errors: ['invalid_arguments', 'internal_error'],
   description: [
-    '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；**例外**：stratix_delivery_merge 的合并台账（@since mission_1797805713196_13）记了该任务已并回、且台账里的并回提交自己就在当前基线血统上 ⇒ 判「已并回」不列 —— cherry-pick 并回的交付信封 head 永远不在血统上，只有台账记得它真落了基线；只读判定，不合并、不推送）。',
+    '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；docs 线交付（@since task_1798415991026_31）改按基线表判：是 origin/docs/product-atlas 的祖先同样算已并回，不列；**例外**：stratix_delivery_merge 的合并台账（@since mission_1797805713196_13）记了该任务已并回、且台账里的并回提交自己就在当前基线血统上 ⇒ 判「已并回」不列 —— cherry-pick 并回的交付信封 head 永远不在血统上，只有台账记得它真落了基线；只读判定，不合并、不推送）。',
     'failed 交付也进清单（@since task_1797854573942_16）：failed 任务若**留下了交付快照**（工作区分支长出过提交 —— 典型形态：门禁全绿后死在「写交付报告」步，真机 m35），那笔交付同样悬空 ⇒ 照列（判据与 completed 交付同一把尺，只是资格门的 status 不同）；failed 任务**没留快照**的压根没有交付，不列、也不混进 unknown_count。并回这批交付用 stratix_delivery_merge 的 merge_failed=true（原生并回通道）；宣告作废用 stratix_task_discard_delivery。',
     '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
     '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；**已被宣告废弃的交付不列**（@since mission_1797525504779_18：discard 账本是第一类排除事实 —— task_id 在 discards 里即判已废弃，无论 reason；本轮排除条数见 discarded_excluded_count，账本状态见 discard_ledger_state）；**合并台账记了已并回的也不列**（@since mission_1797805713196_13：delivery-merges-audit 台账是第二类排除事实 —— 台账 outcome=merged/already_merged 且台账并回提交经同一探针判「在当前基线血统上」才排除；台账没记录、或台账提交判不了 / 不在血统上 ⇒ 照列不假绿；本轮排除条数见 merged_excluded_count，台账状态见 merge_ledger_state，读不动时降级照旧按分支实况报）——两类排除事实都只收窄清单：排除的事实留在账本与审计里，不丢。',
