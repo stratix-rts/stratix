@@ -148,7 +148,8 @@ describe('MCP 工具注册表', () => {
       'stratix_release_drift', //        §2.76（task_1797886721654_14：release 域只读面 —— 落后合并清单，排序位 33.5 紧跟发版动作口）
       'stratix_escalate_report', //        §2.66（task_1797332795253_52：escalate 域新开 —— 升级上报受控投递，排序位 34）
       'stratix_team_create', //              §2.74（task_1797772802273_4：team 域新开 —— 一句话建队，排序位 36）
-      'stratix_team_bootstrap', //            §2.78（task_1798260696683_40：一句话建队向导一键入口，排序位 36.5，清单末位）
+      'stratix_team_bootstrap', //            §2.78（task_1798260696683_40：一句话建队向导一键入口，排序位 36.5）
+      'stratix_team_wizard', //                §2.80（task_1798423742012_33：一句话建队向导行业模板入口 —— 关键词选行业模板 + 定死 1+2+1 + 硬编码护栏 + 目标层 program，排序位 36.6，清单末位）
     ]);
   });
 

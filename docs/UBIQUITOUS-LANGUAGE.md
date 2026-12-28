@@ -331,6 +331,19 @@ plannedCommands **全部**由既有团队预览服务产出；工具层只做「
 **队形模板** — 建队面可显式指定的队形（`formation` 入参）：四类向导模板（顺序链 / 并行 / 编排者-工人 /
 评估-优化）+ 缺省三件套；`auto` = 从目标句里认（认不出落缺省三件套）。出处：src/stratix-gateway/mcp/tools/team.ts。
 
+**行业模板** — 一句话建队向导（M2-M1，`stratix_team_wizard`）里回答「这支队**为谁活、验收看什么**」的**内置模板表**
+（先两类：游戏开发队 `game-dev` / 通用工程队 `general-engineering`）。每类带关键词表、行业侧重一句、两名工人的缺省职责、
+行业验收口径。与**队形模板**正交：队形回答「怎么分工」、由意图匹配器管，行业模板一个字不碰它。**选法**：按命中的不同关键词个数
+比大小，两类不同 ⇒ 多者胜（`template_source = matched`）；零命中或两类打平 ⇒ 落通用工程队（`fallback`）并在回执 `wizard.note`
+注明原因 —— 不替用户选，也不装作认出来了。句子里点名的职责照旧优先，没点名才用缺省职责且来路如实标 `模板缺省`。
+出处：src/stratix-gateway/mcp/tools/team-wizard.ts、docs/MCP-SPEC.md §2.80。
+
+**向导护栏缺省** — `stratix_team_wizard` 随队带上、**不可覆盖**的三条护栏默认值：最大返修 **3 轮**（§3.2）/ 在制品上限（§3.4）/
+真实验证停止条件（§3.1）。数值**只引用既有事实源**（`TEAM_GUARDRAIL_FACTS` → `DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS` /
+`DEFAULT_MISSION_WIP_LIMIT`），但由守卫钉成字面量 —— 事实源一改守卫即红，逼一次有意识的裁决（「硬编码」= 调用方改不了，
+不是另抄一份数）。要调护栏的调用方走 `stratix_team_bootstrap`（开了覆盖入参）。
+出处：src/stratix-gateway/mcp/tools/team-wizard.ts、src/stratix-gateway/mcp/__tests__/team-wizard.test.ts、docs/AGENT-LOOPS.md §3。
+
 **护栏合同** — 一句话建队**随队生成**的那份结构化护栏（在制品上限 / 验收命令 / 写范围）。
 每个数值与每条命令都**只引用既有事实源**，不另造数：在制品上限 ← `DEFAULT_MISSION_WIP_LIMIT`（task-engine）；
 验收命令 ← core 的本部署缺省门禁表 `CODE_LIGHT_GATES`；禁改红线 ← `DEFAULT_PROTECTED_PATHS`；
@@ -421,6 +434,7 @@ src/app/__tests__/task-engine-source-resolution.test.ts:64（指纹套件等落�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.14 | 2026-12-28 | 一句话建队向导 M2-M1（task_1798423742012_33 · mission_1798421041674_3）：补 **行业模板** / **向导护栏缺省** 两个词条（§7b）—— 行业（为谁活、验收看什么）与队形（怎么分工）两个正交轴各自单源；未命中或打平落通用工程队并注明；护栏缺省不可覆盖、数值只引用既有事实源并由守卫钉住 |
 | v1.13 | 2026-12-22 | 扇出前成本预估与两道闸（task_1797908333930_10 · mission_1797901872889_63）：补 **扇出前成本预估** / **扇出成本闸（两道 · 受理面）** / **累计消耗口径（实例 · 滚动窗口 · token-only）** 三个词条（§3b）—— 预估在受理面定死并落 usage 账（同一事实源）；80% 预算阈值闸与超扇出闸走既有询问通道；闸可配置可关，逃生门放行留痕 |
 | v1.12 | 2026-12-22 | 发版漂移与发版执行面（task_1797886721654_14 · task_1797890981150_22 续）：补 **发版漂移** / **发版执行面** 两个词条（§4b）—— 漂移读口与发版写面分开立、互不越界 |
 | v1.11 | 2026-12-22 | 续 WIP 派单（task_1797884560491_8 · m45）：补 **续 WIP 派单（continueFromTaskId）** 词条（§4）—— 基点由登记处解析（防伪造），与 `workspace.base_ref` 互斥；派单入口旗标 `--continue-from-task-id` 落地（透传 + 入口互斥预检 + 缺省零键零回归） |

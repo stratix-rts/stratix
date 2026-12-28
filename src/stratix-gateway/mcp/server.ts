@@ -50,6 +50,7 @@ import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeToo
 import { taskApproveTool, taskAssignTool, taskAttachLinkTool, taskCancelTool, taskListTool, taskRejectTool, taskResultTool, taskStatusTool, taskSteerTool, taskWaitTool } from './tools/task';
 import { teamCreateTool } from './tools/team';
 import { teamBootstrapTool } from './tools/team-bootstrap';
+import { teamWizardTool } from './tools/team-wizard';
 import { usageListTool } from './tools/usage';
 import { VISION_MCP_TOOLS } from './tools/vision';
 import { worldSnapshotTool } from './tools/world';
@@ -189,6 +190,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   escalateReportTool, //    §2.66（task_1797332795253_52：escalate 域新开 —— 升级上报受控投递，排序位 34 排在末尾）
   teamCreateTool, //      §2.74（task_1797772802273_4：team 域新开 —— 一句话建队服务端工具面，排序位 36 排在末段）
   teamBootstrapTool, //   §2.78（task_1798260696683_40：一句话建队向导的一键入口 —— 组合队形 + 自循环护栏 + 建队事件流，排序位 36.5）
+  teamWizardTool, //       §2.80（task_1798423742012_33：一句话建队向导的行业模板入口 —— 关键词选行业模板 + 定死 1+2+1 队形 + 硬编码护栏 + 目标层 program，排序位 36.6）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
