@@ -338,7 +338,7 @@ import {
 } from './unit-balance';
 // 派单失败回退（@since task_1798037696563_18 · mission_1797999789279_35）：带 mission_id 的
 //   派单没派出去 ⇒ 那条编组任务别白占在制名额（回 pending + 留一条审计检查点）。
-import { rollbackMissionOnAssignFailure } from './assign-mission-rollback';
+import { markRequestShapeFailure, rollbackMissionOnAssignFailure } from './assign-mission-rollback';
 import type { CapabilityRecord } from '../../../core/capability/types';
 import {
   findVerificationOutputScopeFindings,
@@ -2485,6 +2485,26 @@ export function formatDeliverableScopeExemption(uncovered: readonly string[]): s
     + '警告放行（审计留痕）。G2 交付门禁仍按同一份合同判越界。';
 }
 
+/**
+ * **入参形状类**读取的包装（@since task_1798429805204_10 · mission_1798412611652_23）——
+ *   把「调用方这次请求本身不成立」的拒收打上标记（标记只落在错误对象上，
+ *   `details` / 错误码 / 文案 / hint / 可重试性一个字不动）。
+ *
+ * why 要打标记：这批拒收**与这条编组任务无关** ⇒ 不该把编组任务从 running 打回 pending
+ *   （打回去既归因错误，又堵死「改对参数重试」这条正路 —— 见
+ *   `tools/assign-mission-rollback.ts` 的归因分档）。
+ *
+ * why 只包读取器：真正的形状判定在 handler 里（title 空 / 超长、referenceFiles 空数组……），
+ *   那些拒收点是显式 `throw markRequestShapeFailure(...)` —— 两处合起来是全部入参形状拒收点。
+ */
+function readRequestShape<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    throw markRequestShapeFailure(error);
+  }
+}
+
 const taskAssignToolBase: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
@@ -2852,7 +2872,7 @@ const taskAssignToolBase: ToolSpec = {
     // 「挪」（按池均衡，@since task_1797497594922_5）只改**落到哪个单位**这一个变量：
     //   挪不挪的判据在 tools/unit-balance.ts；挪完下文所有引用（守门、派单命令、差分核对、
     //   回执）都读挪后的那个 —— 回执里落地的角色就是实际承接的角色（字段形状不变）。
-    let characterId = requireString(args, 'character');
+    let characterId = readRequestShape(() => requireString(args, 'character'));
     // 请求方点名的角色（@since task_1798037696563_18）：均衡改道会把 characterId 换成实际落点，
     //   但「**请求的是谁**」必须留住 —— 改道回执的三字段之一。
     const requestedCharacterId = characterId;
@@ -2877,7 +2897,7 @@ const taskAssignToolBase: ToolSpec = {
     //   「点名 X 已改道到 Y」—— 改道是**改合同**的动作，不能只埋在长回执中部
     //   （事故形态：2026-12-24 dsh 秒死第三案，派单方直到任务终局才知道落点换了人）。
     let rerouteNotice: string | null = null;
-    const promptRaw = requireString(args, 'prompt');
+    const promptRaw = readRequestShape(() => requireString(args, 'prompt'));
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     // 交付物 × .gitignore 预检（@since task_1797613062251_3）：收集与判定都在下面的
     //   missionId 块内做（effectiveBrief 在那儿才就绪；拒派路径 throw ⇒ 走不到判定 ⇒ 零告警），
@@ -3155,12 +3175,14 @@ const taskAssignToolBase: ToolSpec = {
     }
     const idempotencyKey = optionalString(args, 'idempotencyKey');
     if (idempotencyKey && idempotencyKey.length > 200) {
-      throw new McpToolError('invalid_arguments', 'idempotencyKey 不能超过 200 字符');
+      throw markRequestShapeFailure(new McpToolError('invalid_arguments', 'idempotencyKey 不能超过 200 字符'));
     }
     const driver = normalizeTaskDriver(optionalString(args, 'driver')
       ?? host.defaultDriver
       ?? DEFAULT_EXTERNAL_TASK_DRIVER);
-    if (!driver) throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
+    if (!driver) {
+      throw markRequestShapeFailure(new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字'));
+    }
 
     // ── instance（写路径参数化，@since task_1797322410195_8 · mission_1797235013353_49）──
     //   显式给出 = 本次派单要落在哪本项目副本；不给 = 沿用既有口径（按角色归属副本解析）。
@@ -3170,13 +3192,13 @@ const taskAssignToolBase: ToolSpec = {
     let requestedInstance: string | undefined;
     if (requestedInstanceRaw !== undefined && requestedInstanceRaw !== null) {
       if (typeof requestedInstanceRaw !== 'string') {
-        throw new McpToolError('invalid_arguments', '参数 instance 必须是字符串');
+        throw markRequestShapeFailure(new McpToolError('invalid_arguments', '参数 instance 必须是字符串'));
       }
       const trimmedInstance = requestedInstanceRaw.trim();
       if (trimmedInstance.length === 0) {
-        throw new McpToolError('invalid_arguments', '参数 instance 不能是空串', {
+        throw markRequestShapeFailure(new McpToolError('invalid_arguments', '参数 instance 不能是空串', {
           hint: '不给这个键 = 按角色归属副本派单；给了就必须是真实的项目实例 id',
-        });
+        }));
       }
       requestedInstance = trimmedInstance;
     }
@@ -3227,9 +3249,9 @@ const taskAssignToolBase: ToolSpec = {
     let origin: Origin = DEFAULT_ORIGIN;
     if (originRaw !== undefined) {
       if (!ORIGIN_VALUES.includes(originRaw as (typeof ORIGIN_VALUES)[number])) {
-        throw new McpToolError('invalid_arguments', `origin「${originRaw}」不合法`, {
+        throw markRequestShapeFailure(new McpToolError('invalid_arguments', `origin「${originRaw}」不合法`, {
           hint: 'origin 只能是 mcp / agent / script；经 MCP 派单缺省即记 mcp',
-        });
+        }));
       }
       origin = originRaw as Origin;
     }
@@ -3237,28 +3259,28 @@ const taskAssignToolBase: ToolSpec = {
     // ── title（目标标题）：读取 + 校验（**零副作用**：不建单、不派活）──
     // why 是单独一段：标题错了必须**在**派单前拒掉 —— 派出去再发现标题不合法，
     //   任务已经在跑了，标题却没能进需求全文首行（worker 看到的是套话首句）。
-    const titleRaw = optionalTitle(args);
+    const titleRaw = readRequestShape(() => optionalTitle(args));
     let title: string | null = null;
     if (titleRaw !== undefined) {
       const trimmed = titleRaw.trim();
       if (trimmed.length === 0) {
-        throw new McpToolError('invalid_arguments', 'title 不能为空', {
+        throw markRequestShapeFailure(new McpToolError('invalid_arguments', 'title 不能为空', {
           hint: `title 要么不给，要么给一句不超过 ${GOAL_TITLE_MAX} 码点的短标题`,
-        });
+        }));
       }
       // 换行检查按**原值**判：尾随换行 trim 后看不见，但它仍说明调用方没把标题当一行写。
       if (/[\r\n]/.test(titleRaw)) {
-        throw new McpToolError('invalid_arguments', 'title 不能含换行', {
+        throw markRequestShapeFailure(new McpToolError('invalid_arguments', 'title 不能含换行', {
           hint: 'title 是**一行**短标题；展开的内容请写进 prompt 正文',
-        });
+        }));
       }
       // 长度按 **trim 后**的码点判（@since task_271）：schema 门此前按**原值**判，
       //   于是「'  ' + 78 个汉字 + '  '」这种（trim 后合规、原值 82 码点）经真实路径被门拒、
       //   直调 handler 却放行 —— 同一批输入两条路径结论不一致。现在长度只在 handler 裁决一次。
       if (countCodePoints(trimmed) > GOAL_TITLE_MAX) {
-        throw new McpToolError('invalid_arguments', `title 超过 ${GOAL_TITLE_MAX} 码点上限`, {
+        throw markRequestShapeFailure(new McpToolError('invalid_arguments', `title 超过 ${GOAL_TITLE_MAX} 码点上限`, {
           hint: `把标题压到 ${GOAL_TITLE_MAX} 码点以内；细节写进 prompt`,
-        });
+        }));
       }
       title = trimmed;
     }
@@ -3268,30 +3290,33 @@ const taskAssignToolBase: ToolSpec = {
     //   派出去再发现路径有问题，任务已经在跑了，而执行侧拿到的却是「没有参考图」的那次派单。
     // why 端口缺失也拒（fail-closed）：校验不了就不能安全派单 ——「不校验就放行」等于把任意
     //   路径原样递给执行侧（stdio 等没有 dataDir 的宿主因此如实报「当前宿主不支持 referenceFiles」）。
-    const referenceFilesRaw = optionalReferenceFiles(args);
+    const referenceFilesRaw = readRequestShape(() => optionalReferenceFiles(args));
     let referenceFiles: readonly string[] | undefined;
     if (referenceFilesRaw !== undefined) {
       if (referenceFilesRaw.length === 0) {
-        throw new McpToolError('invalid_arguments', 'referenceFiles 不能是空数组', {
+        throw markRequestShapeFailure(new McpToolError('invalid_arguments', 'referenceFiles 不能是空数组', {
           hint: '要么不给参考图，要么给一张以上；给了空数组等于「以为带了图」',
-        });
+        }));
       }
       if (referenceFilesRaw.length > MAX_REFERENCE_FILES) {
-        throw new McpToolError('invalid_arguments', `referenceFiles 超过 ${MAX_REFERENCE_FILES} 个上限`, {
+        throw markRequestShapeFailure(new McpToolError('invalid_arguments', `referenceFiles 超过 ${MAX_REFERENCE_FILES} 个上限`, {
           hint: `参考图最多 ${MAX_REFERENCE_FILES} 个；挑要紧的先给`,
-        });
+        }));
       }
       const probe = host.taskReferenceFiles;
       if (!probe) {
+        // **不打**「入参形状类」标记（@since task_1798429805204_10）：这一条说的是**宿主没有这项
+        //   能力**（环境侧），不是「你这次请求写错了」⇒ 照旧触发派单失败回退
+        //   （这条编组在当前宿主上确实派不出带图的活儿 ⇒ 真·白占在制名额）。
         throw new McpToolError('invalid_arguments', '当前宿主不支持 referenceFiles', {
           hint: '本进程没有参考图校验能力（没有数据目录）；换用支持参考图的宿主，或不给 referenceFiles',
         });
       }
       const probed = probe.probe(referenceFilesRaw);
       if (!probed.ok) {
-        throw new McpToolError('invalid_arguments', probed.reason, {
+        throw markRequestShapeFailure(new McpToolError('invalid_arguments', probed.reason, {
           hint: '只接受数据目录下的 task-artifacts/ 与 textures/ 里现存的图片（png / jpg / jpeg / webp，绝对路径）',
-        });
+        }));
       }
       // 带进 core 命令的是**归一后**的绝对路径（realpath 之后）—— 不是调用方给的原样串。
       referenceFiles = probed.resolved;
@@ -3306,9 +3331,9 @@ const taskAssignToolBase: ToolSpec = {
     //   今天到不了这一行（上面的 requireString 已先拒空白 prompt，文案是「参数 prompt 不能为空」）——
     //   它是按正文写的兜底：正确性不依赖 requireString 的执行顺序。长度上限见下，判的是拼接后的 prompt。
     if (body.length === 0) {
-      throw new McpToolError('invalid_arguments', 'prompt 不能为空', {
+      throw markRequestShapeFailure(new McpToolError('invalid_arguments', 'prompt 不能为空', {
         hint: '给出一句明确的任务指令',
-      });
+      }));
     }
     const prompt = title ? `# ${title}\n\n${body}` : body;
     // 长度上限按**码点**判，与 core 的 assignTask（@since task_272 已同尺）、schema 的
@@ -3320,12 +3345,14 @@ const taskAssignToolBase: ToolSpec = {
     //   在工具侧放行、在 core 被拒，工具随后误报 internal_error）。task_272 之后已同尺。
     if (countCodePoints(prompt) > MAX_TASK_PROMPT_LEN) {
       // 长度判**拼接后**的 prompt：标题也占额度（标题 + 空行 + 正文一起进落库的那份需求全文）。
-      throw new McpToolError(
-        'invalid_arguments',
-        title
-          ? `prompt 拼接标题后超过 ${MAX_TASK_PROMPT_LEN} 码点上限`
-          : `prompt 超过 ${MAX_TASK_PROMPT_LEN} 码点上限`,
-        { hint: title ? '缩短 title 或 prompt 后重试' : '把指令拆短后重试' }
+      throw markRequestShapeFailure(
+        new McpToolError(
+          'invalid_arguments',
+          title
+            ? `prompt 拼接标题后超过 ${MAX_TASK_PROMPT_LEN} 码点上限`
+            : `prompt 超过 ${MAX_TASK_PROMPT_LEN} 码点上限`,
+          { hint: title ? '缩短 title 或 prompt 后重试' : '把指令拆短后重试' }
+        )
       );
     }
     const state = host.getWorldState();
@@ -6372,6 +6399,10 @@ export const taskAttachLinkTool: ToolSpec = {
  *
  * 回退判据在 tools/assign-mission-rollback.ts：只在「这条编组任务零挂载 + 相位 running/confirmed」时动 ——
  *   已经派出去的活儿不跟着回退（正在干的活儿不会被悬空），已创建任务的成功路径零行为变化。
+ *   另有一条**归因分档**（@since task_1798429805204_10 · mission_1798412611652_23）：
+ *   **请求形状类**拒收（调用方这次请求本身不成立 —— 参数写错 / 合同形状不合法）**不回退** ——
+ *   那条编组没病，它在等一次正确的派单；回退它既归因错误，又把「改对参数重试」这条正路
+ *   堵死（重试会撞挂载闸 mission_pending_not_confirmed）。编组侧 / 环境侧的拒收照旧回退。
  *
  * 失败**原样抛出**：回退是补救，不是改写错误 —— 调用方拿到的仍是真实的失败原因。
  */
@@ -6392,6 +6423,13 @@ export const taskAssignTool: ToolSpec = {
             (rollback.rolled_back
               ? '已回 pending（白占的在制名额已释放）'
               : `回退未生效（${rollback.reason}）`)
+        );
+      } else if (rollback.kind === 'request_shape') {
+        // 请求形状类拒收 ⇒ **不回退**（@since task_1798429805204_10）：编组相位保持不变，
+        //   调用方改对参数重试即可 —— 这一行是「为什么相位没动」的唯一可见线索。
+        console.warn(
+          `[stratix_task_assign] 派单失败但**不回退**（请求形状类拒收）：编组任务「${rollback.mission_id}」` +
+            '相位保持不变 —— 改对参数重试即可（把编组打回 pending 只会堵死这条重试正路）'
         );
       }
       throw error;

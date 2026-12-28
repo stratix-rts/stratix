@@ -19,6 +19,21 @@
  * 条件 ③ 同时也是「本次 assign 未创建任务」的**事实判据**：core 的 task.assign 是原子的
  *   （任务落库成功才会挂 mission_id）⇒ 名下零挂载 ⇔ 这次没建出任务。
  *
+ * 回退的**归因分档**（@since task_1798429805204_10 · mission_1798412611652_23）—— 条件 ④：
+ *   ④ 本次失败**不是「请求形状类」**（判据单源 `classifyAssignFailure`）—— 说的是「调用方
+ *      这次请求本身不成立」的拒收（参数写错、顶层未知字段……）**不回退**：
+ *      这条编组任务没病，它在等一次**正确的**派单；回退它是**归因错误**
+ *      （把调用方的拼写错误记成「这条编组派不出去」），而且会把「改对参数重试」这条正路
+ *      堵死 —— 重试时相位已经是 pending，撞上挂载闸 `mission_pending_not_confirmed`。
+ *      真机事故 mission_1798411078225_3（2026-12-28 07:0x）：confirm 后相位 running，
+ *      连续两次参数校验拒收（invalid_arguments）把编组打回 pending，第三次重试就撞上
+ *      那个闸 —— 报出来的错还把责任指错了地方（说「你还没 confirm」，实际是系统自己
+ *      把确认收回去了）。
+ *      判据落在**拒收点自己**（派单面显式打「入参形状类」标记，见 `markRequestShapeFailure`）——
+ *      没打标记的一律沿用既有回退语义：合同面（交付落点与合同写域矛盾、合同自相矛盾）、
+ *      编组面（编组 units 钉死角色）、环境面（通道熔断 / 缺凭据 / 角色满载）**照旧回退**
+ *      —— 那才是真·白占在制名额，既有钉子逐字不变。
+ *
  * 审计：回退前先记一条检查点（mission.checkpoint —— 既有命令、append-only、不发 Notice），
  *   正文写明**为什么**回退（错误码 + 错误文案）；回退不成（core 拒）时检查点仍留着 ——
  *   「试过、没成」也是事实，不留痕就只剩一条白占的名额。
@@ -36,6 +51,8 @@ import type { McpHost } from '../types';
 export interface AssignFailureRollback {
   /** 是否**尝试**过回退（false = 前置条件不成立，一条命令都没发）。 */
   readonly attempted: boolean;
+  /** 本次失败的归因分档（null = 前置条件不成立，没走到分档那一步）。 */
+  readonly kind: AssignFailureKind | null;
   /** 是否真的回到 pending（true = 相位已回退；false = 尝试了但 core 没放行）。 */
   readonly rolled_back: boolean;
   /** 目标编组任务 id（没给 mission_id = null）。 */
@@ -51,10 +68,11 @@ export interface AssignFailureRollback {
 }
 
 /** 不回退时的统一形状（零副作用）。 */
-function skipped(missionId: string | null, reason: string): AssignFailureRollback {
+function skipped(missionId: string | null, reason: string, kind: AssignFailureKind | null = null): AssignFailureRollback {
   return {
     attempted: false,
     rolled_back: false,
+    kind,
     mission_id: missionId,
     previous_phase: null,
     phase: null,
@@ -77,6 +95,74 @@ function describeAssignFailure(error: unknown): string {
 }
 
 /**
+ * 一次派单失败的**归因分档** —— 判「这次失败该不该把编组任务拉回 pending」。
+ *
+ * 分档只有两档，判据是**「这次失败说的是谁的事」**：
+ *
+ * - `request_shape`（请求形状类）：说的是**调用方这次请求本身**不成立
+ *   （参数写错了、顶层未知字段……）。
+ *   ⇒ **不回退**。这条编组任务没病，它在等一次**正确的**派单；回退它是**归因错误**，
+ *   而且会把「改对参数重试」这条正路堵死 —— 重试时相位已是 pending，撞上挂载闸
+ *   `mission_pending_not_confirmed`（真机事故 mission_1798411078225_3：两次参数校验拒收
+ *   把 running 编组打回 pending，第三次重试就撞上那个闸）。
+ * - `mission_or_environment`（编组 / 环境侧）：说的是**这条编组任务 / 这条车道**现在派不出
+ *   活儿（编组 brief 的交付落点与合同写域矛盾、合同面自相矛盾、编组 units 钉死点名角色、
+ *   通道熔断 / 缺凭据 / 角色满载……）。⇒ **回退** —— 那才是真·白占在制名额
+ *   （既有口径 task_1798037696563_18，既有钉子逐字不变）。
+ *
+ * why 用**显式标记**而不是按错误码 / 理由清单分档：`invalid_arguments` 这一个码下面
+ *   同时住着「调用方把参数写错」与「合同与编组互相矛盾」两类拒收，错误码分不开；
+ *   而按理由清单分档要靠**文案/键名清单**兜底（漏归档一条就静默改语义）。
+ *   ⇒ 判据落在**拒收点自己**：派单面每一个「入参形状类」的拒收点显式打标记，
+ *   没打标记的一律沿用既有回退语义（零回归由构造保证，不靠清单）。
+ */
+export type AssignFailureKind = 'request_shape' | 'mission_or_environment';
+
+/**
+ * 「入参形状类」拒收的**标记登记处** —— 一份弱引用集合。
+ *
+ * what：派单面所有「调用方这次请求本身不成立」的拒收点都调 `markRequestShapeFailure`
+ *   打标记；归因分档只读这一份 ⇒ 判据单一出处。
+ *
+ * why 不写进 `details.reason`（错误信封）：派单面的参数校验**契约语义一个字不动**
+ *   （错误码 / 文案 / hint / 可重试性逐字不变）—— 标记只落在进程内的错误对象上，
+ *   调用方看到的信封与事故前一模一样（连多一个键都不给）。
+ *
+ * why 弱引用：登记处只在本进程内存活，错误对象被回收即自动出账 ⇒ 不攒无主条目。
+ */
+const requestShapeFailures = new WeakSet<object>();
+
+/**
+ * 给一次拒收打上「入参形状类」标记（原地标记，不改错误信封）。
+ *
+ * @param error 本次拒收的错误对象（不是对象时原样返回）。
+ * @returns 同一个错误对象（类型、栈、信封全不变）。
+ */
+export function markRequestShapeFailure<T>(error: T): T {
+  if (error !== null && typeof error === 'object') requestShapeFailures.add(error);
+  return error;
+}
+
+/**
+ * 这次拒收是不是「入参形状类」（调用方这次请求本身不成立）。
+ */
+export function isRequestShapeFailure(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && requestShapeFailures.has(error);
+}
+
+/**
+ * 派单失败的归因分档（纯函数，零 IO）—— 回退准入条件 ④ 的判据唯一出处。
+ *
+ * @param error 本次派单抛出的错误。
+ */
+export function classifyAssignFailure(error: unknown): AssignFailureKind {
+  // 只有**显式打过「入参形状类」标记**的拒收才不回退；其余（受理门 / 环境侧 / 合同面 /
+  //   编组面 / 认不出的异常）一律沿用既有回退语义 —— 既有钉子逐字不变。
+  if (isRequestShapeFailure(error)) return 'request_shape';
+  return 'mission_or_environment';
+}
+
+/**
  * 派单失败 ⇒ 编组任务回 pending（零副作用前置条件不成立时什么都不做）。
  *
  * @param host MCP 宿主（读世界态 + 发命令）。
@@ -89,6 +175,14 @@ export function rollbackMissionOnAssignFailure(
   error: unknown
 ): AssignFailureRollback {
   if (!missionId) return skipped(null, 'no_mission_id');
+  // ── 准入条件 ④（@since task_1798429805204_10）：请求形状类拒收不回退 ──
+  //   why 放在最前：这一档与编组当下的相位、挂载数都无关 —— 「你这次请求本身不成立」
+  //   说的是调用方的错，不是这条编组的错；回退它既归因错误，又把「改对参数重试」
+  //   这条正路堵死（重试会撞挂载闸 mission_pending_not_confirmed）。
+  const kind = classifyAssignFailure(error);
+  if (kind === 'request_shape') {
+    return skipped(missionId, 'request_shape_not_reverted', kind);
+  }
   const state = host.getWorldState();
   const mission = (state.missions ?? []).find((item) => item.id === missionId);
   if (!mission) return skipped(missionId, 'mission_not_found');
@@ -99,8 +193,12 @@ export function rollbackMissionOnAssignFailure(
   const mounted = (state.tasks ?? []).filter((task) => task.missionId === missionId);
   if (mounted.length > 0) return skipped(missionId, 'mission_has_mounted_tasks');
 
+  // 留痕三要素（@since task_1798429805204_10）：**原因**（错误码 + 文案，见 describeAssignFailure）
+  //   + **操作者**（恒为 driver —— 本仓系统侧唯一操作者，与 Notice source / 取消审计链同口径）
+  //   + **时间**（检查点本体的 `at` 字段，由 core 在 checkpointMission 里盖章 ——
+  //   时间戳不进正文：正文再写一遍就是第二个真相源，与 missionCancelAuditNote 同纪律）。
   const note = `派单失败回退（${mission.phase} → pending）：本次带 mission_id 的角色任务没派出去，`
-    + `编组任务不留在白占名额的相位上。${describeAssignFailure(error)}`;
+    + `编组任务不留在白占名额的相位上。${describeAssignFailure(error)}；操作者=driver`;
   // 先留痕后回退：回退成功后这条检查点仍在 pending 上（append-only 账）；
   // 回退失败时它就是「试过、没成」的证据 —— 两个方向都不留空账。
   host.dispatchCommand({ type: 'mission.checkpoint', missionId, note });
@@ -112,6 +210,7 @@ export function rollbackMissionOnAssignFailure(
   return {
     attempted: true,
     rolled_back: rolledBack,
+    kind,
     mission_id: missionId,
     previous_phase: mission.phase,
     phase,
