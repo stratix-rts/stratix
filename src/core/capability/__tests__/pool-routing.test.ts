@@ -185,4 +185,43 @@ describe('角色 ⇒ 池：按记录绑池（①）与按通道回退折叠（�
     expect(pools.has('ch-other')).toBe(false);
     expect(pools.size).toBe(1);
   });
+
+  it('变异抽检：只改一行登记（qwen 记录的 pool 改标 glm）⇒ 单角色与批量解析**同步翻转**（登记表是唯一事实源）', () => {
+    // 基准：qwen 记录标 qwen 池 ⇒ 绑 qwen 模型的角色落 qwen 池（池序不动、角色绑定不动）。
+    expect(
+      resolveCharacterPool({
+        records: TWO_POOL_RECORDS,
+        character: character('ch-qwen', 'openclaw', 'newapi/qwen4-35b-a3b'),
+        poolOrder: ['qwen', 'glm'],
+      })
+    ).toBe('qwen');
+
+    // 变异：只改那一行登记（qwen 记录 pool: qwen → glm），其余一切不动 ⇒ 结论跟着翻。
+    //   为什么这就证明了「同源」：泵面与改道面吃的是**同一个解析器 + 同一份登记表**，
+    //   登记表上这一行变了，两面对同一个角色解析出的池必然同时变（不存在各说各话的第二套映射）。
+    const mutated: readonly CapabilityRecord[] = [
+      record('openclaw', 'newapi/glm-5.4', 'glm'),
+      record('openclaw', 'newapi/qwen4-35b-a3b', 'glm'),
+    ];
+    expect(
+      resolveCharacterPool({
+        records: mutated,
+        character: character('ch-qwen', 'openclaw', 'newapi/qwen4-35b-a3b'),
+        poolOrder: ['qwen', 'glm'],
+      })
+    ).toBe('glm');
+
+    // 批量版同拍翻转：同一份变异登记表下，两个同通道角色（各绑各模型）都落 glm 池。
+    const pools = resolveCharacterPools({
+      records: mutated,
+      characters: [
+        character('ch-glm', 'openclaw', 'newapi/glm-5.4'),
+        character('ch-qwen', 'openclaw', 'newapi/qwen4-35b-a3b'),
+      ],
+      poolOrder: ['qwen', 'glm'],
+    });
+    expect(pools.get('ch-glm')).toBe('glm');
+    expect(pools.get('ch-qwen')).toBe('glm');
+    expect(pools.size).toBe(2);
+  });
 });

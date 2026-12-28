@@ -388,5 +388,33 @@ describe('按角色绑池：同通道的两个角色各落各的池', () => {
     // 池序 ['qwen','glm'] ⇒ 回退折叠取 qwen（绑定模型的那条记录也在 qwen 池，一致）。
     expect(facts.find((fact) => fact.id === 'ch_unbound')?.pool).toBe('qwen');
   });
-});
 
+  it('变异抽检：只改登记表一行（qwen 记录 pool → glm）⇒ 泵面读到的池归属**跟着翻**（登记表是唯一事实源）', () => {
+    // 基准：生产同款接线（resolveCharacterPools → unitBalanceFacts）下，砌墨落 qwen 池。
+    expect(factsOf(makeTwoPoolState()).find((fact) => fact.id === 'ch_qwen')?.pool).toBe('qwen');
+
+    // 变异：只改那一行登记（qwen 记录 pool: qwen → glm），角色绑定 / 池序 / 世界态全不动
+    //   ⇒ 同一条生产接线下，砌墨的池归属翻成 glm。
+    //   为什么这就证明了「同源」：泵面（本文件的接线）与改道面（task-service 的改道候选）
+    //   吃的是**同一个解析器** resolveCharacterPools / resolveCharacterPool + **同一份登记表**
+    //   —— 登记表上这一行变了，两面对同一个角色解析出的池必然同时变，
+    //   不存在「改了登记 routing 不动」的第二套映射。
+    const mutated: readonly CapabilityRecord[] = [
+      RECORDS[0] as CapabilityRecord,
+      { ...RECORDS[1], pool: 'glm' } as CapabilityRecord,
+    ];
+    const pools = resolveCharacterPools({
+      records: mutated,
+      characters: (makeTwoPoolState().characters ?? []).map((item) => ({
+        id: item.id,
+        agentKind: item.agentKind ?? null,
+        model: item.model ?? null,
+      })),
+      poolOrder: POLICY.priority.default,
+    });
+    const facts = unitBalanceFacts(makeTwoPoolState(), pools);
+    expect(facts.find((fact) => fact.id === 'ch_qwen')?.pool).toBe('glm');
+    // 对照组：绑 glm 模型的照野不受这一行影响（仍按自己的记录落 glm 池）。
+    expect(facts.find((fact) => fact.id === 'ch_glm')?.pool).toBe('glm');
+  });
+});
