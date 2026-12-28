@@ -134,6 +134,10 @@ function makeProbe(
     ...(opts.stalledSweeps !== undefined ? { stalledSweeps: opts.stalledSweeps } : {}),
     ...(opts.deadLetterDir !== undefined ? { deadLetterDir: opts.deadLetterDir } : {}),
     ...(opts.deadLetterMaxLines !== undefined ? { deadLetterMaxLines: opts.deadLetterMaxLines } : {}),
+    // ①级活动台账读口透传（@since task_1798442887934_48 · R3 返修）：此前夹具把 activityFeed
+    //   收进 opts 却没递进探测器 ⇒ 喂食用例在「判据完全不吃台账」的变异下照样绿（假绿，
+    //   R3 实测）。透传后验收①②才真的钉在「台账喂食 × 失联判据」这条线上。
+    ...(opts.activityFeed !== undefined ? { activityFeed: opts.activityFeed } : {}),
   });
   return { probe, clock, state };
 }
@@ -375,36 +379,61 @@ describe('失联判据（probe-dispatch）', () => {
 // ============================================================================
 
 describe('工作区进展计入活动判死（活动台账喂食 × 失联判据）', () => {
+  // R3 适配说明（@since task_1798442887934_48）：用例骨架（台账替身 × 手动 sweep × 阈值注入）
+  //   一字不动；只把时钟拨到**真能分辨**的位置 —— R2 WIP 版把 detectedAt 只拨到 1_031_000
+  //   （距 startedAt 才 31s < 60s 阈值），即便判据完全不吃台账也不会出 timeout ⇒ 假绿；
+  //   stalled 维度同样只走了 2 拍（< 3 拍阈值）⇒ 也不分辨。现在两条维度都拨过「旧口径必判」的点。
   it('验收① 无输出但台账有工作区进展 mark ⇒ 不判 idle（timeout / stalled 都不出事件）', async () => {
     const sink = makeSink();
     // 活动台账替身：markWorkspaceProgress 喂进来的时刻（= boot 标记泵在「工作区有真进展」
     //   时写的那个数）。探测器吃的就是这份读口（boot 接线：activityFeed: { read }）。
     const activityByTask = new Map<string, number>();
-    // 首口工作区进展 mark（= boot 标记泵在「HEAD 前移 / 脏状态变化 / 活子进程」时写的时刻）。
+    // 首口工作区进展 mark：开工（startedAt=1_000_000）后 30s（HEAD 前移 / 脏状态变化 / 活子进程）。
+    //   时钟从这一刻起算（mark 不落在时钟之前 —— 真机不会出现「未来时刻的活动」）。
+    const clock = makeClock(1_030_000);
     activityByTask.set('task-1', 1_030_000);
-    const { probe, clock } = makeProbe({
+    const { probe } = makeProbe({
       tasks: [runningTask({ startedAt: 1_000_000 })],
       deliver: sink.deliver,
       activityFeed: { read: () => activityByTask },
       inactivityTimeoutMs: 60_000,
       stalledSweeps: 3,
-    });
+    }, clock);
 
     await probe.sweep(); // 拍1：基线拍（观测值 = 台账 mark 的 1_030_000，非 startedAt）。
     expect(sink.events).toHaveLength(0);
 
-    // 拨过 startedAt 基线的 600s 缺省阈值 —— 若判据吃的是 startedAt（旧口径），这里必出 timeout；
-    //   但台账在 1_030_000 被工作区进展喂过一口 ⇒ 距最后活动只有 31s ⇒ 不判。
-    clock.advance(31_000);
-    await probe.sweep(); // detectedAt=1_031_000：距 mark 31s < 60s 阈值。
+    // 拨到距 startedAt 已 85s（≥ 60s 阈值）—— 若判据吃的是 startedAt（旧口径），这里必出 timeout；
+    //   但台账在 1_030_000 被工作区进展喂过一口 ⇒ 距最后活动只有 55s < 60s 阈值 ⇒ 不判。
+    clock.advance(55_000);
+    await probe.sweep(); // detectedAt=1_085_000：距 mark 55s < 60s 阈值（距 startedAt 85s）。
     expect(sink.events).toHaveLength(0);
 
-    // stalled 维度同样吃台账：mark 一直推进 ⇒ 观测值逐拍变化 ⇒ silent 计数永不凑满 3。
-    clock.advance(1_000);
-    activityByTask.set('task-1', 1_032_000); // 第二口工作区进展（HEAD 前移 / 脏状态变化）。
-    clock.advance(1_000);
-    await probe.sweep(); // 观测值 1_032_000 ≠ 上一拍 1_030_000 ⇒ 推进 ⇒ silent 清零。
-    expect(sink.events).toHaveLength(0);
+    // stalled 维度同样吃台账：此后每拍 mark 都推进 ⇒ 观测值逐拍变化 ⇒ silent 计数永不凑满 3。
+    //   （若判据不吃台账：观测值恒为 startedAt ⇒ 自基线拍起连续静默 ⇒ 第 4 拍就出 stalled。）
+    for (const at of [1_086_000, 1_087_000, 1_088_000]) {
+      clock.advance(1_000);
+      activityByTask.set('task-1', at); // 工作区进展（HEAD 前移 / 脏状态变化）。
+      await probe.sweep(); // 观测值 ≠ 上一拍 ⇒ 推进 ⇒ silent 清零。
+      expect(sink.events).toHaveLength(0);
+    }
+
+    // —— 对照段（自证循环防线）：同一时间线、**不接台账** ⇒ 旧口径必在第 2 拍出 timeout，
+    //   且 last_activity_at 回落 startedAt —— 证明上面那段「不出事件」真是台账喂的，不是时钟没拨到。
+    const controlSink = makeSink();
+    const controlClock = makeClock(1_030_000);
+    const { probe: control } = makeProbe({
+      tasks: [runningTask({ startedAt: 1_000_000 })],
+      deliver: controlSink.deliver,
+      inactivityTimeoutMs: 60_000,
+      stalledSweeps: 3,
+    }, controlClock);
+    await control.sweep();
+    controlClock.advance(55_000);
+    await control.sweep();
+    expect(controlSink.events).toHaveLength(1);
+    expect(controlSink.events[0]!.type).toBe('timeout');
+    expect(controlSink.events[0]!.last_activity_at).toBe(1_000_000);
   });
 
   it('验收② 无输出 + 台账无 mark + 无会话推进 ⇒ 行为逐字不变仍判 idle（timeout）', async () => {
