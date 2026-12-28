@@ -41,6 +41,7 @@ import {
 } from '../probe-dispatch';
 import {
   PROBE_ENABLED_ENV_KEY,
+  PROBE_EXECUTION_LIVENESS_GUARD_ENV_KEY,
   PROBE_INACTIVITY_TIMEOUT_MS_ENV_KEY,
   PROBE_STALLED_SWEEPS_ENV_KEY,
   parseProbeBooleanEnv,
@@ -138,6 +139,9 @@ function makeProbe(
     //   收进 opts 却没递进探测器 ⇒ 喂食用例在「判据完全不吃台账」的变异下照样绿（假绿，
     //   R3 实测）。透传后验收①②才真的钉在「台账喂食 × 失联判据」这条线上。
     ...(opts.activityFeed !== undefined ? { activityFeed: opts.activityFeed } : {}),
+    // 执行体活性读口透传（@since task_1798465934725_7 · 长静默命令失联误杀修复）：
+    //   判据①到点时先问「执行体还在吗」—— 在 ⇒ 不判 timeout、锚刷新（idle 从新锚起算）。
+    ...(opts.executionLiveness !== undefined ? { executionLiveness: opts.executionLiveness } : {}),
   });
   return { probe, clock, state };
 }
@@ -451,6 +455,203 @@ describe('工作区进展计入活动判死（活动台账喂食 × 失联判据
     expect(sink.events).toHaveLength(1);
     expect(sink.events[0]!.type).toBe('timeout');
     expect(sink.events[0]!.last_activity_at).toBe(1_000_000); // 基线 = startedAt，逐字不变。
+  });
+});
+
+// ============================================================================
+// ①-c 长静默命令的活性护栏（@since task_1798465934725_7 · 长静默命令失联误杀修复）
+//   真机事故 task_1798459232087_12：worker 正在跑全量 jest（365s+ 无输出）⇒ 事件流静默
+//   ⇒ 900s idle 宽限到点 ⇒ 网关这条判死路径把**活着的 worker** 判死。
+//   判据层口径：到点先问「执行体还在吗」—— 在 **且** 任务自带 idle 尺（执行层看门狗用同一把
+//   尺武装着 ⇒ 让位是移交不是弃权）⇒ 不产 timeout 事件、活动锚刷到判定时刻
+//   （idle 从新锚起算 ⇒ 长命令结束前后都不会被本路径误杀）；
+//   不在 / 判不了 / 没带尺 / 刷不了锚 ⇒ 照旧判死（护栏不放宽判死面，判死权不外流）。
+// ============================================================================
+
+describe('长静默命令的活性护栏（判据层 · @since task_1798465934725_7）', () => {
+  /** 记账活动台账（读口 + 刷新口一体：钉「刷到哪一刻」）。 */
+  function makeActivityFeed(initial: ReadonlyMap<string, number> = new Map()): {
+    readonly map: Map<string, number>;
+    readonly feed: { readonly read: () => ReadonlyMap<string, number>; readonly mark: (taskId: string, at?: number) => void };
+  } {
+    const map = new Map<string, number>(initial);
+    return {
+      map,
+      feed: {
+        read: (): ReadonlyMap<string, number> => map,
+        mark: (taskId: string, at?: number): void => {
+          map.set(taskId, at ?? Date.now());
+        },
+      },
+    };
+  }
+
+  it('① 长静默命令（901s 静默）到点时执行体仍在 ⇒ 不产 timeout 事件 + 活动锚刷到判定时刻', async () => {
+    const sink = makeSink();
+    const activity = makeActivityFeed();
+    const clock = makeClock();
+    const { probe } = makeProbe({
+      // 任务自带 idle 尺（900s）⇒ 传输层看门狗用同一把尺武装着（让位 = 移交）。
+      tasks: [runningTask({ idleTimeoutMs: 900_000 })],
+      deliver: sink.deliver,
+      activityFeed: activity.feed,
+      executionLiveness: { read: () => 'alive' },
+      inactivityTimeoutMs: 900_000,
+      stalledSweeps: 3,
+    }, clock);
+
+    await probe.sweep(); // 基线拍：观测值 = startedAt = 1_000_000（不判定）。
+    expect(sink.events).toHaveLength(0);
+
+    // 长静默段：worker 在跑全量 jest（901s 无输出）⇒ 距最后活动 901s ≥ 900s 阈值。
+    clock.advance(901_000);
+    await probe.sweep();
+
+    // 护栏生效：本拍不判 timeout（不误杀活着的 worker）。
+    expect(sink.events).toHaveLength(0);
+    // 活动锚刷到判定时刻（idle 从新锚起算）。
+    expect(activity.map.get('task-1')).toBe(1_901_000);
+  });
+
+  it('①-b 365s+ 静默段不再误杀：尺 300s / 静默 365.001s ⇒ 到点也不判 timeout，锚刷到判定时刻', async () => {
+    const sink = makeSink();
+    const activity = makeActivityFeed();
+    const clock = makeClock();
+    const { probe } = makeProbe({
+      // 尺 = 300s（生产派单最常见的 idle 尺之一）；全量 jest 的静默段 365s+ ⇒ 早就过了尺。
+      tasks: [runningTask({ idleTimeoutMs: 300_000 })],
+      deliver: sink.deliver,
+      activityFeed: activity.feed,
+      executionLiveness: { read: () => 'alive' },
+      inactivityTimeoutMs: 300_000,
+      stalledSweeps: 3,
+    }, clock);
+
+    await probe.sweep(); // 基线拍。
+    clock.advance(365_001); // 静默 365.001s ≥ 尺 300s ⇒ 照旧口径此刻就该判 timeout。
+    await probe.sweep();
+
+    // 护栏生效：不误杀（worker 还在跑那条长命令），锚刷到判定时刻。
+    expect(sink.events).toHaveLength(0);
+    expect(activity.map.get('task-1')).toBe(1_365_001);
+  });
+
+  it('② 对照段：同一时间线但执行体不在（absent）⇒ 照旧产 timeout 事件（护栏不放宽判死面）', async () => {
+    const sink = makeSink();
+    const activity = makeActivityFeed();
+    const clock = makeClock();
+    const { probe } = makeProbe({
+      tasks: [runningTask({ idleTimeoutMs: 900_000 })],
+      deliver: sink.deliver,
+      activityFeed: activity.feed,
+      executionLiveness: { read: () => 'absent' },
+      inactivityTimeoutMs: 900_000,
+      stalledSweeps: 3,
+    }, clock);
+
+    await probe.sweep();
+    clock.advance(901_000);
+    await probe.sweep();
+
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]!.type).toBe('timeout');
+    expect(sink.events[0]!.last_activity_at).toBe(1_000_000);
+    // 锚不被无证据地推后（真失联 ⇒ 锚就是判定依据）。
+    expect(activity.map.has('task-1')).toBe(false);
+  });
+
+  it('③ 锚刷新语义：顺延后 idle 从新锚起算（再静默一个窗口才可能再判）', async () => {
+    const sink = makeSink();
+    const activity = makeActivityFeed();
+    const clock = makeClock();
+    const { probe } = makeProbe({
+      tasks: [runningTask({ idleTimeoutMs: 900_000 })],
+      deliver: sink.deliver,
+      activityFeed: activity.feed,
+      executionLiveness: { read: () => 'alive' },
+      inactivityTimeoutMs: 900_000,
+      stalledSweeps: 3,
+    }, clock);
+
+    await probe.sweep(); // 基线拍。
+    clock.advance(901_000);
+    await probe.sweep(); // 到点 ⇒ 顺延 + 锚刷新到 1_901_000。
+    expect(activity.map.get('task-1')).toBe(1_901_000);
+
+    // 再过 899.999s（距新锚 899_999ms < 900_000ms 阈值）⇒ 未到点 ⇒ 不判。
+    clock.advance(899_999);
+    await probe.sweep();
+    expect(sink.events).toHaveLength(0);
+
+    // 再过 1ms（距新锚 900_000ms = 阈值）⇒ 又到点 ⇒ 又一次顺延 + 锚再刷新（仍不判死）。
+    clock.advance(1);
+    await probe.sweep();
+    expect(sink.events).toHaveLength(0);
+    expect(activity.map.get('task-1')).toBe(2_801_000);
+  });
+
+  it('④ 活性判不了（unknown）⇒ 照旧判 timeout（判不了不等于活）', async () => {
+    const sink = makeSink();
+    const clock = makeClock();
+    const { probe } = makeProbe({
+      tasks: [runningTask({ idleTimeoutMs: 900_000 })],
+      deliver: sink.deliver,
+      executionLiveness: { read: () => 'unknown' },
+      inactivityTimeoutMs: 900_000,
+      stalledSweeps: 3,
+    }, clock);
+
+    await probe.sweep();
+    clock.advance(901_000);
+    await probe.sweep();
+
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]!.type).toBe('timeout');
+  });
+
+  it('⑤ 任务没带 idle 尺（没人替我们收尸）⇒ 照旧判 timeout（判死权不外流）', async () => {
+    const sink = makeSink();
+    const activity = makeActivityFeed();
+    const clock = makeClock();
+    const { probe } = makeProbe({
+      // 任务行**不带** idleTimeoutMs ⇒ 探针吃配置阈值，传输层看门狗可能压根没武装。
+      tasks: [runningTask()],
+      deliver: sink.deliver,
+      activityFeed: activity.feed,
+      executionLiveness: { read: () => 'alive' },
+      inactivityTimeoutMs: 900_000,
+      stalledSweeps: 3,
+    }, clock);
+
+    await probe.sweep();
+    clock.advance(901_000);
+    await probe.sweep();
+
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]!.type).toBe('timeout');
+    // 锚不刷新（没有让位 ⇒ 没有新起点）。
+    expect(activity.map.has('task-1')).toBe(false);
+  });
+
+  it('⑥ 刷不了锚（台账没有刷新口）⇒ 照旧判 timeout（让位必须有新的 idle 起点）', async () => {
+    const sink = makeSink();
+    const clock = makeClock();
+    const { probe } = makeProbe({
+      tasks: [runningTask({ idleTimeoutMs: 900_000 })],
+      deliver: sink.deliver,
+      // 台账只读不刷 ⇒ 刷不了锚 ⇒ 不让位（否则 idle 永不重算 ⇒ 永不改死）。
+      activityFeed: { read: (): ReadonlyMap<string, number> => new Map() },
+      executionLiveness: { read: () => 'alive' },
+      inactivityTimeoutMs: 900_000,
+      stalledSweeps: 3,
+    }, clock);
+
+    await probe.sweep();
+    clock.advance(901_000);
+    await probe.sweep();
+
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]!.type).toBe('timeout');
   });
 });
 
@@ -804,5 +1005,35 @@ describe('配置面（resolveLostContactProbeConfig）', () => {
     expect(PROBE_STALLED_SWEEPS_DEFAULT).toBe(3);
     expect(PROBE_DELIVER_MAX_ATTEMPTS_DEFAULT).toBe(3);
     expect(PROBE_DELIVER_BACKOFF_BASE_MS_DEFAULT).toBe(1_000);
+  });
+
+  it('活性护栏总闸（@since task_1798465934725_7）：显式入参 / env 都能关；缺省 = 键不进 resolved（护栏生效）', () => {
+    // 缺省：键**缺席** ⇒ 组合根按「护栏生效」解读（缺省不靠 resolved 表达）。
+    expect(resolveLostContactProbeConfig({ env: {} })).toBeUndefined();
+    // 显式关 ⇒ resolved 里带 false（组合根据此不接活性读口 ⇒ 行为逐字回到护栏之前）。
+    expect(
+      resolveLostContactProbeConfig({ config: { executionLivenessGuard: false }, env: {} })
+    ).toEqual({ executionLivenessGuard: false });
+    // env 后备：false 认得出；显式入参 > env。
+    expect(
+      resolveLostContactProbeConfig({
+        env: { [PROBE_EXECUTION_LIVENESS_GUARD_ENV_KEY]: 'off' },
+      })
+    ).toEqual({ executionLivenessGuard: false });
+    expect(
+      resolveLostContactProbeConfig({
+        config: { executionLivenessGuard: true },
+        env: { [PROBE_EXECUTION_LIVENESS_GUARD_ENV_KEY]: 'off' },
+      })
+    ).toEqual({ executionLivenessGuard: true });
+    // 认不出来的值 = 没配置（不猜）⇒ 键不进 resolved ⇒ 仍走缺省（护栏生效）。
+    const warnings: string[] = [];
+    expect(
+      resolveLostContactProbeConfig({
+        env: { [PROBE_EXECUTION_LIVENESS_GUARD_ENV_KEY]: 'banana' },
+        logger: (line) => warnings.push(line),
+      })
+    ).toBeUndefined();
+    expect(warnings).toHaveLength(1);
   });
 });

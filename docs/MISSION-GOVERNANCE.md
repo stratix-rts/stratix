@@ -1543,6 +1543,28 @@ task_run 会话已断 / 已关（`session_vanished`）。
 **探测器只观测 + 通知，不处置**：任务相位（`running → failed`）归执行环 / 传输层看门狗
 （空闲判死已有 `idle_timeout` 分类码）。失联面只回答一件事：**派发方知道它的子 agent 失联了没有**。
 
+### 判据层的活性让位（事件流静默 ≠ 失联）
+
+**口径（一句）**：判据①到点时若**执行体仍在跑**（app 层 `taskExecutionSite` 的活证据）**且**任务自带
+`idleTimeoutMs`（传输层看门狗用**同一把尺**武装着、裁决有界），本拍**不判 timeout** ——
+活动锚刷到判定时刻（**idle 从新锚起算**），判死**让位**给执行层看门狗；
+否则（执行体不在 / 判不了 / 任务没带尺 / 刷不了锚）**照旧判死**。
+
+落点（判据单源，判据层与处置层共用同一份裁决）：
+`src/stratix-gateway/service/probe-dispatch.ts`（`verdictDefersForLiveExecution` / `hasExecutionIdleRuler`）
+与 `probe-dispatch-disposition.ts`（落锤前最后一道闸）；接线在 `boot.ts`
+（活性读口 = app 层 `taskService.taskExecutionSite`，不另造一套「算不算活着」）；
+总闸 `STRATIX_PROBE_EXECUTION_LIVENESS_GUARD`（缺省 = 护栏生效；显式关 ⇒ 行为逐字回到护栏之前）。
+
+**why（真机三案 · 冤杀）**：`task_1798456908341_1`（尺 300s，gap 300.024s）、
+`task_1798459232087_12`（尺 900s，gap 901.024s）、`task_1798464414824_1`（尺 900s，gap 919.761s）——
+worker 当时正在跑全量 jest（365s+ 无输出）⇒ 事件流静默 ⇒ idle 尺到点 ⇒ 网关这条路径先把
+**活着的 worker** 落了 `failed`（传输层看门狗此刻正按忙树证据顺延 ⇒ 两条路径打架，网关这条赢了）。
+⇒ 让位的前提是**移交**而不是**弃权**：执行层持同一把尺、且它的裁决有界
+（忙树豁免连坐上限 / 静默预算 / 零产出连坐 / 硬超时都在它那条链上）⇒ 网关让位不丢判死能力；
+反过来，任务没带尺（传输层可能压根没武装看门狗）⇒ 网关**不让位**（判死权不外流）。
+
+
 ### 结构化失联事件契约
 
 落点：`src/stratix-gateway/service/probe-dispatch.ts`（`LostContactKind` / `LostContactEvent`）。
@@ -1595,6 +1617,7 @@ task_run 会话已断 / 已关（`session_vanished`）。
 | `STRATIX_PROBE_DELIVER_MAX_ATTEMPTS` | `PROBE_DELIVER_MAX_ATTEMPTS_DEFAULT` | `3`（首次 + 至多 2 次重试） |
 | `STRATIX_PROBE_DELIVER_BACKOFF_BASE_MS` | `PROBE_DELIVER_BACKOFF_BASE_MS_DEFAULT` | `1_000` |
 | `STRATIX_PROBE_DEAD_LETTER_MAX_LINES` | `PROBE_DEAD_LETTER_MAX_LINES_DEFAULT` | `500` |
+| `STRATIX_PROBE_EXECUTION_LIVENESS_GUARD` | —（不配 = 护栏生效） | `1/true/yes/on` 开（缺省同值）；`0/false/no/off` 关；其它**不猜** |
 
 另有两个**非 env** 常量：`PROBE_DEAD_LETTER_FILE_DEFAULT` = `probe-dispatch-dead-letters.jsonl`；
 `PROBE_ACTIVITY_LEDGER_MAX_ENTRIES` = `512`（进程内活动台账上限）。

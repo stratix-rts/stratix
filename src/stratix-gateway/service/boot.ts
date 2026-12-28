@@ -236,6 +236,7 @@ import {
   createLostContactProbe,
   createProbeActivityFeed,
   PROBE_SWEEP_INTERVAL_DEFAULT_MS,
+  type ExecutionLiveness,
   type LostContactEvent,
 } from './probe-dispatch';
 import { createVerdictExecutionStopper } from './process-death-watchdog';
@@ -565,6 +566,16 @@ export interface ServiceBootOptions {
      *   （**动作仍是落 failed** —— 改派由既有改道链承接，不做第二套双结算改派）。
      */
     readonly timeoutDisposition?: 'fail' | 'reassign';
+    /**
+     * **执行体活性护栏**（@since task_1798465934725_7 · 长静默命令失联误杀修复）；
+     * 缺省 = **护栏生效**（键缺席即开）。
+     *
+     * what：判死前问一句「这条任务还有没有活着的执行体」—— 有 ⇒ 本次 timeout 判定站不住
+     *   （worker 在跑一条无输出的长命令：全量 jest 365s+ ⇒ 事件流静默 ≠ 失联）⇒
+     *   不落 failed，活动锚刷新、idle 从新锚起算（真挂死交传输层看门狗裁决）。
+     * `false` ⇒ 显式关（行为逐字回到护栏之前）。
+     */
+    readonly executionLivenessGuard?: boolean;
     /**
      * 直投 sink 端口（进程内同步直调；缺省 = console.log）。
      * 抛错 = 投递失败 ⇒ 走指数退避重试 → 超限落死信台账。
@@ -1800,6 +1811,37 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     const schedule = options.lostContactProbe;
     if (!schedule || schedule.enabled === false || !options.dataDir) return null;
     const activityFeed = createProbeActivityFeed();
+    // —— 执行体活性护栏（@since task_1798465934725_7 · 长静默命令失联误杀修复）——
+    //   事故（task_1798459232087_12）：worker 正在跑全量 jest（365s+ 无输出）⇒ 事件流静默
+    //   ⇒ 900s idle 宽限到点 ⇒ 网关这条判死路径先落 failed ⇒ 活的 worker 被冤杀
+    //   （传输层自己的看门狗正按忙树证据给长命令顺延 —— 两条路径打架，网关这条赢了）。
+    //   修法：判死前问一句「执行体还在吗」——
+    //   在 ⇒ 判死不成立，活动锚刷新、idle 从新锚起算（真挂死交传输层看门狗裁决）。
+    //   口径：读口缺席 ⇒ `unknown`（判不了）⇒ 照旧判死（护栏不放宽判死面）。
+    //   护栏总闸：`executionLivenessGuard === false` ⇒ 显式关掉（行为逐字回到护栏之前）。
+    const livenessGuardOn = schedule.executionLivenessGuard !== false;
+    const readExecutionLiveness = (taskId: string): ExecutionLiveness => {
+      // 活性读口 = app 层 task-service 的 `taskExecutionSite`（**执行体在不在**的权威口径；
+      //   orphan-task-reconcile / lost-session-residue / MCP 的 orphan-settle 用的是同一份语义）——
+      //   统一入口优先于局部补丁：不在这里另造一套「算不算活着」。
+      const probeSite = service.taskService?.taskExecutionSite?.bind(service.taskService);
+      // 读口缺席（无执行环 / 端口未接）⇒ 判不了 ⇒ `unknown`（绝不编造活性）。
+      if (probeSite === undefined) return 'unknown';
+      try {
+        const state = probeSite(taskId);
+        // alive = 执行体在跑；gone = 现场没了；unknown = 判不了（跨重启可续接 / 认领租约不明）。
+        if (state === 'alive') return 'alive';
+        if (state === 'gone') return 'absent';
+        return 'unknown';
+      } catch {
+        return 'unknown';
+      }
+    };
+    // 活动锚刷新口（顺延时用）：刷 ①级活动台账（判据吃的那本账）——
+    //   不刷影子账（影子账的语义是「输出活动」，执行体活着不等于有输出 ⇒ 混进去读面会说谎）。
+    const refreshActivityAnchor = (taskId: string, at?: number): void => {
+      activityFeed.mark(taskId, at);
+    };
     // —— 判死后进程真停（@since task_1798415958456_27 · R2 返修 · 需求②；R3 收进模块：task_1798442887934_48）——
     //   事故：宣判 idle_timeout 后 worker 进程没被停（又跑了 2.5 分钟完成提交）
     //   ⇒ 宣判时快照 ≠ 最终工作区，且「判死」与「进程还在跑」并存的假象。
@@ -1841,6 +1883,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       //   判死落锤当刻读影子账（影子账与组合根真账观测同一批落库记录 ⇒ 读数一致）。
       //   无 storage（缺省 / 夹具）⇒ 影子账缺席 ⇒ 读口也不注入 ⇒ 处置文案与现状逐字一致。
       ...(outputActivityShadow !== null ? { readPumpLastOutputAt } : {}),
+      // 执行体活性复核口（@since task_1798465934725_7）：落锤前问「执行体还在吗」
+      //   —— 在 ⇒ 本次 timeout 判定站不住（长静默命令在跑）⇒ 不落 failed、锚刷新、留痕顺延。
+      //   护栏显式关 ⇒ 不注入（判据与处置都回到护栏之前的行为，逐字不变）。
+      ...(livenessGuardOn ? { readExecutionLiveness } : {}),
+      ...(livenessGuardOn ? { refreshActivityAnchor } : {}),
       policy: schedule.timeoutDisposition === 'reassign' ? 'reassign' : 'fail',
       logger,
     });
@@ -1853,7 +1900,15 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       //   feed 此前建了但从未进 deps（判据链①级整级悬空 ⇒ openclaw 缓冲通道整轮零事件、
       //   恒走 startedAt 基线被 idle_timeout 误杀）。判定逻辑与事件形状零改动 ——
       //   这里只把台账读口递进去，让①级真的吃得到信号。
-      activityFeed: { read: () => activityFeed.read() },
+      activityFeed: {
+        read: () => activityFeed.read(),
+        // 活动锚刷新口（@since task_1798465934725_7）：护栏顺延时把锚刷到判定时刻
+        //   （idle 从新锚起算）—— 护栏显式关 ⇒ 不给 mark（判据层刷不了锚，逐字回到旧行为）。
+        ...(livenessGuardOn ? { mark: (taskId: string, at?: number) => activityFeed.mark(taskId, at) } : {}),
+      },
+      // 执行体活性读口（@since task_1798465934725_7）：判据①到点时先问「执行体还在吗」
+      //   —— 在 ⇒ 不判 timeout、锚刷新（长静默命令不再被误杀）；判不到 ⇒ 照旧判死。
+      ...(livenessGuardOn ? { executionLiveness: { read: readExecutionLiveness } } : {}),
       deliver: (event: LostContactEvent): void => {
         upstreamDeliver(event);
         if (event.type === 'timeout') timeoutDisposition.handle(event);
