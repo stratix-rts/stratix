@@ -106,7 +106,7 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
 | 层 | 内容 | 时机 | 接口变更时要改吗 |
 |---|---|---|---|
 | ① 环境变量（结构化连接） | STRATIX_SERVICE_URL / STRATIX_TASK_ID / STRATIX_CHARACTER_ID / STRATIX_WORKTREE | spawn 时注入 | 否（值由派单器生成，格式稳定） |
-| ② worker 环境模板（常量纪律） | 五动词工作流（干活随手 progress、卡住就 ask、完成前自验）+ 一句指路：「接口能力用 `stratix --help` 自查」 | 一次性配置（角色建档时） | **否（常量，接口无关）** |
+| ② worker 环境模板（常量纪律） | 五动词工作流（干活随手 progress、卡住就 ask、完成前自验）+ 能力边界声明：「`stratix --help` 的输出即你的全部能力；它没有列出的命令不属于你，即使可执行也勿调用」 | 一次性配置（角色建档时） | **否（常量，接口无关）** |
 | ③ brief | 任务内容（SPEC/验收/范围） | 派单时生成 | 否（接口无关） |
 | ④ 版本门 | spawn 后第一步 `stratix version --json` 自检：CLI 与服务 API 版本不兼容即 fail-fast | 每次 spawn | 自动生效 |
 
@@ -174,6 +174,7 @@ stratix serve start|stop|status|logs
 ### 4.4 CLI 角色化（防误用与越权）
 
 - **worker 安装面**：worker 环境里的 `stratix` 仅含 §4.1 五动词 + `--json` 只读查询；serve/doctor/board 属运维面，worker 面不存在；
+- **help 即能力边界（S4 验收项）**：每个安装面的顶层 `--help` 必须恰好等于该角色的全部能力面——worker 二进制顶层 help 只见五动词+version，不见 serve/doctor/board；配合 §3.1 指路句「help 没列的不属于你」，即使环境配置错误混入完整二进制，worker 也不会尝试越面命令；
 - **实现口径**：拆二进制（worker 环境只装自举面）或运维子命令要求 operator token（worker 环境不注入）；
 - **边界声明**：这防的是 Agent 误用/越权，防不了同机同用户下有 shell 的恶意进程——那是 §9 的韧性命题，不靠 CLI 门禁硬扛。
 
