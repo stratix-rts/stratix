@@ -99,6 +99,21 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
 
 **连锁简化**：MCP 只有编排单面（§2.2 的 19 工具），tools/list 无需按 caller 过滤；角色分发从「MCP 过滤机制」降为「CLI 二进制拆分」（§4.4 worker 安装面 vs 运维面）——S1 复杂度下降一档。
 
+### 3.1 注入协议：四层，接口变更零传播（owner 09:39 之问）
+
+**注入时机**：worker spawn 时一次性完成（派单动作的 spawn 步骤，非交互无后补）。
+
+| 层 | 内容 | 时机 | 接口变更时要改吗 |
+|---|---|---|---|
+| ① 环境变量（结构化连接） | STRATIX_SERVICE_URL / STRATIX_TASK_ID / STRATIX_CHARACTER_ID / STRATIX_WORKTREE | spawn 时注入 | 否（值由派单器生成，格式稳定） |
+| ② worker 环境模板（常量纪律） | 五动词工作流（干活随手 progress、卡住就 ask、完成前自验）+ 一句指路：「接口能力用 `stratix --help` 自查」 | 一次性配置（角色建档时） | **否（常量，接口无关）** |
+| ③ brief | 任务内容（SPEC/验收/范围） | 派单时生成 | 否（接口无关） |
+| ④ 版本门 | spawn 后第一步 `stratix version --json` 自检：CLI 与服务 API 版本不兼容即 fail-fast | 每次 spawn | 自动生效 |
+
+**铁律：注入文本禁止罗列命令/参数清单**。`--help` 与 MCP tools/list 是唯一接口文档（schema 单一源派生），注入只指路不抄书——抄书即漂移源。
+
+**MCP/CLI 变更的传播路径（答案：注入内容永不需要改）**：schema 单一源更新 → CLI --help / MCP tools/list 同源自动反映 → 版本号 bump → 旧 worker 被④版本门拦截。四层注入全程零改动。现状迁移：派单文本合同里的接口说明段落（工具清单/参数说明）在 S4 落地时删除，换指路句+版本门。
+
 ## 4. CLI 通道：按消费者形态分工（不是 MCP 镜像）
 
 **分工判据：消费者是什么形态，就用什么通道**。MCP 是持久会话协议（工具发现+schema 描述），CLI 是单发进程（退出码+管道）。四个 CLI 不可替代场景：
