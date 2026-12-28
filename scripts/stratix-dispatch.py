@@ -19,6 +19,21 @@
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
+  stratix-dispatch.py merge --task-id task_xxx [--driver DRIVER] [--instance ID] [--rescue] [--merge-failed]
+
+收割（仅 merge 生效；@since task_1798427409286_5）：
+  merge 子命令以**父会话身份**（--driver，缺省 external:xunji —— 与 assign 的 driver_claim
+  同一身份）调 stratix_delivery_merge 并回指定交付。why：公共端点缺省身份 external:mcp
+  不是项目活跃 driver，父会话直调会被 driver_not_active 拒（2026-12-28 上午 docs 冒烟
+  实证：收割缺父会话身份通道）。
+  回执 stdout 纯 JSON（与 result 同形）；摘要行（merge_status / merge_commit / detail /
+  scene）走 stderr —— stdout 不混摘要，调用方按行解析不破。
+  退出码：merged / already_merged ⇒ 0；其余终态（dirty_tree 等）⇒ 1；MCP 报错（门禁
+  不足 / driver_not_active / 合并失败）⇒ 1 + stderr 一行死因。合并失败现场原样保留
+  （MCP 侧不清洗），人工接手后重试。
+  --rescue / --merge-failed 是 failed 交付的两条窄门（语义与 MCP 侧同名入参逐字一致，
+  互斥）：补录已发生的并回走 --rescue；要本产品直接并回走 --merge-failed；同给
+  退出码 2（零副作用，对齐 MCP 侧 invalid_arguments）。
 
 角色参数（仅 assign 生效）：
   --character      须传 stratix_registry characters 里的角色 **id**（形如 character_<id>）；
@@ -4007,10 +4022,44 @@ def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) 
     return 0
 
 
+def run_merge(base: str, args) -> int:
+    """以父会话身份经 stratix_delivery_merge 收割指定交付（@since task_1798427409286_5）。
+
+    身份通道：请求体带 driver（缺省 external:xunji，与 assign 的 driver_claim 同一身份）
+    —— 公共端点缺省身份 external:mcp 不是项目活跃 driver，父会话直调会被
+    driver_not_active 拒（2026-12-28 上午 docs 冒烟实证：收割缺父会话身份通道）。
+    回执 stdout 纯 JSON（与 result 同形），摘要行（merge_status / merge_commit / detail /
+    scene）走 stderr；merged / already_merged ⇒ 退出码 0，其余终态（dirty_tree 等）⇒ 1；
+    MCP 报错 ⇒ 1 + stderr 一行死因（合并失败现场原样保留，绝不清洗）。
+    """
+    payload = {"task_id": args.task_id, "driver": args.driver}
+    if args.instance:
+        payload["instance"] = args.instance
+    if args.rescue:
+        payload["rescue"] = True
+    if args.merge_failed:
+        payload["merge_failed"] = True
+    try:
+        # 合并是真实 git 动作（no-ff 合并可能碰大 diff），超时给足 300s（不吃 call 缺省 90s）。
+        receipt = call(base, "stratix_delivery_merge", payload, timeout=300)
+    except Exception as error:
+        print(f"merge 失败: {error}", file=sys.stderr)
+        return 1
+    print_json(receipt)
+    status = receipt.get("status") if isinstance(receipt, dict) else None
+    print(f"merge_status: {summary_value(status)}", file=sys.stderr)
+    if isinstance(receipt, dict):
+        for key in ("merge_commit", "detail", "scene"):
+            if receipt.get(key) is not None:
+                print(f"{key}: {summary_value(receipt.get(key))}", file=sys.stderr)
+    return 0 if status in ("merged", "already_merged") else 1
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("cmd", choices=["status", "assign", "result"])
-    ap.add_argument("--instance", help="项目实例 id；assign 必给（driver_claim 与 stratix_task_assign 各透传一次）")
+    ap.add_argument("cmd", choices=["status", "assign", "result", "merge"])
+    ap.add_argument("--instance", help="项目实例 id；assign 必给（driver_claim 与 stratix_task_assign 各透传一次）；"
+                                          "merge 选给（透传 stratix_delivery_merge 的 instance，切到指定副本作用域）")
     ap.add_argument("--character",
                     help="角色 id（stratix_registry characters 里的 id，形如 character_<id>）；"
                          "角色名不接受，给了名字会先调 stratix_registry 确定性解析："
@@ -4264,6 +4313,20 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
     ap.add_argument("--driver", default="external:xunji")
     ap.add_argument("--task-id")
+    # 收割身份通道（@since task_1798427409286_5）：merge 子命令以父会话身份（--driver，
+    # 缺省 external:xunji）调 stratix_delivery_merge —— 直调公共端点缺省身份 external:mcp
+    # 不是活跃 driver，会被 driver_not_active 拒。--rescue / --merge-failed 是 failed 交付
+    # 的两条窄门，语义与 MCP 侧同名入参逐字一致（互斥，入口提前拒收）。
+    ap.add_argument("--rescue", action="store_true", default=False,
+                    help="merge 专用：failed 交付的救援补录窄门（透传 MCP 的 rescue，布尔）"
+                         "—— 并回已是既成事实、只欠台账时用（血统探针证得才放行，"
+                         "不重跑 git merge）；与 --merge-failed 互斥（同给退出码 2，"
+                         "零副作用）；不给 ⇒ 请求体不出现 rescue 键")
+    ap.add_argument("--merge-failed", dest="merge_failed", action="store_true", default=False,
+                    help="merge 专用：failed 交付的原生并回通道（透传 MCP 的 merge_failed，"
+                         "布尔）—— 这次失败留下了交付快照、要本产品直接并回时用；"
+                         "与 --rescue 互斥（同给退出码 2，零副作用）；"
+                         "不给 ⇒ 请求体不出现 merge_failed 键")
     ap.add_argument("--wait", action="store_true",
                     help="循环等待到终态，再调用 result（assign 与 result 均适用）")
     ap.add_argument("--wait-timeout", type=float,
@@ -4307,6 +4370,17 @@ def main(argv: list[str] | None = None) -> int:
                  "（基点由登记处解析）；要自己指定基点就只给 --base-ref")
     if a.cmd == "result" and not a.task_id:
         ap.error("result 需要 --task-id")
+    # merge 子命令门禁（@since task_1798427409286_5）：全部在 discover 之前拒收 ——
+    # 零副作用（不触网、不占 driver、不动任何交付）。
+    if a.cmd == "merge" and not a.task_id:
+        ap.error("merge 需要 --task-id")
+    if a.cmd == "merge" and a.wait:
+        ap.error("--wait 只适用于 assign / result（merge 同步返回并回回执，不等待终态）")
+    if a.cmd == "merge" and a.rescue and a.merge_failed:
+        ap.error("--rescue 与 --merge-failed 不能同时给（补录与原生并回是两套证据口径）"
+                 "—— 对齐 MCP 侧 invalid_arguments")
+    if a.cmd != "merge" and (a.rescue or a.merge_failed):
+        ap.error("--rescue / --merge-failed 只适用于 merge")
     # 预算参数门禁：必须在 discover / driver_claim 之前拒收，保证零副作用
     # （不建单、不派活、不占 driver）。0 是合法值 —— 由 MCP 展开成推荐默认，
     # 脚本不自行展开（权威门禁留在 MCP 侧）。
@@ -4541,6 +4615,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "result":
         return run_result(base, a.task_id, a.wait, a.wait_timeout)
+
+    # 收割（@since task_1798427409286_5）：必须在角色解析之前分流 —— merge 不带 --character，
+    # 落进下面的 resolve_character 会拿 None 去查名册（把合并请求变成一次 registry 误调用）。
+    if a.cmd == "merge":
+        return run_merge(base, a)
 
     # 编组交付物必须在任何写调用之前本地预检；只读 status 失败时不派单。
     if a.mission_id is not None:

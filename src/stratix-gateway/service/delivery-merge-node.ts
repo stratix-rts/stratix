@@ -56,11 +56,28 @@
  *      ② 没配 docs 检出 / 检出不在那条分支上 ⇒ 先问幂等（交付头已在 docs/product-atlas 血统上 ⇒
  *         `already_merged`），真未并回才 failed，死因写明 STRATIX_DOCS_PATH 与人工并回指引。
  *      识别的任一探针判不了（基线引用缺失 / git 不可用）⇒ 按「不是 docs 线」落回既有路径（与引入前逐字同行为）。
+ *  11. **交付线声明优先 + merge-base 识别修正**（@since task_1798427409286_5）——
+ *      ① probeDeliveryLine 的 docs 识别改用 **merge-base 语义**：派单侧记录的 baseCommit 是**检出
+ *         HEAD**（派单基点），不是理想的「分叉点」形态 —— 基点钉在 docs 线上另一条任务分支头
+ *         （**领先于** origin/docs/product-atlas）时，旧的单向 is-ancestor 判「基点不是 docs 基线
+ *         的祖先」⇒ 误判 main ⇒ 主根合并尝试（实证 2026-12-28 上午 docs 冒烟 task_1798423056591_25：
+ *         被 detached 护栏拦住未污染，但路由已错）。新问法「基点与 docs 基线的 merge-base 落在哪条
+ *         线上」对领先 / 落后 / 分叉三种形态都答对。
+ *      ② 派单面显式声明（`workspace.target_repo`，经 `MergeDeliveryInput.targetRepo` 或
+ *         `options.declaredTargetRepo` 钩子进来）**优先于 git 事实探测**：声明 docs ⇒ 照文档线
+ *         处置；声明 server / world ⇒ 照主线路径；探测与声明冲突 ⇒ console.warn 留痕一行 + 回执
+ *         detail 点明（不静默）。没声明 ⇒ 识别照 git 事实（第 10 条既有语义逐字不变）。
+ *      生产接线缺口（如实记录，不假装已通）：`workspace.target_repo` 目前只在派单回执回显、
+ *         未落任务记录；MCP 工具层（stratix_delivery_merge → mergePort）也尚未透传 targetRepo ——
+ *         mcp/** 与组合根是另一在途任务的写域，本单只落**落盘侧**（判定 + 声明通道 + 测试），
+ *         接线由后续单补（组合根传 declaredTargetRepo 钩子即可，落盘侧零改动）。
  *
  * @since task_1797327504494_37
  * @since task_1797523891956_9 · detached HEAD 守卫 + 同树 already_merged 幂等
  * @since task_1798154863587_1 · 幂等门先走 + 拒收信封带回落根变量名与修复线索
  * @since task_1798415991026_31 · docs 线交付路由（git 事实识别 + docs 检出同套合并流 / 幂等识别 / 明确拒收）
+ * @since task_1798427409286_5 · docs 识别 merge-base 语义修正（钉 docs 分支头派单不再误判）
+ *   + 交付线声明优先（target_repo 声明赢过 git 事实探测，冲突留痕）
  */
 
 import { spawnSync } from 'child_process';
@@ -70,6 +87,8 @@ import {
   DOCS_LINE_BRANCH,
   DOCS_LINE_CHECKOUT_ENV,
   DOCS_LINE_LINEAGE_REF,
+  isTargetRepoValue,
+  type TargetRepo,
 } from '../../core/dispatch/target-repo';
 
 /** 一次 git 探测 / 动作的落法：没跑成 = status null（不猜）。 */
@@ -97,7 +116,7 @@ export interface DeliveryMergeReceipt {
   readonly scene: string | null;
 }
 
-/** 合并入参：分支 + 基线 +（可选）交付头提交。 */
+/** 合并入参：分支 + 基线 +（可选）交付头提交 +（可选）派单面目标仓声明。 */
 export interface MergeDeliveryInput {
   /** 交付分支（信封 workspace 段）。 */
   readonly branch: string;
@@ -108,6 +127,13 @@ export interface MergeDeliveryInput {
    * 缺省（null / 空串）时退回分支自身（`git rev-parse <branch>^{tree}`）。
    */
   readonly headCommit?: string | null;
+  /**
+   * 派单面声明的目标仓（信封 `workspace.target_repo`；可选，@since task_1798427409286_5）。
+   * 声明优先：显式 docs ⇒ 交付按文档线处置（git 事实探测只作对照与冲突留痕）；
+   * 显式 server / world ⇒ 照主线路径（探测判 docs 的冲突只告警留痕，不照探测路由）。
+   * 缺省（undefined / null / 空白 / 词表外）⇒ 没有声明，识别照 git 事实（既有行为逐字不变）。
+   */
+  readonly targetRepo?: TargetRepo | null;
 }
 
 export interface MergeDeliveryNodeOptions {
@@ -130,6 +156,12 @@ export interface MergeDeliveryNodeOptions {
    * 组合根用 app/services/docs-line-path 的 resolveDocsLinePath 解析（env → 兄弟目录回退链）。
    */
   readonly docsCwd?: string | null | (() => string | null);
+  /**
+   * 声明解析钩子（可选；@since task_1798427409286_5）—— 入参没带 `targetRepo` 时，从这里取
+   * 派单面声明（组合根接线信封 / 任务登记处用）。返回 null / undefined = 此刻没有声明。
+   * 优先级：`input.targetRepo` > `declaredTargetRepo(input)` > 无声明（照 git 事实探测）。
+   */
+  readonly declaredTargetRepo?: ((input: MergeDeliveryInput) => TargetRepo | null | undefined) | null;
   /** 子进程超时毫秒；缺省 15000。 */
   readonly timeoutMs?: number;
   /** 测试注入口；缺省 child_process.spawnSync。 */
@@ -190,16 +222,54 @@ function ancestryVerdict(
 }
 
 /**
- * docs 线交付识别（git 事实，不猜 · @since task_1798415991026_31）：
- *   交付分叉点（信封 baseCommit）在 `origin/docs/product-atlas` 血统上 **且不在** `origin/master` 血统上
- *   ⇒ 'docs'；两条探针任一「不是」⇒ 'main'（普通交付）；任一判不了（基线引用缺失 / git 不可用）⇒ 'unknown'
- *   （调用方按「不是 docs 线」落回既有路径 —— 与引入前逐字同行为，绝不因为探针判不了就把一条普通交付
- *   误路由到 docs 检出）。
+ * merge-base 的**三态**读数（@since task_1798427409286_5）：0 = 有公共祖先（stdout 是 sha）/
+ * 1 = 无公共祖先（不相关历史）/ 其它（含基线引用缺失、对象不在本仓、探针崩了）= 判不了。
+ * docs 线识别的 merge-base 语义修正要用它 —— 「基点与 docs 基线的公共祖先落在哪条线上」
+ * 比「基点是不是 docs 基线的祖先」多覆盖一类现场：基点**领先于** docs 基线。
+ */
+function mergeBaseVerdict(
+  runner: typeof spawnSync,
+  cwd: string,
+  left: string,
+  right: string,
+  timeoutMs: number,
+):
+  | { readonly kind: 'sha'; readonly sha: string }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'unknown'; readonly detail: string | null } {
+  const result = run(runner, cwd, ['merge-base', left, right], timeoutMs);
+  if (result.status === 0) {
+    const sha = result.stdout.trim();
+    return sha.length > 0
+      ? { kind: 'sha', sha }
+      : { kind: 'unknown', detail: 'git merge-base 退出码 0 但没有输出公共祖先' };
+  }
+  if (result.status === 1) return { kind: 'none' };
+  return {
+    kind: 'unknown',
+    detail: tail(result.stderr) ?? `git merge-base ${left} ${right} 探测失败（判不了）`,
+  };
+}
+
+/**
+ * docs 线交付识别（git 事实，不猜 · @since task_1798415991026_31；merge-base 语义修正
+ *   @since task_1798427409286_5）：
  *
- * why 看分叉点不看交付头：交付头是 worker 新写的提交，并回前两条线上都找不到；分叉点是 worktree 拉起时
- *   就在文档线上的提交，是「这条交付从哪条线长出来」的唯一可靠事实。两条线自分叉点 c2ae86bd 后互不包含
- *   ⇒ 「在 docs 血统上且不在 master 血统上」只能来自 docs 线 worktree；master 系的分叉点在 origin/master
- *   祖先链上 ⇒ 第二条探针就把它挡回 'main'。
+ * 探针一（master 血统，先行）：基点是 `origin/master` 的祖先 ⇒ 'main'（含两线分叉前的公共祖先
+ *   —— 主线交付在这里就答完，判得了就不碰 docs 探针；没配 docs 线的部署少一次对缺失引用的探测。
+ *   旧序 docs 先行时这一档会先撞 docs 探针，'unknown' 与 'main' 在调用方本就同路（都落既有
+ *   路径），行为等价、探测更省）。
+ * 探针二（merge-base 语义）：基点不在 master 血统上时，拿它与 `origin/docs/product-atlas` 的
+ *   **merge-base** 判归属 —— 公共祖先落在 docs 线自己的血统上（不在 master 血统上）⇒ 'docs'；
+ *   公共祖先 = 两线分叉点（在 master 血统上）⇒ 'main'；无公共祖先 ⇒ 'main'（与 docs 线无关的
+ *   历史，落回既有路径）；基线引用缺失 / git 不可用 ⇒ 'unknown'（调用方按「不是 docs 线」落回
+ *   既有路径 —— 与引入前逐字同行为，绝不因为探针判不了就把一条普通交付误路由到 docs 检出）。
+ *
+ * why 看 merge-base 不只看 is-ancestor（本单实证 task_1798423056591_25）：派单侧记录的 baseCommit
+ *   是**检出 HEAD**（派单基点），不是「信封分叉点」的理想形态 —— 基点钉在 docs 线上另一条任务
+ *   分支头（领先于 origin/docs/product-atlas）时，「基点是不是 docs 基线的祖先」判**不是**
+ *   ⇒ 误判 main ⇒ 主根合并尝试（真机被 detached 护栏拦住，未污染，但路由已错）。merge-base
+ *   语义问的是「基点与 docs 基线的公共祖先在哪条线上」，领先 / 落后 / 分叉三种形态都答对。
  */
 function probeDeliveryLine(
   runner: typeof spawnSync,
@@ -207,13 +277,15 @@ function probeDeliveryLine(
   baseCommit: string,
   timeoutMs: number,
 ): 'docs' | 'main' | 'unknown' {
-  const onDocs = ancestryVerdict(runner, cwd, baseCommit, DOCS_LINE_LINEAGE_REF, timeoutMs);
-  if (onDocs === 'not-ancestor') return 'main';
-  if (onDocs === 'unknown') return 'unknown';
-  const onMain = ancestryVerdict(runner, cwd, baseCommit, DELIVERY_LINEAGE_MASTER_REF, timeoutMs);
-  if (onMain === 'ancestor') return 'main';
-  if (onMain === 'unknown') return 'unknown';
-  return 'docs';
+  const onMaster = ancestryVerdict(runner, cwd, baseCommit, DELIVERY_LINEAGE_MASTER_REF, timeoutMs);
+  if (onMaster === 'ancestor') return 'main';
+  if (onMaster === 'unknown') return 'unknown';
+  const mbDocs = mergeBaseVerdict(runner, cwd, baseCommit, DOCS_LINE_LINEAGE_REF, timeoutMs);
+  if (mbDocs.kind === 'none') return 'main';
+  if (mbDocs.kind === 'unknown') return 'unknown';
+  const mbOnMaster = ancestryVerdict(runner, cwd, mbDocs.sha, DELIVERY_LINEAGE_MASTER_REF, timeoutMs);
+  if (mbOnMaster === 'unknown') return 'unknown';
+  return mbOnMaster === 'not-ancestor' ? 'docs' : 'main';
 }
 
 /* ══════════════ 分支态守卫 + 同树幂等（@since task_1797523891956_9） ══════════════ */
@@ -423,6 +495,32 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : null;
   };
+  /**
+   * 交付线声明解析（@since task_1798427409286_5）：入参优先，其次组合根钩子；都没有 ⇒ null（无声明）。
+   * 词表外的值**不算声明**（不猜它指哪条线）：留痕一行后照无声明走 git 事实探测 —— 与 fallbackCwd /
+   * docsCwd 的「空白 = 没配」同一形态，声明通道不引入第二个口径。
+   */
+  const declaredTargetRepoOf = (input: MergeDeliveryInput): TargetRepo | null => {
+    const candidates: readonly unknown[] = [
+      input.targetRepo,
+      options.declaredTargetRepo === undefined || options.declaredTargetRepo === null
+        ? null
+        : options.declaredTargetRepo(input),
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate !== 'string') continue;
+      const trimmed = candidate.trim();
+      if (trimmed.length === 0) continue;
+      if (!isTargetRepoValue(trimmed)) {
+        console.warn(
+          `[Stratix][gateway] 交付线声明词表外（${trimmed.slice(0, 32)}），按无声明走 git 事实探测（branch=${input.branch}）`,
+        );
+        continue;
+      }
+      return trimmed;
+    }
+    return null;
+  };
 
   /**
    * **同一套**守卫 + 合并流（门一 dirty / 门二 merge-base 幂等 / 门三 同树幂等 / no-ff 合并），
@@ -597,11 +695,39 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
         baseCommit: input.baseCommit,
       };
 
-      // 门零之前：**docs 线交付识别 + 路由**（@since task_1798415991026_31）—— 识别靠 git 事实（分叉点
-      //   在哪条线的血统上），成立就绝不进主根的合并流（见 routeDocsLineDelivery）；
-      //   'main' / 'unknown' 都落回下面的既有路径（unknown = 探针判不了 ⇒ 不猜、不误路由）。
+      // 门零之前：**docs 线交付识别 + 路由**（@since task_1798415991026_31；声明优先
+      //   @since task_1798427409286_5）—— 派单面显式声明 target_repo 时**声明赢过 git 事实**
+      //   （声明 docs ⇒ 照文档线处置；声明 server / world ⇒ 照主线路径；探测结论只作对照，
+      //   冲突 ⇒ console.warn 留痕一行 + 回执 detail 点明，绝不静默）；没有声明 ⇒ 识别照
+      //   git 事实（既有行为逐字不变）。'main' / 'unknown' 都落回下面的既有路径
+      //   （unknown = 探针判不了 ⇒ 不猜、不误路由）。
+      const declared = declaredTargetRepoOf(input);
       const deliveryLine = probeDeliveryLine(runner, cwd, input.baseCommit, timeoutMs);
-      if (deliveryLine === 'docs') {
+      if (declared === 'docs') {
+        if (deliveryLine === 'main') {
+          console.warn(
+            `[Stratix][gateway] 交付线声明与 git 事实冲突（以声明为准）：branch=${input.branch} `
+            + `declared=docs probe=main（baseCommit=${input.baseCommit.slice(0, 12)}）`
+            + '—— 若声明有误请改派单合同，勿在本仓 master 里手工并回',
+          );
+        }
+        const probeNote = deliveryLine === 'docs'
+          ? 'git 事实探测同判 docs'
+          : deliveryLine === 'main'
+            ? 'git 事实探测判 main，冲突以声明为准'
+            : 'git 事实探测判不了，以声明为准';
+        return routeDocsLineDelivery(input, `docs 线交付（派单声明 target_repo=docs；${probeNote}）`);
+      }
+      if (declared === 'server' || declared === 'world') {
+        if (deliveryLine === 'docs') {
+          console.warn(
+            `[Stratix][gateway] 交付线声明与 git 事实冲突（以声明为准）：branch=${input.branch} `
+            + `declared=${declared} probe=docs（baseCommit=${input.baseCommit.slice(0, 12)}）`
+            + '—— 照主线路径并回，请人工核对这条单是否派错了仓',
+          );
+        }
+        // 声明 server / world ⇒ 不走 docs 路由，落回下面的既有主线路径（门零 / mergeIn）。
+      } else if (deliveryLine === 'docs') {
         return routeDocsLineDelivery(
           input,
           `docs 线交付（分叉点 ${input.baseCommit.slice(0, 12)} 在 ${DOCS_LINE_BRANCH} 血统上）`,
