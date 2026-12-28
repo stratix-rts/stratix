@@ -152,7 +152,10 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   ...domainKeySources('team', 'character_id', ['roster_create', 'roster_edit']),
   'governance.review_submit': { source: 'snake', key: 'task_id' },
   'governance.eval_confirm': { source: 'snake', key: 'loop_id' },
-  ...domainKeySources('program', 'program_id', ['create', 'advance']),
+  ...domainKeySources('program', 'program_id', ['advance']),
+  // create 不进生成器：S2b 已复核的嵌套源修正行（上面的 program.create）是它的源 ——
+  //   生成器再列 create 会以同键展开覆盖回 snake/program_id（载荷顶层没有这个键 ⇒ 桥接静默失效，
+  //   S2M 合并回归，task_1798439231276_43 修正）。
   'session.interrupt': { source: 'snake', key: 'session_id' },
   'session.resume': { source: 'snake', key: 'session_id' },
   'session.fork': { source: 'snake', key: 'session_id' },

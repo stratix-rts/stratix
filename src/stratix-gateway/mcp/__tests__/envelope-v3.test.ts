@@ -31,7 +31,6 @@ import { MCP_ERROR_CATALOG, type McpErrorPayload } from '../envelope';
 import { createMcpServer, DEFAULT_MCP_TOOLS } from '../server';
 import { buildToolRegistry } from '../registry';
 import { DOMAIN_ROUTES_BY_TOOL, isDomainTool } from '../tools/domain';
-import { DOMAIN_ROUTES_BY_TOOL } from '../tools/domain';
 import type { McpHost, ToolCallResult } from '../types';
 
 function makeStore(overrides: Partial<WorldState> = {}): CoreStore {

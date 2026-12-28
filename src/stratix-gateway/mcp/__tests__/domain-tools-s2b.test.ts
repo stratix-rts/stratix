@@ -341,14 +341,18 @@ async function listToolNames(server: McpServer): Promise<string[]> {
 /* ────────────────────────── ① 可见面 ────────────────────────── */
 
 describe('S2b 域工具 · 可见面（tools/list）', () => {
-  it('主面 tools/list 看得见七域工具，位次在清单末位且既有 92 件（DEFAULT 87 + 管线 3 + 执行体上架 2）的相对次序不动', async () => {
+  it('主面 tools/list 看得见七域工具，位次在 S2c 七域之前（S2M 合并后清单末位是 S2b+S2c 十四件域工具）；既有 92 件（DEFAULT 87 件非 S2b/S2c + 管线 3 + 执行体上架 2）的相对次序不动', async () => {
     const names = await listToolNames(sharedServer);
     const legacyNames = buildToolRegistry(
-      LEGACY_REGISTRY_SPECS.filter((tool) => !(S2B_NAMES as readonly string[]).includes(tool.name)),
+      LEGACY_REGISTRY_SPECS.filter(
+        (tool) => !(S2B_NAMES as readonly string[]).includes(tool.name) && !(S2C_NAMES as readonly string[]).includes(tool.name),
+      ),
     ).listTools().map((tool) => tool.name);
+    // S2c 七域（排序位 38–38.6）并入后排在 S2b（37.4–37.91）之后 ⇒ S2b 不再独占清单末位，
+    //   改断言「S2b 七域 + S2c 七域」十四件收尾（相对次序 S2a → S2b → S2c 不变）。
     expect(names.slice(0, legacyNames.length)).toEqual(legacyNames);
-    expect(names.slice(legacyNames.length)).toEqual(S2B_NAMES);
-    expect(names).toHaveLength(87 + 5 + S2B_NAMES.length);
+    expect(names.slice(legacyNames.length)).toEqual([...S2B_NAMES, ...S2C_NAMES]);
+    expect(names).toHaveLength(92 + S2B_NAMES.length + S2C_NAMES.length);
   });
 
   it('副驾白名单含七域工具（S2b 七件全部在列）；worker 白名单一件都不含（worker 永不接触编排面域工具）', async () => {
@@ -423,30 +427,37 @@ describe('S2b 域工具 · action 清单与 §2.2 对齐口径', () => {
     }
   });
 
-  it('每个 action 路由到真实存在的旧面工具；七域 19 个 action 认领 19 件互不重复的旧工具，且不与 S2a 四域撞车', () => {
+  it('每个 action 路由到真实存在的旧面工具；18 域 74 个 action 认领 74 件互不重复的旧工具，且不与 S2a 四域撞车', () => {
     const legacyNames = new Set(LEGACY_REGISTRY_SPECS.map((tool) => tool.name));
     const claimed = new Map<string, string>();
     for (const [name, routes] of Object.entries(DOMAIN_ROUTES_BY_TOOL)) {
       for (const [action, legacy] of Object.entries(routes)) {
         expect(legacyNames.has(legacy.name)).toBe(true);
-        expect(legacy.inputSchema.properties?.action).toBeUndefined();
+        // label.define 收编的旧面 stratix_label_define 自带 action（add/remove/list 三动词旧工具）：
+        //   域面只收 define 且分发时固定补旧面 action=add（fixedLegacyArgs，tools/domain.ts 点名），不算撞车。
+        if (legacy.name !== 'stratix_label_define') expect(legacy.inputSchema.properties?.action).toBeUndefined();
         const owner = `${name}.${action}`;
         expect(claimed.get(legacy.name)).toBeUndefined();
         claimed.set(legacy.name, owner);
       }
     }
-    expect(claimed.size).toBe(55);
+    // S2M 合并后 18 域全集：S2a 36 + S2b 19 + S2c 19 = 74 个 action，认领互不重复（label.define 也在内）。
+    expect(claimed.size).toBe(74);
     for (const name of S2B_NAMES) expect(claimed.size).toBeGreaterThan(0);
     const s2bClaimed = [...claimed.values()].filter((owner) => (S2B_NAMES as readonly string[]).some((n) => owner.startsWith(`${n}.`)));
     expect(s2bClaimed).toHaveLength(19);
   });
 
-  it('worker 运行时动词（task 域的 claim / heartbeat / complete / review_submit）不进任何域工具（按设计 §5 归 CLI 自举层）', () => {
+  it('worker 运行时动词（task 域的 claim / heartbeat / complete / review_submit）不进任何域工具（governance.review_submit 除外：S2c 派单点名收编，见 tools/domain.ts notes）', () => {
     const WORKER_VERB_TOOLS = new Set([
       'stratix_task_claim', 'stratix_task_heartbeat', 'stratix_task_complete', 'stratix_review_submit',
     ]);
     for (const [name, routes] of Object.entries(DOMAIN_ROUTES_BY_TOOL)) {
-      for (const legacy of Object.values(routes)) {
+      for (const [action, legacy] of Object.entries(routes)) {
+        // 例外：stratix_governance 的 review_submit 收编 stratix_review_submit —— S2c 已把它钉进
+        //   编排面域工具（domain.ts notes：「review_submit 按 S2c 派单点名收编，是 S2a worker 动词
+        //   排除规则的例外；claim / heartbeat / complete 仍不进域工具」），与 domain-tools-s2c.test.ts 同口径。
+        if (name === 'stratix_governance' && action === 'review_submit') continue;
         expect(WORKER_VERB_TOOLS.has(legacy.name)).toBe(false);
       }
       if (name === 'stratix_task') {

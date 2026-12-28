@@ -188,7 +188,10 @@ describe('MCP 工具注册表', () => {
         `| ${index + 1} | \`${tool.name}\` | ${tool.domain ?? '—'} | ${tool.verb ?? '—'} | ${tool.order ?? '—'} | ${tool.readOnly ? '只读' : '写'} |`
       ),
     ];
-    expect(match?.[1].split('\n')).toEqual(expected);
+    // S2M 合并（task_1798436504035_39）再生成矩阵时，END 标记前多了一个空行 —— 表行逐行比对不变，
+    //   标记间允许出现空行（纯排版差异，不是内容漂移；以 registry 输出为准）。
+    const docLines = (match?.[1] ?? '').split('\n').filter((line) => line.trim() !== '');
+    expect(docLines).toEqual(expected);
   });
 
   it('拆解工具插在 create 与 status 之间（mission 域聚拢，既有工具相对次序不变）', () => {
