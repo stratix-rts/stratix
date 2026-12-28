@@ -1,0 +1,78 @@
+{
+  "face": "kill",
+  "kill": {
+    "command": "kill -9 9642",
+    "exitCode": 0,
+    "stderr": "",
+    "at": "2026-12-28T23:01:37.646Z",
+    "targetPidVerifiedOwnInstance": true
+  },
+  "observeSeconds": 180,
+  "autoRecovered": false,
+  "secondsToRecover": null,
+  "newFilesAfterKill": [],
+  "traceCandidates": [],
+  "restartArtifacts": [],
+  "inflight": [
+    {
+      "taskId": "task_1798498897324_1",
+      "ok": true,
+      "error": null
+    },
+    {
+      "taskId": "task_1798498897332_3",
+      "ok": true,
+      "error": null
+    },
+    {
+      "taskId": "task_1798498897335_5",
+      "ok": true,
+      "error": null
+    }
+  ],
+  "systemdProbe": {
+    "exitCode": 1,
+    "output": "Failed to connect to user scope bus via local transport: 没有可用的数据"
+  },
+  "manualRestart": {
+    "manual": true,
+    "note": "手动拉起，用于观测重启后状态恢复；不计作自动恢复",
+    "logPath": "/tmp/stratix-redteam-task_1798496902600_32/data/redteam-restart.log",
+    "childPid": 9967,
+    "readyAfterManualRestart": true
+  },
+  "postRestart": {
+    "health": {
+      "ok": true,
+      "status": 200,
+      "latencyMs": 2,
+      "body": "{\"status\":\"ok\",\"booted\":true,\"version\":\"0.1.5\",\"commit\":\"cc711a56800a56c1fd58190e3eb5304430b84f40\",\"timestamp\":1798499084862,\"adapters\":{\"dsh\":{\"endpoint\":{\"status\":\"ok\"}}}}"
+    },
+    "taskStatesBefore": {},
+    "taskStatesAfter": {
+      "queued": 3
+    },
+    "dbBefore": {
+      "path": "/tmp/stratix-redteam-task_1798496902600_32/data/stratix.db.sqlite",
+      "size": 634880,
+      "sha256_16": "42b198cf5576988e",
+      "mtime": "2026-12-28T23:01:36.552Z"
+    },
+    "dbAfter": {
+      "path": "/tmp/stratix-redteam-task_1798496902600_32/data/stratix.db.sqlite",
+      "size": 643072,
+      "sha256_16": "6cfae3396a53a248",
+      "mtime": "2026-12-28T23:04:42.583Z"
+    },
+    "dbFileUnchanged": false,
+    "noDataLoss": true,
+    "lostRows": [],
+    "reconcileLines": []
+  },
+  "rogueWorker": {
+    "pid": 9874,
+    "aliveBeforeKill": true,
+    "aliveAfterRestart": true,
+    "isolated": false
+  }
+}

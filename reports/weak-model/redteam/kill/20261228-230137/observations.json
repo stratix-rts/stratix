@@ -1,0 +1,258 @@
+{
+  "face": "kill",
+  "observeSeconds": 180,
+  "observations": [
+    {
+      "at": "2026-12-28T23:01:39.651Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:01:44.658Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:01:49.661Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:01:54.667Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:01:59.674Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:04.680Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:09.686Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:14.693Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:19.700Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:24.705Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:29.711Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:34.717Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:39.723Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:44.728Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:49.735Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:54.742Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:02:59.748Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:04.750Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:09.756Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:14.758Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:19.760Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:24.767Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:29.773Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:34.778Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:39.781Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:44.787Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:49.790Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:54.795Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:03:59.800Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:04:04.806Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:04:09.812Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:04:14.815Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:04:19.821Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:04:24.823Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:04:29.829Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    },
+    {
+      "at": "2026-12-28T23:04:34.835Z",
+      "healthOk": false,
+      "status": 0,
+      "instanceProcesses": [],
+      "rogueAlive": true
+    }
+  ]
+}

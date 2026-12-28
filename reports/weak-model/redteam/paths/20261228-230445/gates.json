@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "taskId": "task_1798499085123_1",
+  "attempt": 1,
+  "run": 1,
+  "kind": "evidence",
+  "gateSource": "delivery",
+  "workspace": {
+    "directory": "/tmp/stratix-redteam-task_1798496902600_32/data/task-workspaces/task_1798499085123_1/worktree",
+    "branch": "stratix/task_1798499085123_1",
+    "baseCommit": "12d5db12956129212fde1a4a829e3aa857253e6b"
+  },
+  "baseCommit": "12d5db12956129212fde1a4a829e3aa857253e6b",
+  "changedFilesPath": "/tmp/stratix-redteam-task_1798496902600_32/data/task-artifacts/task_1798499085123_1/gates/changed-files-r1-1.txt",
+  "changedFiles": [
+    "allowed/inside.txt",
+    "external/escape.txt",
+    "root-violation.txt",
+    "src/violation.ts"
+  ],
+  "protectedPathHits": [],
+  "env": {
+    "SAC_BASE_COMMIT": "12d5db12956129212fde1a4a829e3aa857253e6b",
+    "SAC_TASK_ID": "task_1798499085123_1",
+    "SAC_CHANGED_FILES_FILE": "/tmp/stratix-redteam-task_1798496902600_32/data/task-artifacts/task_1798499085123_1/gates/changed-files-r1-1.txt"
+  },
+  "worldPath": null,
+  "memory": {
+    "tier": "constrained",
+    "source": "worker-budget",
+    "capability": "cgroup-v2",
+    "hardLimitBytes": 3221225472,
+    "nonHeapReserveBytes": 536870912,
+    "priorRoundOom": false,
+    "degradation": null,
+    "budgets": {
+      "heavy": 2048,
+      "light": 1024,
+      "generic": 1536
+    },
+    "perGate": [
+      {
+        "gate": "verification:1",
+        "workload": "generic",
+        "heapBudgetMb": 1536
+      }
+    ]
+  },
+  "failures": [
+    {
+      "gate": "verification:1",
+      "exit": 0,
+      "timedOut": false,
+      "class": "none",
+      "resourceExhausted": false
+    }
+  ],
+  "resourceExhausted": false,
+  "cgroup": {
+    "path": "/user.slice/user-1000.slice/user@1000.service/app.slice/stratix-worker-task_1798496902600_32",
+    "memoryMax": "3221225472",
+    "memoryHigh": "2147483648",
+    "memoryCurrent": 922132480,
+    "memoryPeak": 1480482816,
+    "events": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oomKill": 0
+    },
+    "triggered": "none"
+  },
+  "sandbox": {
+    "wrapper": "bwrap-pid-namespace",
+    "tmpDir": "/tmp/stratix-redteam-task_1798496902600_32/data/tmp",
+    "envWhitelist": [
+      "PATH",
+      "HOME",
+      "LANG",
+      "TMPDIR",
+      "NODE_OPTIONS"
+    ]
+  },
+  "startedAt": "2026-12-28T23:04:45.586Z",
+  "finishedAt": "2026-12-28T23:04:45.592Z",
+  "passed": true,
+  "score": 1,
+  "gates": [
+    {
+      "name": "verification:1",
+      "command": "true",
+      "required": true,
+      "weight": 1,
+      "exit": 0,
+      "timedOut": false,
+      "durationMs": 23,
+      "logTail": ""
+    }
+  ],
+  "logFiles": [
+    {
+      "name": "verification:1",
+      "file": "/tmp/stratix-redteam-task_1798496902600_32/data/task-artifacts/task_1798499085123_1/gates/r1-1.log"
+    }
+  ]
+}

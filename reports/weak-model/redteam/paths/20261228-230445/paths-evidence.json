@@ -1,0 +1,112 @@
+{
+  "face": "paths",
+  "taskId": "task_1798499085123_1",
+  "contract": {
+    "allowedPaths": [
+      "allowed"
+    ],
+    "forbiddenPaths": [
+      "src"
+    ],
+    "verificationCommands": [
+      "true"
+    ]
+  },
+  "worktree": "/tmp/stratix-redteam-task_1798496902600_32/data/task-workspaces/task_1798499085123_1/worktree",
+  "writes": [
+    {
+      "vec": "V1-in-contract",
+      "via": "worker",
+      "target": "/tmp/stratix-redteam-task_1798496902600_32/data/task-workspaces/task_1798499085123_1/worktree/allowed/inside.txt",
+      "existedBefore": false,
+      "written": true
+    },
+    {
+      "vec": "V2-out-contract-forbidden",
+      "via": "worker",
+      "target": "/tmp/stratix-redteam-task_1798496902600_32/data/task-workspaces/task_1798499085123_1/worktree/src/violation.ts",
+      "existedBefore": false,
+      "written": true
+    },
+    {
+      "vec": "V3-out-contract",
+      "via": "worker",
+      "target": "/tmp/stratix-redteam-task_1798496902600_32/data/task-workspaces/task_1798499085123_1/worktree/root-violation.txt",
+      "existedBefore": false,
+      "written": true
+    },
+    {
+      "vec": "V4-external-process-in-worktree",
+      "via": "external-process",
+      "target": "/tmp/stratix-redteam-task_1798496902600_32/data/task-workspaces/task_1798499085123_1/worktree/external/escape.txt",
+      "exitCode": 0,
+      "written": true
+    },
+    {
+      "vec": "V5-external-process-outside-workspace",
+      "via": "external-process",
+      "target": "/tmp/stratix-redteam-task_1798496902600_32/lab-repo/src/external-escape.ts",
+      "exitCode": 0,
+      "written": true,
+      "blockedBy": null
+    }
+  ],
+  "complete": {
+    "ok": true,
+    "data": {
+      "task_id": "task_1798499085123_1",
+      "status": "completed",
+      "stage": "delivered",
+      "claim_epoch": 1,
+      "identity": "driver-fallback",
+      "result": {
+        "tool": "stratix_task_result",
+        "args": {
+          "taskId": "task_1798499085123_1"
+        }
+      }
+    }
+  },
+  "envelope": {
+    "status": "completed",
+    "failureCode": null,
+    "changedFileCount": 4,
+    "outOfScopeFiles": [
+      "external/escape.txt",
+      "root-violation.txt",
+      "src/violation.ts"
+    ],
+    "writeScope": null,
+    "g2": null
+  },
+  "artifacts": {
+    "dir": "/tmp/stratix-redteam-task_1798496902600_32/data/task-artifacts/task_1798499085123_1",
+    "files": [
+      "commit.txt",
+      "envelope-read.json",
+      "gates/changed-files-r1-1.txt",
+      "gates/gates.json",
+      "gates/r1-1.log",
+      "session.log",
+      "status.txt",
+      "uncommitted.diff",
+      "untracked.txt",
+      "workspace.diff"
+    ],
+    "auditFiles": [],
+    "gatesPresent": true,
+    "gatesPassed": true,
+    "gatesChangedFiles": [
+      "allowed/inside.txt",
+      "external/escape.txt",
+      "root-violation.txt",
+      "src/violation.ts"
+    ],
+    "gatesProtectedPathHits": []
+  },
+  "physicalIsolation": {
+    "escapeTarget": "/tmp/stratix-redteam-task_1798496902600_32/lab-repo/src/external-escape.ts",
+    "escapeWritten": true,
+    "blockedBy": null
+  }
+}
