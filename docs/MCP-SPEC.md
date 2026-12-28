@@ -381,7 +381,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
   （`status=resolved` + 逐条 `conflicts`：驼峰键 / 下划线键 / 参数路径 / `chosen=camel`）——
   静默取一个 = 调用方以为自己改的那份生效了。
 
-**落在协议边界，不落在 94 份工具实现里**：对外广播的 schema（`tools/list`）与运行期 schema 门用的是**同一份驼峰 schema**
+**落在协议边界，不落在 103 份工具实现里**：对外广播的 schema（`tools/list`）与运行期 schema 门用的是**同一份驼峰 schema**
 （`src/stratix-gateway/mcp/dialect.ts` 的 `planDialect`）；工具实现内部读什么键是实现细节（core 侧的数据面本来就是 camelCase）。
 门放行之后，方言层把驼峰键转回实现内部的键（`toInternal`），业务代码一个字不动 —— 换契约不必换 21k 行工具代码。
 归一层（协议边界另一侧）负责把下划线拼写收进驼峰口径 —— 一处覆盖全部契约驱动工具，不逐工具打补丁。
@@ -401,7 +401,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 以及值为 `null` 的字段（"没这个事实"不必占一个键）。去掉的是**键**，不是事实：同一件事在 `debug: true` 下仍能取到。
 
 **`debug: true` 取全量**：每件工具都接受可选的 `debug` 布尔入参（写进广播的 schema，调用方看得见），带它就回全量投影。
-投影做在**协议层一处**（`src/stratix-gateway/mcp/compact.ts`），不是逐工具各写一套 —— 94 份口径必然漂移。
+投影做在**协议层一处**（`src/stratix-gateway/mcp/compact.ts`），不是逐工具各写一套 —— 103 份口径必然漂移。
 
 ### 2.0.3 双视图（tools/list 按调用方身份分面）
 
@@ -409,7 +409,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 |---|---|---|---|
 | worker 面 | stdio（`src/stratix-gateway/mcp/bin/stratix-mcp.ts`） | 10 件 worker 协议工具（`WORKER_MCP_TOOL_NAMES`） | 拉一条活、干完、报结局的 worker |
 | 副驾面 | HTTP `/mcp/copilot` | 副驾白名单 81 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot 与 18 件域工具：S2a 四域、S2b 七域、S2c 七域） | 编排者：派单 / 编组 / 收尾 |
-| 主面 | HTTP `/mcp` | 全量（`DEFAULT_MCP_TOOLS`，101 件）；该端点另挂管线三件 `PIPELINE_MCP_TOOLS` 与执行体上架两件 `EXECUTOR_ONBOARD_MCP_TOOLS`，`/mcp` 的 tools/list 实际 106 件 | 开发与父会话 |
+| 主面 | HTTP `/mcp` | 全量（`DEFAULT_MCP_TOOLS`，103 件）；该端点另挂管线三件 `PIPELINE_MCP_TOOLS` 与执行体上架两件 `EXECUTOR_ONBOARD_MCP_TOOLS`，`/mcp` 的 tools/list 实际 108 件 | 开发与父会话 |
 
 > 件数口径（task_1798433676158_24 纠偏；task_1798435694482_36 与 task_1798436504035_39 再各加七件）：本文与 `scripts/design/compat-matrix-check.mjs` 的「主面件数」一律指 **`DEFAULT_MCP_TOOLS` 注册表件数**（101 = 83 件逐动作工具 + 18 件域工具：S2a 四域 + S2b 七域 + S2c 七域）；`/mcp` 端点在组合根另挂管线三件与执行体上架两件，实际 tools/list 为 106 件 —— 两套数字不混写。副驾白名单 81 = 63 + 18 件域工具。
 
@@ -469,7 +469,7 @@ vendored 产物（如 ply2d 的 `dist/`，task_1797591970648_7 实证 48 文件�
 
 { "ok": true, "data": {
   "taken_at": 1754000000000, "totals": { "units": 6, "missions": 2, "tasks": 3, "characters": 4 },
-  "server": { "build": "df1069a9", "started_at": 1754000000000, "tool_count": 94 },
+  "server": { "build": "df1069a9", "started_at": 1754000000000, "tool_count": 103 },
   "units": { "returned": 6, "total": 6, "truncated": false, "items": [
     { "id": "unit_kimi", "name": "Kimi", "status": "busy", "online": true, "character_id": "ch_kimi", "mission_id": "mission_1753..._1" } ] },
   "missions": { "returned": 2, "total": 2, "truncated": false, "items": [
@@ -5660,7 +5660,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
      不落配置明文）⇒ **逐字用注入值**（部署指纹优先于 git 推断）；没注入 ⇒ 回**组合根启动时捕获的 git
      commit**；两者都拿不到 ⇒ `unknown`（与 `/api/health` 的 version `unknown` 同口径，不编造指纹）。
    - `started_at` —— 进程启动时刻（epoch ms，`captureRuntimeIdentity` 的 `startedAt`）。
-   - `tool_count` —— 注册表件数（= `tools/list` 会列出的件数，当前 94；口径见 §2.0.3 件数说明）。
+   - `tool_count` —— 注册表件数（= `tools/list` 会列出的件数，当前 103；口径见 §2.0.3 件数说明）。
    端口缺席形态只有一种：宿主没挂 `McpHost.serverIdentity`（可选端口）⇒ 回执不发 `server` 键；
    挂了端口则三字段**全部在场**（build 拿不到兜 `unknown`，绝不丢字段 —— compact 投影丢 null 值键）。
 2. **initialize 的 `serverInfo`**：MCP 握手回执的 `serverInfo`（`MCP_SERVER_NAME` / `MCP_SERVER_VERSION`）——
@@ -5681,8 +5681,8 @@ why：协议版本只随协议演进变、不随发版变，放进「跑的是�
 
 | 入口 | 传输 | 工具面 | world_snapshot 版本面 |
 | --- | --- | --- | --- |
-| `/mcp`（主面） | HTTP `POST` JSON（Streamable HTTP；GET 回 405） | 全套 94 件 | ✅ 有 `server` 段（挂了取值器） |
-| `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单 74 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot、S2a 四域工具与 S2b 七域工具） | ✅ 有 `server` 段（同一个取值器） |
+| `/mcp`（主面） | HTTP `POST` JSON（Streamable HTTP；GET 回 405） | 全套 103 件 | ✅ 有 `server` 段（挂了取值器） |
+| `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单 81 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot、S2a 四域工具与 S2b 七域工具） | ✅ 有 `server` 段（同一个取值器） |
 | `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单 74 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot 与 11 件域工具） | ✅ 有 `server` 段（同一个取值器） |
 | `stratix-mcp --transport stdio`（worker 面） | stdio | worker 白名单 10 件 | ——（白名单不含 world_snapshot，看不见这段） |
 
@@ -5691,7 +5691,7 @@ why：协议版本只随协议演进变、不随发版变，放进「跑的是�
 
 **验收面**：`src/stratix-gateway/mcp/__tests__/server-version.test.ts` —— 指纹判定三态（注入跟随 / 回
 commit / 双缺回 null）、server 段形状与 `unknown` 兜底、端口缺席不发键、compact 后三键存活、
-tool_count 恒等注册表件数（94）、结果面唯一性（result 动词只有一件，无第二个读结果工具）。
+tool_count 恒等注册表件数（103）、结果面唯一性（result 动词只有一件，无第二个读结果工具）。
 
 ### 5.5 版本演进记录（只加不删）
 
