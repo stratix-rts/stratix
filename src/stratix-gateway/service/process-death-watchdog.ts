@@ -33,6 +33,14 @@
  *   进程工厂在拉起成功后把 `handle.pid` 绑到那个 token 上 ⇒ 轮与进程**一一对应**，
  *   并发多轮也不会串（token 唯一，不是「最近一个 pid」那种猜法）。
  *
+ * ============ 第二件事：判死后停执行体（@since task_1798442887934_48 · R3 返修 · 需求②）============
+ *   与上面的「运行中进程树消失 ⇒ fail-fast」是一对：那边是**进程先死、任务后知**，
+ *   这边是**任务先判死（失联探测落 idle_timeout）、进程后停**。判死面（boot 的处置节点）
+ *   只写 core 终态，执行体进程在执行环手里 ⇒ 得有人去停，并把「停没停掉」如实留痕。
+ *   实现 = {@link createVerdictExecutionStopper}（从 boot 的内联闭包收进本文件：
+ *   等待预算可注入 ⇒ 「进程残留」分支可测；日志措辞按回执三分支分开，不把「没观测到 pid」
+ *   说成「宣判后仍有写入」）。
+ *
  * 禁止事项：
  *   1. 不扩传输层词表（`TransportErrorCode` 不许加成员 —— 它跨层镜像到 task-engine 与
  *      chat-service）—— 失败码走既有 `nonzero_exit`，**细分死因走死亡来源链的 cat**
@@ -61,6 +69,10 @@ import type {
   SpawnOptions,
   TransportEvent,
 } from '../../app/services/cli-transport/transport';
+import type {
+  TaskExecutionAbortOutcome,
+  TaskExecutionVerdictOutcome,
+} from '../../app/services/cli-transport/workspace-activity-contract';
 import type { TaskTransportPort } from '../../app/services/task-service';
 
 // ============================================================================
@@ -632,4 +644,144 @@ function buildProcessDiedChain(verdict: ProcessDiedVerdict): string {
     },
   };
   return formatDeathSourceChain(chain);
+}
+
+// ============================================================================
+// 判死后停执行体（失联判死收尾 · 需求②：判死后进程真停 + 留痕）
+// ============================================================================
+
+/** 日志前缀（一行 grep 就能捞出判死收尾的全部动作；与 boot 此前的留痕前缀逐字一致）。 */
+export const VERDICT_STOP_LOG_PREFIX = '[lost-contact-verdict]';
+
+/** 等进程退出的缺省预算（ms）—— 与 runtime 的「TERM → 2s KILL 兜底 → 收割轮询」上界同量级。 */
+export const VERDICT_STOP_WAIT_TIMEOUT_MS_DEFAULT = 10_000;
+/** 等进程退出的缺省轮询间隔（ms）。 */
+export const VERDICT_STOP_WAIT_POLL_MS_DEFAULT = 200;
+
+/** 等进程退出的注入参数（与执行环 `waitForProcessExitAfterVerdict` 的入参同形）。 */
+export interface VerdictStopWaitOptions {
+  readonly timeoutMs?: number;
+  readonly pollIntervalMs?: number;
+}
+
+/**
+ * 停执行体只认执行环上的两个窄口（都可选：宿主没接 ⇒ 如实留痕，**不假装停了**）。
+ *
+ * why 是结构类型而不是直接引 `TaskService`：执行环类型带几十个口，本节点只用两个；
+ * 组合根把 `service.taskService` 整个递进来即可（结构兼容），单测拿两函数的替身就够。
+ */
+export interface VerdictStopExecutionPort {
+  /** 受理一次中止（abort ⇒ transport 杀整棵进程树）；没有现场 ⇒ `ok:false`。 */
+  readonly terminateExecutionAfterVerdict?: (
+    taskId: string,
+    reason: string
+  ) => Promise<TaskExecutionAbortOutcome>;
+  /** 按主进程 pid 轮询 proc 事实，等它退出或到预算（到界仍活着 ⇒ `exited:false`）。 */
+  readonly waitForProcessExitAfterVerdict?: (
+    taskId: string,
+    options?: VerdictStopWaitOptions
+  ) => Promise<TaskExecutionVerdictOutcome>;
+}
+
+/** 判死收尾节点的构造参数。 */
+export interface VerdictExecutionStopperOptions {
+  /**
+   * 执行环端口的**惰性读口**（boot 里 service 先建、本节点后装 ⇒ 调用时再取；null = 没有执行环）。
+   * why 惰性：判死发生在运行期任意一拍，端口此刻在不在以调用时为准，不以装配时为准。
+   */
+  readonly executionPort: () => VerdictStopExecutionPort | null;
+  /** 日志口（留痕面；缺省静默）。 */
+  readonly logger?: (line: string) => void;
+  /** 等进程退出的预算（ms；缺省 {@link VERDICT_STOP_WAIT_TIMEOUT_MS_DEFAULT}）。 */
+  readonly waitTimeoutMs?: number;
+  /** 等进程退出的轮询间隔（ms；缺省 {@link VERDICT_STOP_WAIT_POLL_MS_DEFAULT}）。 */
+  readonly waitPollIntervalMs?: number;
+}
+
+/** 判死收尾节点：`(taskId, reason)` 进来，中止 + 等退出 + 留痕出去（不抛、不挡调用方）。 */
+export type VerdictExecutionStopper = (taskId: string, reason: string) => void;
+
+/** 统一错误描述（Error / 字符串 / 其它都收成一行可读文本）。 */
+function describeVerdictStopError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 造判死收尾节点：**判死落 failed 之后**把执行体进程真的停掉，并把「停没停掉」如实留痕。
+ *
+ * ============ 事故形状 ============
+ * task_1798406627999_3：宣判 idle_timeout 后 worker 进程没被停（又跑了 2.5 分钟完成提交）
+ *   ⇒ 宣判时快照 ≠ 最终工作区，且「判死」与「进程还在跑」并存。
+ *   根因：处置节点只落终态（core 写面），执行体进程在 transport 手里 —— 没人去停。
+ *
+ * ============ 怎么做（三步，全部异步、不挡直投路径）============
+ *   ① `terminateExecutionAfterVerdict`：只动执行现场的 AbortController ⇒ runtime 杀整棵树
+ *      （TERM → 有界 KILL 兜底 → 收割器逐个点名），**不落终态、不改分类码**（终态已由判死面落下）；
+ *   ② `waitForProcessExitAfterVerdict`：按 proc 事实（kill(pid,0) 轮询）确认退出，有界等待；
+ *   ③ 留痕一行（前缀 {@link VERDICT_STOP_LOG_PREFIX}），措辞按回执三分支分开：
+ *      - 等到了 ⇒ 「已退出」；
+ *      - pid 没观测到 ⇒ 「无从确认」（**不说成「仍在写入」**—— 那是编造）；
+ *      - 到界仍活着 ⇒ 「宣判后仍有写入」—— **进程残留场景**，WIP 按最终工作区留、不伪造已停。
+ *
+ * WIP 快照**不在这里落**：abort 后的终局 error 事件由执行环既有失败链接管 —— 那条链先
+ *   `settleTaskWorkspace`（按**最终工作区**落 WIP）再 `manager.failTask`（对已终态任务返回
+ *   null，历史不改写）。本节点只负责「让进程停」+「把结果说清楚」。
+ *
+ * 禁止事项：不抛（判死终态已落地，收尾失败不改裁决）；不假装停了（没有执行环 / 没有现场 /
+ *   等不到退出 ⇒ 三种都如实留痕）。
+ *
+ * @since task_1798442887934_48（从 boot.ts 的内联闭包收进本文件；日志前缀逐字不变）
+ */
+export function createVerdictExecutionStopper(
+  options: VerdictExecutionStopperOptions
+): VerdictExecutionStopper {
+  const log = options.logger ?? ((): void => undefined);
+  const waitTimeoutMs = Math.max(0, options.waitTimeoutMs ?? VERDICT_STOP_WAIT_TIMEOUT_MS_DEFAULT);
+  const waitPollIntervalMs = Math.max(
+    20,
+    options.waitPollIntervalMs ?? VERDICT_STOP_WAIT_POLL_MS_DEFAULT
+  );
+  const prefix = `${VERDICT_STOP_LOG_PREFIX} 任务`;
+  return (taskId: string, reason: string): void => {
+    void (async (): Promise<void> => {
+      const port = options.executionPort();
+      const terminate = port?.terminateExecutionAfterVerdict;
+      if (!terminate) {
+        // 没有执行环 / 没接这个口 ⇒ 无从停执行体 ⇒ 如实留痕，不假装停了。
+        log(`${prefix} ${taskId}：本进程没有执行环端口，无从停执行体——不假装停了`);
+        return;
+      }
+      const aborted = await terminate(taskId, `失联判死收尾：${reason}`);
+      if (!aborted.ok) {
+        // 没有执行现场（已收尾 / 本进程没接过这单）⇒ 如实留痕，不假装停了。
+        log(`${prefix} ${taskId}：${aborted.detail}`);
+        return;
+      }
+      const waitForExit = port.waitForProcessExitAfterVerdict;
+      const head = `${prefix} ${taskId}：判死停执行体（pid=${String(aborted.pid)}）`;
+      if (!waitForExit) {
+        // 宿主没接等待口 ⇒ 中止已受理，退出与否无从确认（不说成「已停」）。
+        log(`${head}—— 中止已受理；本进程没有等退出端口，退出与否无从确认（不伪造已停）`);
+        return;
+      }
+      const wait = await waitForExit(taskId, {
+        timeoutMs: waitTimeoutMs,
+        pollIntervalMs: waitPollIntervalMs,
+      });
+      if (wait.exited) {
+        log(`${head}—— ${wait.detail}`);
+        return;
+      }
+      // 留痕措辞按「为什么没确认」分开：pid 没观测到 ≠ 宣判后仍在写入（后者才是残留证据）。
+      const tail =
+        wait.pid === null
+          ? '；未观测到主进程 pid，退出与否无从确认——按最终工作区留 WIP（失败收尾链照常跑，不伪造已停）'
+          : '；宣判后仍有写入，按最终工作区留 WIP（失败收尾链照常跑，不伪造已停）';
+      log(`${head}—— ${wait.detail}${tail}`);
+    })().catch((error: unknown) => {
+      log(
+        `${prefix} ${taskId}：判死收尾异常（判死终态已落地，不影响裁决）：${describeVerdictStopError(error)}`
+      );
+    });
+  };
 }

@@ -238,6 +238,7 @@ import {
   PROBE_SWEEP_INTERVAL_DEFAULT_MS,
   type LostContactEvent,
 } from './probe-dispatch';
+import { createVerdictExecutionStopper } from './process-death-watchdog';
 import {
   createLostContactTimeoutDispositionNode,
   createWorkspaceDeliveryEnvelopeReader,
@@ -1747,7 +1748,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     const schedule = options.lostContactProbe;
     if (!schedule || schedule.enabled === false || !options.dataDir) return null;
     const activityFeed = createProbeActivityFeed();
-    // —— 判死后进程真停（@since task_1798415958456_27 · R2 返修 · 需求②）——
+    // —— 判死后进程真停（@since task_1798415958456_27 · R2 返修 · 需求②；R3 收进模块：task_1798442887934_48）——
     //   事故：宣判 idle_timeout 后 worker 进程没被停（又跑了 2.5 分钟完成提交）
     //   ⇒ 宣判时快照 ≠ 最终工作区，且「判死」与「进程还在跑」并存的假象。
     //   根因：处置节点只落终态（core 写面），执行体进程在 transport 手里 —— 没人去停。
@@ -1757,36 +1758,12 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     //   停不掉 ⇒ 如实留痕「宣判后仍有写入」，并按最终工作区留 WIP（失败收尾链的 settle
     //   本就按 abort 后的最终工作区落）—— **不伪造已停**。
     //   异步执行不挡直投路径；异常只记日志（判死终态已落地，收尾失败不改裁决）。
-    const stopExecutionAfterVerdict = (taskId: string, reason: string): void => {
-      void (async (): Promise<void> => {
-        const verdictStop = service.taskService ?? null;
-        if (!verdictStop?.terminateExecutionAfterVerdict) return;
-        const aborted = await verdictStop.terminateExecutionAfterVerdict(
-          taskId,
-          `失联判死收尾：${reason}`
-        );
-        if (!aborted.ok) {
-          // 没有执行现场（已收尾 / 本进程没接过这单）⇒ 如实留痕，不假装停了。
-          logger(`[lost-contact-verdict] 任务 ${taskId}：${aborted.detail}`);
-          return;
-        }
-        if (!verdictStop.waitForProcessExitAfterVerdict) return;
-        const wait = await verdictStop.waitForProcessExitAfterVerdict(taskId, {
-          timeoutMs: 10_000,
-          pollIntervalMs: 200,
-        });
-        logger(
-          `[lost-contact-verdict] 任务 ${taskId}：判死停执行体（pid=${String(aborted.pid)}）—— ${wait.detail}` +
-            (wait.exited
-              ? ''
-              : '；宣判后仍有写入，按最终工作区留 WIP（失败收尾链照常跑，不伪造已停）')
-        );
-      })().catch((error: unknown) => {
-        logger(
-          `[lost-contact-verdict] 任务 ${taskId}：判死收尾异常（判死终态已落地，不影响裁决）：${describe(error)}`
-        );
-      });
-    };
+    //   实现与措辞分支在 process-death-watchdog.ts（createVerdictExecutionStopper）；
+    //   这里只做组合根接线：执行环端口惰性取（service 已建，但以调用时为准）。
+    const stopExecutionAfterVerdict = createVerdictExecutionStopper({
+      executionPort: () => service.taskService ?? null,
+      logger,
+    });
     // timeout 处置节点（@since task_1798378584096_10）：探测判定 timeout ⇒ 自动落 failed
     //   （检查点留痕 + idle_timeout 分类码；改派由既有改道链承接，节点不碰 mission 相位）。
     //   挂在 deliver 直投路径上：通知面（缺省 logger / 部署方的 sink）与处置面互不替代 ——
