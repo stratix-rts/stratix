@@ -455,8 +455,9 @@ describe('S2b 域工具 · action 清单与 §2.2 对齐口径', () => {
     //   （task.retry / log / goal.link）⇒ 81（assign / pipeline.query / pipeline.advance / goal.get 四件增强件换位，数量不变）；
     //   S3 T3（task_1798470703170_16）再加两件新成名（task.verify / dispatch）⇒ 83；
     //   S3 T4（task_1798476695694_22）再加五件新成名（mission.resume / events、task.hold / resume、goal.close）⇒ 88；
-    //   task_1798491435656_7（发版验收缺口 A）再加一件新成名（mission.suspend）⇒ 89。
-    expect(claimed.size).toBe(89);
+    //   task_1798491435656_7（发版验收缺口 A）再加一件新成名（mission.suspend）⇒ 89；
+    //   task_1798493815034_10（发版验收缺口 B）再加一件新成名（goal.attach）⇒ 90。
+    expect(claimed.size).toBe(90);
     for (const name of S2B_NAMES) expect(claimed.size).toBeGreaterThan(0);
     const s2bClaimed = [...claimed.values()].filter((owner) => (S2B_NAMES as readonly string[]).some((n) => owner.startsWith(`${n}.`)));
     expect(s2bClaimed).toHaveLength(19);

@@ -52,7 +52,7 @@ import { dispatchPolicyGetTool, dispatchPolicySetTool } from './dispatch-policy'
 import { driverClaimTool, driverStatusTool } from './driver';
 import { executorProbeTool } from './executor-probe';
 import { executorVerifyTool } from './executor-verify';
-import { GOAL_MCP_TOOLS, goalCloseTool } from './goal';
+import { GOAL_MCP_TOOLS, goalAttachTool, goalCloseTool } from './goal';
 import { goalGetS3Tool, goalLinkTool } from './goal-s3';
 import { characterCreateTool, characterEditTool } from './character';
 import { contextAppendTool, contextCompactTool, contextGetTool } from './context-file';
@@ -155,6 +155,10 @@ export const S3_NEW_CAPABILITY_ROUTE_TARGETS: ReadonlySet<string> = new Set([
   //   （tools/task-s3-t4.ts）—— 挂起是「冻结在原相位 + 可清的账」，不是新相位词。
   'stratix_task_hold',
   'stratix_task_hold_resume',
+  // task_1798493815034_10（发版验收缺口 B）：goal.attach 新增实现件（tools/goal.ts 的 goalAttachTool）——
+  //   挂 goal 的工具面入口（判据与 CLI `stratix goal set` 同源，写面在 app 层 goal-service.attachGoal）；
+  //   只进域路由，不进 DEFAULT 清单（tools/list 一百零三件不变）。
+  'stratix_goal_attach',
 ]);
 type FixedLegacyArgs = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 
@@ -262,6 +266,10 @@ const GOAL_ROUTES: DomainRoutes = {
   // S3 T4（task_1798476695694_22 · §6 组 6）：close 显式关单（新增件；相位落既有 aborted，
   //   不立假相位 —— GoalPhase 词表本单不动，见 goal.ts 的 goalCloseTool 注释）。
   close: goalCloseTool,
+  // task_1798493815034_10（发版验收缺口 B）：attach 进路由（tools/goal.ts 的 goalAttachTool）——
+  //   挂 goal 的工具面入口（此前唯一生产入口是 CLI `stratix goal set`），close 的「米」由此来；
+  //   写面走 app 层 goal-service.attachGoal，判据与 CLI set 逐字同源，零第二套裁决。
+  attach: goalAttachTool,
 };
 
 /* ── S2b 第二批（task_1798435694482_36）：七域路由，键序 = 派单 / 设计 §2.2 的 action 序 ── */
@@ -729,7 +737,7 @@ export const stratixGoalTool: ToolSpec = createDomainTool({
   name: 'stratix_goal',
   domain: 'goal',
   order: 37.3,
-  headline: 'goal 爬山循环：按任务号读现状 / 提提案（只提案不采纳）/ 推进一轮（交证据、打分、状态机裁决）。',
+  headline: 'goal 爬山循环：按任务号挂目标 / 读现状 / 提提案（只提案不采纳）/ 推进一轮（交证据、打分、状态机裁决）。',
   routes: GOAL_ROUTES,
   notes: [
     '采纳权在状态机：提案只在下一轮严格更优时被采纳（version + 1）。',
@@ -739,6 +747,8 @@ export const stratixGoalTool: ToolSpec = createDomainTool({
     //   词表不动，不立假相位）；goal.text 归位任务指令原文、改写方向进 close_summary；关单后
     //   propose / advance / 泵自动推进全被 goal_not_climbing 拒（app 层 goal-service 裁决）。
     'close = 显式关单（只认 climbing；summary 可选）：相位落 aborted（既有词），关单方向存档可查 —— 想放弃爬山就关，别等触顶。',
+    // task_1798493815034_10（发版验收缺口 B）：attach 挂载入口收进域路由。
+    'attach = 挂 goal（task_id + text 必填，max_rounds 可选）：v1 / climbing / round 0 起步，判据与 CLI `stratix goal set` 同源；已有 climbing goal 拒（先 close 再 attach），终态 goal 可重挂（新一轮起点）。',
   ],
 });
 

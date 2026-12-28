@@ -16,6 +16,7 @@ import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from '../server';
 import { GOAL_MCP_TOOLS } from '../tools/goal';
 import type {
   GoalAdvanceOutcome,
+  GoalAttachOutcome,
   GoalCloseOutcome,
   GoalDescribeOutcome,
   GoalProposeOutcome,
@@ -33,6 +34,7 @@ interface StubCalls {
   readonly propose: ReadonlyArray<{ taskId: string; proposedText: string; rationale: string | null }>;
   readonly advance: ReadonlyArray<{ taskId: string; refs: { gateResultRef?: string | null; reviewVerdictRef?: string | null } }>;
   readonly close: ReadonlyArray<{ taskId: string; summary: string | null }>;
+  readonly attach: ReadonlyArray<{ taskId: string; text: string; maxRounds: number | null }>;
 }
 
 /** goal 服务替身：记录入参，按调用序回给定结果面。 */
@@ -41,14 +43,16 @@ function stubGoalService(options: {
   propose?: GoalProposeOutcome | GoalServiceFailure;
   advance?: GoalAdvanceOutcome | GoalServiceFailure;
   close?: GoalCloseOutcome | GoalServiceFailure;
+  attach?: GoalAttachOutcome | GoalServiceFailure;
 } = {}): GoalMcpPort & { readonly calls: StubCalls } {
   // 记录口要可 push；回执面（StubCalls）是 readonly —— 可变数组赋给 readonly 字段是协变合法的。
   const describe: string[] = [];
   const propose: Array<{ taskId: string; proposedText: string; rationale: string | null }> = [];
   const advance: Array<{ taskId: string; refs: { gateResultRef?: string | null; reviewVerdictRef?: string | null } }> = [];
   const close: Array<{ taskId: string; summary: string | null }> = [];
+  const attach: Array<{ taskId: string; text: string; maxRounds: number | null }> = [];
   return {
-    calls: { describe, propose, advance, close },
+    calls: { describe, propose, advance, close, attach },
     describeGoal: async (taskId) => {
       describe.push(taskId);
       return (
@@ -104,6 +108,18 @@ function stubGoalService(options: {
         },
       };
       return options.close ?? closed;
+    },
+    // attachGoal（@since task_1798493815034_10 · 发版验收缺口 B）：goal_attach 只进域路由，
+    //   本套件的三件直调面到不了它 —— 桩只补满 GoalMcpPort 的形状（接线级行为由 s3-t4-wiring 钉）。
+    attachGoal: async (taskId, text, maxRounds) => {
+      attach.push({ taskId, text, maxRounds: maxRounds ?? null });
+      return (
+        options.attach ?? {
+          ok: true,
+          taskId,
+          goal: { text, version: 1, phase: 'climbing', maxRounds: 5, round: 0, bestScore: null },
+        }
+      );
     },
   };
 }

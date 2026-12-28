@@ -95,9 +95,18 @@ export const goalLinkTool: ToolSpec = {
     if (!driver) throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
 
     // 两个被绑实体先查存在（goal 以任务为键；编组在世界态名册）。
+    // goal_not_found 是这里可达的唯一失败码（describe 只读）；其它的码（task_1798493815034_10 起
+    //   GoalServiceFailure 词表还收 attach 的 already_climbing / text_invalid）对只读 describe 不可达，
+    //   走到这里 = 服务契约破坏，如实报内部错误（不把不达码硬塞进 MCP 面）。
     const service = requireGoalService(host);
     const described = await service.describeGoal(taskId);
-    if (!described.ok) throw new McpToolError(described.code, described.message);
+    if (!described.ok) {
+      if (described.code === 'goal_not_found') throw new McpToolError(described.code, described.message);
+      throw new McpToolError(
+        'internal_error',
+        `goal 服务返回了不该出现在 link 面的失败（${described.code}）：${described.message}`,
+      );
+    }
     const mission = (host.getWorldState().missions ?? []).find((item) => item.id === missionId);
     if (!mission) {
       throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {

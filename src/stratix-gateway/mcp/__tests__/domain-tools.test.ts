@@ -290,7 +290,9 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       'hold', 'resume',
     ],
     stratix_pipeline: ['create', 'query', 'advance'],
-    stratix_goal: ['propose', 'advance', 'get', 'link', 'close'],
+    // task_1798493815034_10（发版验收缺口 B）：attach 进枚举（路由目标 = 新实现件 stratix_goal_attach；
+    //   追加在路由表尾，键序同表）。
+    stratix_goal: ['propose', 'advance', 'get', 'link', 'close', 'attach'],
   };
   const SPEC_2_2_ACTIONS: Readonly<Record<string, readonly string[]>> = {
     stratix_mission: [
@@ -305,7 +307,7 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       'log',
     ],
     stratix_pipeline: ['create', 'query', 'advance'],
-    stratix_goal: ['propose', 'advance', 'get', 'close', 'link'],
+    stratix_goal: ['propose', 'advance', 'get', 'close', 'link', 'attach'],
   };
 
   it('每个域工具的 action 枚举 = 路由表键序 = 钉死清单', () => {
@@ -343,7 +345,7 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
         if (S3_NEW_CAPABILITY_ROUTE_TARGETS.has(legacy.name)) {
           // S3 T1（task_1798458602204_9）：新增能力的路由目标是新增实现件 —— 不注册成独立工具（tools/list 工具数不变），
           //   但它自己得是一件自洽的 ToolSpec：domain/verb 与「域工具.action」逐字对得上。
-          //   goal 域例外沿族例（goal_get_s3 / goal_link 既有件 domain:'goal'；goal_close 同族 'goal'）——
+          //   goal 域例外沿族例（goal_get_s3 / goal_link 既有件 domain:'goal'；goal_close / goal_attach 同族 'goal'）——
           //   goal_* 三件旧面工具是 domain:'task'（注册矩阵的既有事实，tools/list 面逐字不动）。
           expect(legacyNames.has(legacy.name)).toBe(false);
           expect(legacy.domain).toBe(name.replace(/^stratix_/, ''));
@@ -362,8 +364,9 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     //   assign / pipeline.query / pipeline.advance / goal.get 四件是**增强件换位**（同名替换，认领数不变）。
     // S3 T3（task_1798470703170_16）再加两件新成名（verify / dispatch）⇒ 45。
     // S3 T4（task_1798476695694_22）再加五件新成名（mission.resume / events、task.hold / resume、goal.close）⇒ 50；
-    // task_1798491435656_7（发版验收缺口 A）再加一件新成名（mission.suspend）⇒ 51。
-    expect(claimed.size).toBe(51);
+    // task_1798491435656_7（发版验收缺口 A）再加一件新成名（mission.suspend）⇒ 51；
+    // task_1798493815034_10（发版验收缺口 B）再加一件新成名（goal.attach）⇒ 52。
+    expect(claimed.size).toBe(52);
     expect([...claimed.keys()].filter((toolName) => S3_NEW_CAPABILITY_ROUTE_TARGETS.has(toolName))).toEqual([
       'stratix_mission_suspend',
       'stratix_mission_resume', 'stratix_mission_events',
@@ -371,7 +374,7 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       'stratix_task_retry', 'stratix_task_log', 'stratix_task_verify', 'stratix_task_dispatch',
       'stratix_task_hold', 'stratix_task_hold_resume',
       'stratix_pipeline_query_s3', 'stratix_pipeline_advance_s3',
-      'stratix_goal_get_s3', 'stratix_goal_link', 'stratix_goal_close',
+      'stratix_goal_get_s3', 'stratix_goal_link', 'stratix_goal_close', 'stratix_goal_attach',
     ]);
   });
 });

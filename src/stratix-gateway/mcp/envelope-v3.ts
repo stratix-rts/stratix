@@ -125,6 +125,8 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   'goal.link': 'taskId',
   // S3 T4（task_1798476695694_22 · §6 组 6）：goal.close 回执顶层 task_id（同上 —— goal 以任务为键）。
   'goal.close': 'taskId',
+  // task_1798493815034_10（发版验收缺口 B）：goal.attach 挂载回执顶层 task_id（goal 以任务为键，同族同键）。
+  'goal.attach': 'taskId',
   // session 域（registry 实况：verbs list/get/interrupt/resume/fork；interrupt / resume / fork
   //   回执顶层 session_id —— fork 回的是**新会话**的 id；list / get 是读面不进表）。
   //   task_1798435694482_36（S2b）：resume / fork 按回执实况补进表。
@@ -203,7 +205,8 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   ...domainKeySources('program', 'program_id', ['advance']),
   // goal 以任务为键（propose / advance 回执顶层 task_id）—— S3 T1 核对实况。
   // S3 T4（task_1798476695694_22）：close 显式关单回执顶层 task_id（goal 以任务为键，同族同键）。
-  ...domainKeySources('goal', 'task_id', ['propose', 'advance', 'link', 'close']),
+  // task_1798493815034_10（发版验收缺口 B）：attach 挂载回执顶层 task_id（同族同键）。
+  ...domainKeySources('goal', 'task_id', ['propose', 'advance', 'link', 'close', 'attach']),
   // create 不进生成器：S2b 已复核的嵌套源修正行（上面的 program.create）是它的源 ——
   //   生成器再列 create 会以同键展开覆盖回 snake/program_id（载荷顶层没有这个键 ⇒ 桥接静默失效，
   //   S2M 合并回归，task_1798439231276_43 修正）。

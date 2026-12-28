@@ -44,7 +44,7 @@ import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import { buildEventPacket } from '../../core/needs-you/event-packet';
 import { validateReviewVerdictInput } from '../../core/review';
 import type { TaskManager } from '../../core/task';
-import { DEFAULT_GOAL_MAX_ROUNDS, MAX_GOAL_RATIONALE_LEN, MAX_GOAL_ROUNDS } from '../../core/types';
+import { DEFAULT_GOAL_MAX_ROUNDS, MAX_GOAL_RATIONALE_LEN, MAX_GOAL_ROUNDS, MAX_GOAL_TEXT_LEN } from '../../core/types';
 
 /* ------------------------------------------------------------------ *
  * 形状
@@ -100,6 +100,14 @@ export interface GoalCloseOutcome {
   readonly goal: TaskGoal;
 }
 
+/** goal_attach 的回执：挂载后的 goal 快照（@since task_1798493815034_10 · 发版验收缺口 B）。 */
+export interface GoalAttachOutcome {
+  readonly ok: true;
+  readonly taskId: string;
+  /** 挂载后的 goal（version=1、phase=climbing、round=0、bestScore=null —— CLI set 同一起点）。 */
+  readonly goal: TaskGoal;
+}
+
 /** 服务失败的三个码（MCP-SPEC 附录 A 同名）：任务不存在 / 没有 goal ⇒ not_found；非 climbing ⇒ not_climbing。 */
 export type GoalServiceFailure =
   | { readonly ok: false; readonly code: 'goal_not_found'; readonly message: string }
@@ -110,7 +118,24 @@ export type GoalServiceFailure =
       readonly message: string;
       /** 读不了的证据文件路径（MCP 回执的 details.ref）。 */
       readonly ref: string;
-    };
+    }
+  /**
+   * goal_already_climbing / goal_text_invalid 是 attachGoal 的两个拒收码
+   * （@since task_1798493815034_10 · 发版验收缺口 B —— 与 app/services/goal-cli.ts 的
+   * `set` 判据逐字同源，零第二套裁决）。这两个码是 **app 服务层自有词表**（CLI 已在用），
+   * 不进 MCP-SPEC 附录 A：MCP 工具层把它分别投影成目录里的既有码
+   * illegal_transition / invalid_arguments（见 tools/goal.ts 的 throwGoalFailure）。
+   * already_climbing 带 phase（恒 'climbing'）与既有 goal 快照（不覆盖的**证据**——
+   * 调用方可据此走 propose 改方向，而不是硬重挂）。
+   */
+  | {
+      readonly ok: false;
+      readonly code: 'goal_already_climbing';
+      readonly message: string;
+      readonly phase: string;
+      readonly goal: TaskGoal;
+    }
+  | { readonly ok: false; readonly code: 'goal_text_invalid'; readonly message: string };
 
 /** 泵 sink：task-service / review-service 的最小钩子面（两边都只认这个形状）。 */
 export interface GoalPumpHooks {
@@ -170,6 +195,17 @@ export interface GoalService {
    * （aborted 不是 climbing，既有闸零改动生效）。
    */
   closeGoal(taskId: string, summary?: string | null): Promise<GoalCloseOutcome | GoalServiceFailure>;
+  /**
+   * goal_attach（@since task_1798493815034_10 · 发版验收缺口 B）：给任务**挂一条 goal** ——
+   * 与 CLI `stratix goal set`（app/services/goal-cli.ts）同一份判据，零第二套裁决：
+   * 任务不存在 ⇒ goal_not_found；已有 climbing 的 goal ⇒ goal_already_climbing（不偷偷覆盖
+   * 爬到一半的目标）；文本 trim 空白 / 超 MAX_GOAL_TEXT_LEN ⇒ goal_text_invalid；**没挂过 goal
+   * 的任务与终态 goal（converged / stalled / aborted）都是合法起点**（终态 = 新一轮爬山的起点）。
+   * 成功：version=1、phase=climbing、round=0、bestScore=null、maxRounds 经 normalizeGoalMaxRounds
+   * 归一（非法 ⇒ 缺省 5，超上限夹回 50）。trailFile 不写（保持缺省）—— 缺省路径规则只在
+   * trailPathOf 一处。goal.phase 是 goal 自己的字段：任务相位不动。
+   */
+  attachGoal(taskId: string, text: string, maxRounds?: number | null): Promise<GoalAttachOutcome | GoalServiceFailure>;
   /** 泵 sink（组合根把它挂进 task-service / review-service 的 deps）。 */
   pumpHooks: GoalPumpHooks;
   /** 退订总线（进程收尾用）。 */
@@ -504,6 +540,52 @@ export function createGoalService(deps: GoalServiceDeps): GoalService {
       proposals.delete(taskId);
       logger(`[goal] ${taskId} goal 已关单（aborted${archive === null ? '' : `，理由：${archive.slice(0, 60)}`}）`);
       return { ok: true, taskId, summary: archive, goal: closed };
+    },
+
+    attachGoal: async (taskId, text, maxRounds) => {
+      // 判据与 CLI `stratix goal set`（goal-cli.ts runGoalCli）逐字同源：先查任务，再裁 goal 相位，
+      //   再裁文本，最后按同一起点形状落库 —— 本服务只换写面（store + persistTask），不立第二套裁决。
+      const task = findTask(taskId);
+      if (!task) {
+        return { ok: false, code: 'goal_not_found', message: `任务不存在：${taskId}` };
+      }
+      // 没挂过 goal 的任务是 attach 的**主起点**（goal===undefined 走这里，不是 not_found）；
+      //   已有 climbing 的 goal 拒（不偷偷覆盖爬到一半的目标）；终态 goal 是新一轮爬山的合法起点。
+      const existing = task.goal;
+      if (existing !== undefined && existing.phase === 'climbing') {
+        return {
+          ok: false,
+          code: 'goal_already_climbing',
+          message:
+            `任务 ${taskId} 已有 climbing 的 goal（version=${existing.version}）：` +
+            '先 close 再 attach，不偷偷覆盖爬到一半的目标（要改方向走 propose）',
+          phase: existing.phase,
+          goal: existing,
+        };
+      }
+      const trimmed = typeof text === 'string' ? text.trim() : '';
+      if (trimmed.length === 0 || trimmed.length > MAX_GOAL_TEXT_LEN) {
+        return {
+          ok: false,
+          code: 'goal_text_invalid',
+          message: `goal 文本不合法（trim 后必须非空且 ≤ ${MAX_GOAL_TEXT_LEN} 字符）`,
+        };
+      }
+      const goal: TaskGoal = {
+        text: trimmed,
+        version: 1,
+        phase: 'climbing' as const,
+        maxRounds: normalizeGoalMaxRounds(maxRounds ?? null),
+        round: 0,
+        bestScore: null,
+      };
+      const updated = writeGoal(taskId, goal);
+      if (!updated) {
+        return { ok: false, code: 'goal_not_found', message: `任务 ${taskId} 在挂载写面时消失了` };
+      }
+      // trailFile 不写（保持缺省）—— 缺省路径规则只在 trailPathOf 一处（CLI set 同一口径）。
+      logger(`[goal] ${taskId} goal 已挂载（v1 climbing，maxRounds=${goal.maxRounds}）`);
+      return { ok: true, taskId, goal };
     },
 
     pumpHooks: {

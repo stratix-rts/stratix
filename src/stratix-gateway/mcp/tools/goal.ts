@@ -17,8 +17,8 @@
  */
 
 import type { GoalServiceFailure } from '../../../app/services/goal-service';
-import { MAX_GOAL_RATIONALE_LEN, MAX_GOAL_TEXT_LEN } from '../../../core/types';
-import { optionalString, requireString } from '../args';
+import { DEFAULT_GOAL_MAX_ROUNDS, MAX_GOAL_RATIONALE_LEN, MAX_GOAL_ROUNDS, MAX_GOAL_TEXT_LEN } from '../../../core/types';
+import { optionalInteger, optionalString, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { GoalMcpPort, McpHost, ToolSpec } from '../types';
 
@@ -32,13 +32,27 @@ function requireGoalService(host: McpHost): GoalMcpPort {
   return host.goalService;
 }
 
-/** 服务失败 → MCP 失败信封（三码一一对应；evidence 带回 details.ref / details.phase）。 */
+/**
+ * 服务失败 → MCP 失败信封：目录内三码一一对应（evidence 带回 details.ref / details.phase）；
+ * attach 的两个 app 层自有码（goal-cli 同词表，不进附录 A）投影成目录里的既有码：
+ *   goal_already_climbing → illegal_transition（v3 出口同投影 invalid_transition，与 goal_not_climbing 同族 ——
+ *     「状态机拒绝该迁移」），details 带回 phase 与既有 goal 快照（不覆盖的**证据**：要改方向走 propose）；
+ *   goal_text_invalid → invalid_arguments（文本形状门 —— schema 的 maxLength 先拦，这里是服务层兜底）。
+ */
 function throwGoalFailure(failure: GoalServiceFailure): never {
   if (failure.code === 'goal_evidence_unreadable') {
     throw new McpToolError(failure.code, failure.message, { details: { ref: failure.ref } });
   }
   if (failure.code === 'goal_not_climbing') {
     throw new McpToolError(failure.code, failure.message, { details: { phase: failure.phase } });
+  }
+  if (failure.code === 'goal_already_climbing') {
+    throw new McpToolError('illegal_transition', failure.message, {
+      details: { phase: failure.phase, goal: goalViewOf(failure.goal) },
+    });
+  }
+  if (failure.code === 'goal_text_invalid') {
+    throw new McpToolError('invalid_arguments', failure.message);
   }
   throw new McpToolError(failure.code, failure.message);
 }
@@ -306,6 +320,88 @@ export const goalCloseTool: ToolSpec = {
         task_id: outcome.taskId,
         action: 'closed',
         summary: outcome.summary,
+        goal: goalViewOf(outcome.goal),
+        poll: { tool: 'stratix_goal', args: { action: 'get', task_id: outcome.taskId } },
+      },
+    });
+  },
+};
+
+/**
+ * `stratix_goal_attach`（@since task_1798493815034_10 · 发版验收缺口 B）—— **挂 goal 的工具面入口**：
+ * 给任务挂一条 goal（version=1 / phase=climbing / round=0 / bestScore=null），让 close / propose /
+ * advance 与泵的爬山循环「有米下锅」。判据与 CLI `stratix goal set`（app/services/goal-cli.ts）逐字
+ * 同源（同一份裁决在 app 层 goal-service.attachGoal）：任务不存在 → goal_not_found；已有 climbing
+ * 的 goal → illegal_transition（message 说明，details 带回 phase 与既有 goal 快照 —— 不偷偷覆盖爬到
+ * 一半的目标，要改方向走 propose）；文本空白 / 超长 → invalid_arguments。没挂过 goal 的任务与
+ * 终态 goal（converged / stalled / aborted）都是合法起点（终态 = 新一轮爬山的起点）。
+ *
+ * why 独立 action 而不是 task.update patch 扩 goal 写口：goal 的起点形状（version=1 / round=0 /
+ * bestScore=null / trailFile 不写）是爬山循环的合同，不该从「改任务任意字段」的 patch 面零散拼出；
+ * 独立件 + 服务层单源判据 = CLI 与工具面零第二套裁决（仿缺口 A mission.suspend 先例）。本件**只进
+ * 域路由** GOAL_ROUTES.attach，不进 GOAL_MCP_TOOLS —— tools/list 工具数不变（103 件）。
+ *
+ * why errors 只列目录码：goal_already_climbing 是 app 层自有词表（CLI 在用），不在附录 A 目录，
+ * MCP 面统一投影成 illegal_transition（零新增错误码 —— 目录关死的口径）。
+ */
+export const goalAttachTool: ToolSpec = {
+  name: 'stratix_goal_attach',
+  domain: 'goal',
+  verb: 'attach',
+  // close 是 29.97（同族新增件的位次先例）；attach 在其后 0.01，清单排序不与任何既有件相撞。
+  order: 29.98,
+  description: [
+    'goal 挂载：给一条任务挂上爬山目标 —— goal 从 v1 / climbing / round 0 / 无最优分的起点进入爬山循环，',
+    '之后可 propose（提改写）/ advance（交证据推进）/ close（显式关单），泵也会在门禁与评审出口自动推进。',
+    '判据与 CLI `stratix goal set` 同源（app 层 goal-service 单源裁决，零第二套口径）。',
+    '何时用：任务还没有 goal（attach 的主起点），或上一条 goal 已终态（converged / stalled / aborted，',
+    '新一轮爬山的起点)；goal.close 关单后想换目标重爬，也走这里。',
+    '何时不用：这条任务已有 climbing 的 goal —— 先 close 再 attach（重复挂载被拒，不偷偷覆盖爬到一半的目标）；',
+    '只想改方向不换起点 —— 走 propose（只提案，状态机按分数裁决）。',
+    '边界：task_id 必填（任务必须存在）；text 必填（trim 后非空、最长 20000 字）；max_rounds 可选',
+    '（正整数，缺省 5，上限 50，非法值回落 5）；trailFile 保持缺省不写；任务相位不动 —— goal.phase 是 goal 自己的字段。',
+    '错误：goal_not_found（不可重试）/ illegal_transition（已有 climbing goal，details 带回既有快照）/',
+    'invalid_arguments（文本空白或超长）/ internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: {
+        type: 'string',
+        minLength: 1,
+        description: '任务 id（要挂 goal 的那一条；没挂过 goal 或 goal 已终态的任务都是合法起点）。',
+      },
+      text: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_GOAL_TEXT_LEN,
+        description: `爬山目标原文（trim 后非空，最长 ${MAX_GOAL_TEXT_LEN} 字）：advance 打分与 propose 改写都围绕它。`,
+      },
+      max_rounds: {
+        type: 'integer',
+        minimum: 1,
+        maximum: MAX_GOAL_ROUNDS,
+        description: `触顶上限（可选，正整数）：轮数到顶如实 stalled。缺省 ${DEFAULT_GOAL_MAX_ROUNDS}，上限 ${MAX_GOAL_ROUNDS}；非法值按缺省处理（CLI 同一口径）。`,
+      },
+    },
+    required: ['task_id', 'text'],
+    additionalProperties: false,
+  },
+  errors: ['goal_not_found', 'illegal_transition', 'invalid_arguments', 'internal_error'],
+  readOnly: false,
+  handler: async (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const text = requireString(args, 'text');
+    // schema 门已拦非整数与越界；这里只读 —— 非法值交给服务层的 normalizeGoalMaxRounds 兜底（CLI 同一口径）。
+    const maxRounds = optionalInteger(args, 'max_rounds', { min: 1, max: MAX_GOAL_ROUNDS });
+    const service = requireGoalService(host);
+    const outcome = await service.attachGoal(taskId, text, maxRounds ?? null);
+    if (!outcome.ok) throwGoalFailure(outcome);
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: outcome.taskId,
+        action: 'attached',
         goal: goalViewOf(outcome.goal),
         poll: { tool: 'stratix_goal', args: { action: 'get', task_id: outcome.taskId } },
       },
