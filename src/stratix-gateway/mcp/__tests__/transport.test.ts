@@ -78,10 +78,11 @@ describe('MCP 传输层', () => {
     });
 
     const body = (await response.json()) as { result: { tools: Array<{ name: string }> } };
-    // 六十件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关；E15 追加三件 goal 工具、
+    // 一百零三件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关；E15 追加三件 goal 工具、
     // W4 追加三件 program 工具、S3 追加一件 task_steer、mission_1796679285548_11 首批追加七件
     // —— 通用叫停 / 审批两件 / 相机四件；task_1797175679268_3 追加一件未并回交付只读清单；
-    // task_1797188373044_1 追加两件方案双轨 —— 派生 / 合成记录落盘）。
+    // task_1797188373044_1 追加两件方案双轨 —— 派生 / 合成记录落盘；S3 T3（task_1798470703170_16）
+    // 再追加 escalate_get / escalate_wait 两件 —— 升级读回 / 等待，排序位 34.1 / 34.2）。
     expect(body.result.tools.map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot',
       'stratix_driver_status',
@@ -164,6 +165,8 @@ describe('MCP 传输层', () => {
       'stratix_release_deploy', // task_1797332795253_52（v1.64 · release 域新开，排序位 33）
       'stratix_release_drift', // task_1797886721654_14（release 域只读面 —— 排序位 33.5 紧跟发版动作口）
       'stratix_escalate_report', // task_1797332795253_52（v1.64 · escalate 域新开，排序位 34）
+      'stratix_escalate_get', // task_1798470703170_16（S3 T3 组 8：升级读回，排序位 34.1）
+      'stratix_escalate_wait', // task_1798470703170_16（S3 T3 组 8：升级等待，排序位 34.2）
       'stratix_team_create', // task_1797772802273_4（team 域新开，排序位 36）
       'stratix_team_bootstrap', // task_1798260696683_40（team 域：排序位 36.5）
       'stratix_team_wizard', // task_1798423742012_33（team 域：行业模板入口，排序位 36.6）
