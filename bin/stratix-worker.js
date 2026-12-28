@@ -123,9 +123,9 @@ function main(argv) {
 }
 
 // 只在「被 node 直接执行」时自举（bin/stratix-mcp.js 同款口径）；被测试 require 时不副作用，
-// 常量经 module.exports 供文本断言（--help 输出与 HELP_TEXT 同一事实源，防断言漂移）。
+// 常量与路由经 module.exports 供文本/行为断言（--help 输出与 HELP_TEXT 同一事实源，防断言漂移）。
 if (require.main === module) {
   main(process.argv);
 }
 
-module.exports = { VERBS, HELP_TEXT, VERSION_TEXT };
+module.exports = { VERBS, HELP_TEXT, VERSION_TEXT, VERSION, main };

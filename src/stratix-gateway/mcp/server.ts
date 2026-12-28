@@ -25,6 +25,7 @@ import { chatSendTool } from './tools/chat';
 import { contextAppendTool, contextCompactTool, contextGetTool } from './tools/context-file';
 import { dispatchPolicyGetTool, dispatchPolicySetTool } from './tools/dispatch-policy';
 import { driverClaimTool, driverStatusTool } from './tools/driver';
+import { resolveV3DomainAction, wrapToolResultWithV3Envelope } from './envelope-v3';
 import { evalConfirmTool } from './tools/eval';
 import { GOAL_MCP_TOOLS } from './tools/goal';
 import { copilotStatusTool, deliveryDiscardTool, missionReadyTool, unmergedDeliveriesTool } from './tools/governance';
@@ -91,6 +92,13 @@ export interface McpServerOptions {
   readonly host: McpHost;
   /** 工具注册表；缺省 = 全套八十一件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
+  /**
+   * v3 信封面（docs/design/mcp-surface-final-spec.md §2.4，@since task_1798426510554_1）：
+   * true ⇒ tools/call 的回执在协议出口统一包 v3 信封（具名主键 + state + 五码错误契约）。
+   * 缺省 false ⇒ 默认面字节不动 —— 既有信封（`{ok, data|error}`）是已锁形状，既有套件数百处
+   *   `.data` 断言钉死，动形状 = 大面积回归；包装只在显式接线的面上启用（金丝雀并存）。
+   */
+  readonly v3Envelope?: boolean;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
 }
@@ -379,6 +387,7 @@ function describeInvalidRequest(payload: unknown): InvalidFrame | null {
 export function createMcpServer(options: McpServerOptions): McpServer {
   const registry = options.registry ?? buildToolRegistry(DEFAULT_MCP_TOOLS);
   const serverInfo = options.serverInfo ?? { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION };
+  const v3Envelope = options.v3Envelope === true;
 
   const listTools = (): {
     tools: Array<{ name: string; description: string; inputSchema: unknown }>;
@@ -456,7 +465,13 @@ export function createMcpServer(options: McpServerOptions): McpServer {
             code: scopeRejection.code,
             args: scopedArgs,
           });
-          return respond(compactToolResult(toToolResult(scopeRejection.toEnvelope())));
+          const rejectionResult = compactToolResult(toToolResult(scopeRejection.toEnvelope()));
+          // v3 信封面：scope guard 拒绝也是失败回执，同一出口投影（precondition 通道）。
+          return respond(
+            v3Envelope
+              ? wrapToolResultWithV3Envelope(resolveV3DomainAction(registry.getTool(params.name) ?? {}), rejectionResult)
+              : rejectionResult
+          );
         }
         const tool = registry.getTool(params.name);
         if (!tool) {
@@ -482,12 +497,25 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           // ── 返回投影（mcp-interface-layering-r1）：默认 compact，`debug: true` 取全量 ──
           // why 在协议层统一做：逐工具各写一套投影 ⇒ 73 份口径、必然漂移；
           //   协议层一处投影 ⇒ 所有视图（主面 / 副驾面 / worker 面）拿到的都是同一个形状。
-          return respond(debugRequested(scopedArgs) ? result : compactToolResult(result));
+          const projected = debugRequested(scopedArgs) ? result : compactToolResult(result);
+          // v3 信封面（§2.4）：默认关闭 —— 金丝雀并存，接线面经 options.v3Envelope 显式开启；
+          // 具名主键按工具注册项的 domain+verb 桥接（resolveV3DomainAction），映射表外原样透传。
+          return respond(
+            v3Envelope
+              ? wrapToolResultWithV3Envelope(resolveV3DomainAction(tool), projected)
+              : projected
+          );
         } catch (error) {
           if (error instanceof McpToolError) {
             recordGap(options.host, { surface: 'mcp', tool: params.name, code: error.code, args: toolArgs });
             // 工具层失败 = 业务失败：走信封 + isError（不进 JSON-RPC error 层）。
-            return respond(compactToolResult(toToolResult(error.toEnvelope())));
+            // v3 信封面：抛错路径与回信封路径同一出口（五码投影，映射表外原样透传）。
+            const failureResult = compactToolResult(toToolResult(error.toEnvelope()));
+            return respond(
+              v3Envelope
+                ? wrapToolResultWithV3Envelope(resolveV3DomainAction(tool), failureResult)
+                : failureResult
+            );
           }
           // 未捕获异常（工具没主动抛 McpToolError 的那种崩溃）→ 协议层 -32603。
           // why 不套 internal_error 信封：那个码是工具**主动判定**的内部失败（端口未接、
