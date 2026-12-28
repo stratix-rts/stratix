@@ -37,8 +37,10 @@ function requirePipelinePort(host: McpHost): MissionPipelineMcpPort {
   return host.missionPipelines;
 }
 
-/** 管线 → 回执 data 的形状（snake_case 面向 MCP 客户端；字段名与 MissionPipeline 一一对应）。 */
-function pipelineViewOf(pipeline: MissionPipeline): Record<string, unknown> {
+/** 管线 → 回执 data 的形状（snake_case 面向 MCP 客户端；字段名与 MissionPipeline 一一对应）。
+ * @since task_1798466215231_11（S3 T2）：从私有改 export —— 增强件（tools/pipeline-s3.ts）的 dryRun 预览
+ *   要用**同一份投影函数**回视图（dryRun 不落盘，updatedAt/createdAt 原样带回；另抄一份必然漂移）。 */
+export function pipelineViewOf(pipeline: MissionPipeline): Record<string, unknown> {
   return {
     id: pipeline.id,
     ...(pipeline.title !== undefined ? { title: pipeline.title } : {}),

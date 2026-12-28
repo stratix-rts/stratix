@@ -222,8 +222,9 @@ function projectSessionTail(payload: SessionTailPayload): Record<string, unknown
  *   一条跑完很久的任务的会话早被翻到后面几页，靠翻页找它是 O(页数) 的扫。
  * why 直查落空还要翻一页：读口实现可能不支持 ref_id 直查（可选方法）—— 回退一层，
  *   找得到就用，找不到就如实说「没有会话」。
+ * @since task_1798466215231_11（S3 T2）：从私有改 export —— `task.log`（tools/task-s3-t2.ts）复用同一条会话定位。
  */
-function findTaskSessionId(
+export function findTaskSessionId(
   reader: McpHost['readSessions'],
   taskId: string
 ): string | null {

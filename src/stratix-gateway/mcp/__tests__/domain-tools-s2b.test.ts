@@ -427,7 +427,7 @@ describe('S2b 域工具 · action 清单与 §2.2 对齐口径', () => {
     }
   });
 
-  it('每个 action 路由到真实存在的旧面工具；18 域 78 个 action 认领 78 件互不重复的路由件，且不与 S2a 四域撞车（S3 T1 四件新增能力 action 路由到自成的实现件）', () => {
+  it('每个 action 路由到真实存在的旧面工具；18 域 81 个 action 认领 81 件互不重复的路由件，且不与 S2a 四域撞车（S3 新增 / 增强能力 action 路由到自成的实现件）', () => {
     const legacyNames = new Set(LEGACY_REGISTRY_SPECS.map((tool) => tool.name));
     const claimed = new Map<string, string>();
     for (const [name, routes] of Object.entries(DOMAIN_ROUTES_BY_TOOL)) {
@@ -450,8 +450,9 @@ describe('S2b 域工具 · action 清单与 §2.2 对齐口径', () => {
       }
     }
     // S2M 合并后 18 域全集：S2a 36 + S2b 19 + S2c 19 = 74 个 action，认领互不重复（label.define 也在内）；
-    //   S3 T1 给 stratix_task 加四件自成一件 ⇒ 78。
-    expect(claimed.size).toBe(78);
+    //   S3 T1 给 stratix_task 加四件自成一件 ⇒ 78；S3 T2（task_1798466215231_11）再加三件新成名
+    //   （task.retry / log / goal.link）⇒ 81（assign / pipeline.query / pipeline.advance / goal.get 四件增强件换位，数量不变）。
+    expect(claimed.size).toBe(81);
     for (const name of S2B_NAMES) expect(claimed.size).toBeGreaterThan(0);
     const s2bClaimed = [...claimed.values()].filter((owner) => (S2B_NAMES as readonly string[]).some((n) => owner.startsWith(`${n}.`)));
     expect(s2bClaimed).toHaveLength(19);
