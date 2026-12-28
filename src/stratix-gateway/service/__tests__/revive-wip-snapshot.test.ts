@@ -29,6 +29,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
+import type { TransportEvent } from '../../../app/services/cli-transport/transport';
 import type {
   TaskWorkspaceLease,
   TaskWorkspaceLeaseRef,
@@ -39,7 +40,13 @@ import {
   computeMaterializationDigest,
   wipCommitSubject,
 } from '../../../app/services/task-workspace-lifecycle-node';
-import { withReviveWipSnapshotLifecycle } from '../revive-wip-snapshot';
+import {
+  continuationCoverageVerdict,
+  withReviveWipSnapshotBeforeSpawn,
+  withReviveWipSnapshotLifecycle,
+  type ReviveSnapshotTransport,
+} from '../revive-wip-snapshot';
+import { launchSessionTaskIdOf } from '../task-execution';
 
 interface RepoFixture {
   readonly repo: string;
@@ -319,6 +326,7 @@ describe('复活前 WIP 快照 —— restore 接缝', () => {
       const committed = git(fixture.worktree, ['show', '--name-status', '--format=', 'HEAD']).trim();
       // 真 worker 改动入册；物化伪影被 skip-worktree 藏住，不在提交里。
       expect(committed).toContain('M\ttracked.txt');
+
       expect(committed).not.toContain('dev-fallback-manifest.json');
       // 工作树文件仍是本机形态（skip-worktree 不动内容），但 git 判净。
       expect(await readFile(manifestPath, 'utf8')).toBe(withDigest);
@@ -326,5 +334,222 @@ describe('复活前 WIP 快照 —— restore 接缝', () => {
     } finally {
       await fixture.cleanup();
     }
+  });
+});
+
+// ============================================================================
+// 进程内续跑缝（spawn 缝）—— 续跑前 WIP 快照
+// ============================================================================
+
+/**
+ * 真仓 + **真形状**的任务工作区（`<base>/task-workspaces/<taskId>/worktree`）——
+ * spawn 缝按这个形状反解任务号（事实源 = task-execution.ts 的 launchSessionTaskIdOf）。
+ */
+async function makeRepoWithTaskWorktree(prefix: string, taskId: string): Promise<RepoFixture> {
+  const base = await mkdtemp(path.join(os.tmpdir(), prefix));
+  const repo = path.join(base, 'repo');
+  const worktree = path.join(base, 'task-workspaces', taskId, 'worktree');
+  await mkdir(repo, { recursive: true });
+  git(repo, ['init', '-q', '.']);
+  await writeFile(path.join(repo, '.gitignore'), 'node_modules/\n.stratix-scratch/\n', 'utf8');
+  await writeFile(path.join(repo, 'tracked.txt'), 'base\n', 'utf8');
+  git(repo, ['add', '.gitignore', 'tracked.txt']);
+  git(repo, ['-c', 'user.email=worker@example.invalid', '-c', 'user.name=worker', 'commit', '-q', '-m', 'init']);
+  const baseCommit = git(repo, ['rev-parse', 'HEAD']).trim();
+  await mkdir(path.dirname(worktree), { recursive: true });
+  git(repo, ['worktree', 'add', '-q', '-b', `stratix/${taskId}`, worktree]);
+  return {
+    repo,
+    worktree,
+    cleanup: async () => {
+      await rm(base, { recursive: true, force: true });
+    },
+  };
+}
+
+/** 假 transport：逐字吐出给定事件流（快照层不许改事件面 ⇒ 事件逐字透传可被钉住）。 */
+function fakeTransport(events: readonly TransportEvent[]): ReviveSnapshotTransport {
+  return {
+    spawn: (): AsyncIterable<TransportEvent> => ({
+      async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
+        for (const event of events) yield event;
+      },
+    }),
+  };
+}
+
+const DONE_EVENT: TransportEvent = { type: 'done', exitCode: 0, text: 'ok', sessionId: null };
+
+describe('进程内续跑缝（spawn 缝）—— 续跑前 WIP 快照', () => {
+  it('★ 进程内续跑遇脏工作区 ⇒ 必产 WIP 快照提交（主题逐字 = chore(stratix): WIP <taskId>）', async () => {
+    const taskId = 'task_1798465944196_9';
+    const fixture = await makeRepoWithTaskWorktree('stratix-revive-wip-spawn-dirty-', taskId);
+    try {
+      // 前一轮压着的脏改动：已跟踪修改 + 未跟踪新文件（正是「裸暴露给续跑 worker」的形态）。
+      await writeFile(path.join(fixture.worktree, 'tracked.txt'), 'dirty\n', 'utf8');
+      await writeFile(path.join(fixture.worktree, 'fresh.txt'), 'untracked\n', 'utf8');
+      const before = git(fixture.worktree, ['rev-parse', 'HEAD']).trim();
+      const wrapped = withReviveWipSnapshotBeforeSpawn(fakeTransport([DONE_EVENT]), {
+        taskIdOf: launchSessionTaskIdOf,
+      });
+      const seen: TransportEvent[] = [];
+      for await (const event of wrapped.spawn('prompt', {
+        workspace: { path: fixture.worktree, branch: `stratix/${taskId}`, baseCommit: before },
+      })) {
+        seen.push(event);
+      }
+      // 提交主题逐字 = 单一事实源（续 WIP 基点解析按主题认提交）。
+      expect(git(fixture.worktree, ['show', '-s', '--format=%s', 'HEAD']).trim())
+        .toBe(wipCommitSubject(taskId));
+      // 提交身份 = Stratix（与收尾快照同款身份 ⇒ 交付血统双特征齐）。
+      expect(git(fixture.worktree, ['show', '-s', '--format=%an', 'HEAD']).trim()).toBe('Stratix');
+      // 全部脏改动入册（含 untracked）。
+      const committed = git(fixture.worktree, ['show', '--name-status', '--format=', 'HEAD']).trim();
+      expect(committed).toContain('M\ttracked.txt');
+      expect(committed).toContain('A\tfresh.txt');
+      // 快照提交在原 HEAD 之上（历史没被改写）；工作区随之回干净。
+      expect(git(fixture.worktree, ['rev-parse', 'HEAD~1']).trim()).toBe(before);
+      expect(git(fixture.worktree, ['status', '--porcelain']).trim()).toBe('');
+      // 事件流逐字透传（快照是前置闸，不改事件面）。
+      expect(seen).toEqual([DONE_EVENT]);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it('进程内续跑遇干净工作区 ⇒ 零空提交（HEAD 逐字不变）', async () => {
+    const taskId = 'task_1798465944196_9';
+    const fixture = await makeRepoWithTaskWorktree('stratix-revive-wip-spawn-clean-', taskId);
+    try {
+      const before = git(fixture.worktree, ['rev-parse', 'HEAD']).trim();
+      const wrapped = withReviveWipSnapshotBeforeSpawn(fakeTransport([DONE_EVENT]), {
+        taskIdOf: launchSessionTaskIdOf,
+      });
+      const seen: TransportEvent[] = [];
+      for await (const event of wrapped.spawn('prompt', {
+        workspace: { path: fixture.worktree, branch: `stratix/${taskId}`, baseCommit: before },
+      })) {
+        seen.push(event);
+      }
+      expect(git(fixture.worktree, ['rev-parse', 'HEAD']).trim()).toBe(before);
+      expect(seen).toEqual([DONE_EVENT]);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it('快照失败（git 没跑成）⇒ fail-open：spawn 照常发生、事件流逐字透传，只留日志', async () => {
+    const taskId = 'task_1798465944196_9';
+    const fixture = await makeRepoWithTaskWorktree('stratix-revive-wip-spawn-failopen-', taskId);
+    try {
+      await writeFile(path.join(fixture.worktree, 'tracked.txt'), 'dirty\n', 'utf8');
+      const before = git(fixture.worktree, ['rev-parse', 'HEAD']).trim();
+      const lines: string[] = [];
+      const wrapped = withReviveWipSnapshotBeforeSpawn(fakeTransport([DONE_EVENT]), {
+        logger: (line) => lines.push(line),
+        gitRunner: async () => ({ status: null, stdout: '' }),
+        taskIdOf: launchSessionTaskIdOf,
+      });
+      const seen: TransportEvent[] = [];
+      for await (const event of wrapped.spawn('prompt', {
+        workspace: { path: fixture.worktree, branch: `stratix/${taskId}`, baseCommit: before },
+      })) {
+        seen.push(event);
+      }
+      // 续跑照常发生（快照不卡死执行面）。
+      expect(seen).toEqual([DONE_EVENT]);
+      expect(lines.join('\n')).toContain('续跑前 WIP 快照失败');
+      // HEAD 未动（快照没落成）。
+      expect(git(fixture.worktree, ['rev-parse', 'HEAD']).trim()).toBe(before);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it('没有托管工作区的轮次（聊天道 / 预热 ping）⇒ 零动作、零 git 调用', async () => {
+    let gitCalls = 0;
+    const wrapped = withReviveWipSnapshotBeforeSpawn(fakeTransport([DONE_EVENT]), {
+      gitRunner: async () => {
+        gitCalls += 1;
+        return { status: 0, stdout: '' };
+      },
+      taskIdOf: launchSessionTaskIdOf,
+    });
+    const seen: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('prompt')) {
+      seen.push(event);
+    }
+    expect(gitCalls).toBe(0);
+    expect(seen).toEqual([DONE_EVENT]);
+  });
+
+  it('工作区路径形状对不上 ⇒ 零动作（fail closed：宁可不登记，也不张冠李戴）', async () => {
+    let gitCalls = 0;
+    const wrapped = withReviveWipSnapshotBeforeSpawn(fakeTransport([DONE_EVENT]), {
+      gitRunner: async () => {
+        gitCalls += 1;
+        return { status: 0, stdout: '' };
+      },
+      taskIdOf: launchSessionTaskIdOf,
+    });
+    const seen: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('prompt', {
+      workspace: { path: '/tmp/not-a-task-worktree', branch: 'stratix/x', baseCommit: 'head' },
+    })) {
+      seen.push(event);
+    }
+    expect(gitCalls).toBe(0);
+    expect(seen).toEqual([DONE_EVENT]);
+  });
+});
+
+// ============================================================================
+// 续跑覆盖口径（判定口径成立性回归钉）
+// ============================================================================
+
+describe('续跑覆盖口径 —— 判定口径成立性回归钉', () => {
+  it('服务重启过 ⇒ 已被覆盖（复活链必经 restore 接缝）', () => {
+    const assessment = continuationCoverageVerdict({
+      serviceRestarted: true,
+      stratixSpawnObserved: false,
+      workspaceOutcomeObserved: true,
+    });
+    expect(assessment.verdict).toBe('spawn-seam-covered');
+    expect(assessment.fallback).toBeNull();
+  });
+
+  it('Stratix 侧观测到新的 spawn ⇒ 已被覆盖（续跑重新经过 spawn 接缝）', () => {
+    const assessment = continuationCoverageVerdict({
+      serviceRestarted: false,
+      stratixSpawnObserved: true,
+      workspaceOutcomeObserved: true,
+    });
+    expect(assessment.verdict).toBe('spawn-seam-covered');
+    expect(assessment.fallback).toBeNull();
+  });
+
+  it('服务未重启 + Stratix 侧零新 spawn ⇒ 入口在不可达层 ⇒ 兜底口径 = hold（收尾审计不放宽）', () => {
+    const assessment = continuationCoverageVerdict({
+      serviceRestarted: false,
+      stratixSpawnObserved: false,
+      workspaceOutcomeObserved: true,
+    });
+    expect(assessment.verdict).toBe('external-unreachable');
+    // 兜底口径写死 = hold（不给「看起来覆盖了」的错觉）。
+    expect(assessment.fallback).toBe('hold');
+    // 依据里必须写明三件事：不可达层、收尾审计不放宽、失联判死不连坐。
+    expect(assessment.reason).toContain('不可达层');
+    expect(assessment.reason).toContain('收尾审计不放宽');
+    expect(assessment.reason).toContain('hold');
+  });
+
+  it('事实缺项（没有成果提交可观测）⇒ 结论不漂：仍是不可达 + hold', () => {
+    const assessment = continuationCoverageVerdict({
+      serviceRestarted: false,
+      stratixSpawnObserved: false,
+      workspaceOutcomeObserved: false,
+    });
+    expect(assessment.verdict).toBe('external-unreachable');
+    expect(assessment.fallback).toBe('hold');
   });
 });

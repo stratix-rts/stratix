@@ -113,7 +113,10 @@ import { isCustomAgentKind } from '../../core/types';
 import { AGENT_KINDS, type AgentKind, type BuiltinAgentKind } from '../../core/types';
 import { withCredentialPresetLifecycle } from '../agent/AgentOrchestrationService';
 import { withReviveContractReplayLifecycle } from './revive-contract-replay';
-import { withReviveWipSnapshotLifecycle } from './revive-wip-snapshot';
+import {
+  withReviveWipSnapshotBeforeSpawn,
+  withReviveWipSnapshotLifecycle,
+} from './revive-wip-snapshot';
 
 import { readDeliveryDiscardsSync } from '../mcp/tools/governance';
 
@@ -434,6 +437,23 @@ export function createNodeCliTransportFactory(
       kind !== CC_AGENT_KIND
         ? transport
         : wrapCcTransport(transport, { logger: options.logger });
+    // —— 进程内续跑前的 WIP 快照（@since task_1798465944196_9 · R3）——
+    //   复活接缝（跨重启 restore）之外的续跑缝：追加指令重发（steer mode=restart：中止当前轮
+    //   后重发原合同续一轮）、审批续段、模型请求级 / 受理段超时重试 —— 它们**不经 restore**
+    //   （同进程走内存租约），但**全部重新经过本工厂的 spawn**（SpawnOptions.workspace 带
+    //   同一份租约的 path/branch/baseCommit）⇒ 在这里把工作区压着的脏改动先落一条 WIP 快照
+    //   提交，续跑 worker 不再裸看未入册的改动（实测形态：task_1798458602204_9 的两次
+    //   steer mode=restart，19:24:56 / 20:23:53，均未先入册）。
+    //   干净工作区零提交（一次 git status 收工）；快照失败 fail-open，不挡续跑；
+    //   没有托管工作区的轮次（聊天道 / 预热 ping）⇒ 零动作。
+    //   不经 spawn 的续跑（openclaw 网关形态 = 会话层内部续跑）在 Stratix 不可达层 ⇒ 够不着，
+    //   走 revive-wip-snapshot.ts 的覆盖口径判定件（hold 兜底），不在这里假装覆盖。
+    const snapshotted = withReviveWipSnapshotBeforeSpawn(base, {
+      logger: options.logger,
+      // 工作区路径 ⇒ 任务号：路径形状是 app 层事实（task-workspaces/<taskId>/worktree），
+      //   事实源已在同文件的 launchSessionTaskIdOf（同一把尺，不另造一份）。
+      taskIdOf: launchSessionTaskIdOf,
+    });
     // —— openclaw 型执行体：模型请求级超时 + 1 次重试 + 主动 fail-fast（@since task_1798146320090_35）——
     //   事故（reports/weak-model/2026-12-24.md 样本 1/3/6）：模型请求挂起时**没有任何请求级超时** ——
     //   预热 ping 只证明端点可达，一旦执行体进入，第一个模型请求可以无限期挂着
@@ -443,7 +463,7 @@ export function createNodeCliTransportFactory(
     //   ⇒ 中止本轮 ⇒ 重试一次 ⇒ 仍挂起就主动 fail-fast（死亡来源链 cat=model_request_timeout）。
     //   别的 kind **逐字不变**（包装只对 openclaw 生效）。
     const guarded = modelRequestTimeoutAppliesTo(kind)
-      ? wrapModelRequestTimeoutTransport(base, {
+      ? wrapModelRequestTimeoutTransport(snapshotted, {
           logger: options.logger,
           laneRules: LANE_TABLE,
           // 车道预热 ping 的提示词 —— 网关侧靠它认出「这一轮是预热探针」，
