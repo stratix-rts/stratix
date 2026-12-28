@@ -18,12 +18,12 @@
 
 | 面 | 入口 | 工具件数 | 白名单事实源 |
 |----|------|----------|--------------|
-| 主面 | HTTP `/mcp` | 87 件 | `DEFAULT_MCP_TOOLS`（`src/stratix-gateway/mcp/server.ts`；= 83 件逐动作工具 + S2a 四域工具。件数口径 = 注册表；`/mcp` 端点在组合根另挂 `PIPELINE_MCP_TOOLS` 3 件 + `EXECUTOR_ONBOARD_MCP_TOOLS` 2 件，该端点 tools/list 实际 92 件） |
-| 副驾面 | HTTP `/mcp/copilot` | 67 件 | `ATLAS_COPILOT_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/copilot.ts`；含 `...MEMO_MCP_TOOL_NAMES` 展开的备忘录 4 件与 S2a 四域工具） |
+| 主面 | HTTP `/mcp` | 94 件 | `DEFAULT_MCP_TOOLS`（`src/stratix-gateway/mcp/server.ts`；= 83 件逐动作工具 + 11 件域工具。件数口径 = 注册表；`/mcp` 端点在组合根另挂 `PIPELINE_MCP_TOOLS` 3 件 + `EXECUTOR_ONBOARD_MCP_TOOLS` 2 件，该端点 tools/list 实际 99 件） |
+| 副驾面 | HTTP `/mcp/copilot` | 74 件 | `ATLAS_COPILOT_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/copilot.ts`；含 `...MEMO_MCP_TOOL_NAMES` 展开的备忘录 4 件与 11 件域工具） |
 | worker 面 | stdio | 10 件 | `WORKER_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/worker.ts`） |
 
 三行件数由 `npm run check:compat-matrix` 钉住（脚本静态解析上表「白名单事实源」列指向的源码，取**展开后**的
-有效件数 —— 副驾面的 63 = 59 件字面量 + `...MEMO_MCP_TOOL_NAMES` 展开的 4 件，少一行展开即红）。
+有效件数 —— 副驾面的 74 = 70 件字面量 + `...MEMO_MCP_TOOL_NAMES` 展开的 4 件，少一行展开即红）。
 
 **传输矩阵来源**：本表由 `src/app/services/cli-transport/adapters/` 各家 `*_ADAPTER_CAPABILITY`
 声明与 `capability-registry.ts` 反推事实生成，登记基点 commit

@@ -112,6 +112,15 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_task',
   'stratix_pipeline',
   'stratix_goal',
+  // S2c 域工具化第三批（task_1798436504035_39）：七域进编排面，worker 白名单仍不变。
+  // 排序位 38–38.6；38 之前的 37.x 后续位次预留给 S2b 并行批。
+  'stratix_team',
+  'stratix_context',
+  'stratix_field',
+  'stratix_ledger',
+  'stratix_governance',
+  'stratix_vision',
+  'stratix_label',
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

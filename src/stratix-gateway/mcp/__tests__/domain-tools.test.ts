@@ -195,18 +195,26 @@ async function listToolSchemas(server: McpServer): Promise<Array<{ name: string;
   return response.result.tools;
 }
 
-const DOMAIN_NAMES = ['stratix_mission', 'stratix_task', 'stratix_pipeline', 'stratix_goal'];
+const S2A_DOMAIN_NAMES = ['stratix_mission', 'stratix_task', 'stratix_pipeline', 'stratix_goal'];
+const DOMAIN_NAMES = [
+  ...S2A_DOMAIN_NAMES,
+  'stratix_team', 'stratix_context', 'stratix_field', 'stratix_ledger',
+  'stratix_governance', 'stratix_vision', 'stratix_label',
+];
+const S2A_DOMAIN_ROUTES = Object.fromEntries(
+  S2A_DOMAIN_NAMES.map((name) => [name, DOMAIN_ROUTES_BY_TOOL[name]]),
+);
 
 describe('S2a 域工具 · 可见面（tools/list）', () => {
-  it('主面 tools/list 看得见四域工具，位次在清单末位且既有 86 件（DEFAULT 83 + 管线 3）的相对次序不动', async () => {
+  it('主面 tools/list 看得见全部域工具，位次在清单末位且既有 86 件（DEFAULT 83 + 管线 3）的相对次序不动', async () => {
     const names = await listToolNames(sharedServer);
     const legacyNames = buildToolRegistry(LEGACY_REGISTRY_SPECS.filter((tool) => !DOMAIN_NAMES.includes(tool.name))).listTools().map((tool) => tool.name);
     expect(names.slice(0, legacyNames.length)).toEqual(legacyNames);
     expect(names.slice(legacyNames.length)).toEqual(DOMAIN_NAMES);
-    expect(names).toHaveLength(87 + 3);
+    expect(names).toHaveLength(94 + 3);
   });
 
-  it('副驾白名单含四域工具；worker 白名单一件都不含（worker 永不接触编排面域工具）', async () => {
+  it('副驾白名单含全部域工具；worker 白名单一件都不含（worker 永不接触编排面域工具）', async () => {
     for (const name of DOMAIN_NAMES) expect(ATLAS_COPILOT_MCP_TOOL_NAMES).toContain(name);
     const workerNames = await listToolNames(createWorkerMcpServer(sharedHost));
     for (const name of DOMAIN_NAMES) {
@@ -217,8 +225,8 @@ describe('S2a 域工具 · 可见面（tools/list）', () => {
     for (const name of DOMAIN_NAMES) expect(copilotNames).toContain(name);
   });
 
-  it('DEFAULT_MCP_TOOLS 恰好追加四件（83 → 87）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序', () => {
-    expect(DEFAULT_MCP_TOOLS.length).toBe(87);
+  it('DEFAULT_MCP_TOOLS 恰好追加十一件（83 → 94）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序', () => {
+    expect(DEFAULT_MCP_TOOLS.length).toBe(94);
     expect(DOMAIN_MCP_TOOLS.map((tool) => tool.name)).toEqual(DOMAIN_NAMES);
     expect(Object.keys(DOMAIN_ROUTES_BY_TOOL)).toEqual(DOMAIN_NAMES);
   });
@@ -291,7 +299,7 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
   it('每个 action 路由到真实存在的旧面工具；一件旧工具最多被一个 (域工具, action) 认领', () => {
     const legacyNames = new Set(LEGACY_REGISTRY_SPECS.map((tool) => tool.name));
     const claimed = new Map<string, string>();
-    for (const [name, routes] of Object.entries(DOMAIN_ROUTES_BY_TOOL)) {
+    for (const [name, routes] of Object.entries(S2A_DOMAIN_ROUTES)) {
       for (const [action, legacy] of Object.entries(routes)) {
         expect(legacyNames.has(legacy.name)).toBe(true);
         expect(legacy.inputSchema.properties?.action).toBeUndefined();
@@ -308,7 +316,7 @@ describe('S2a 域工具 · 域级 schema 是各 action 入参的并集', () => {
   const registry = buildToolRegistry(LEGACY_REGISTRY_SPECS);
 
   it('旧面每个参数（驼峰拼写）在域面都有同名键；域面必填只剩 action；域面的类型/枚举是各变体的最宽并集', () => {
-    for (const [name, routes] of Object.entries(DOMAIN_ROUTES_BY_TOOL)) {
+    for (const [name, routes] of Object.entries(S2A_DOMAIN_ROUTES)) {
       const domainProps = registry.getTool(name)?.inputSchema.properties ?? {};
       for (const legacy of Object.values(routes)) {
         const legacyProps = registry.getTool(legacy.name)?.inputSchema.properties ?? {};
@@ -343,7 +351,7 @@ describe('S2a 域工具 · 描述即文档', () => {
     (tool.inputSchema.properties?.[toCamel(key)] ?? tool.inputSchema.properties?.[key]) as Record<string, unknown> | undefined;
 
   it('工具描述逐 action 一段（action=<名> + 必填/可选清单 + 旧面正文）；每个参数的说明点名用它的 action 与必填性', () => {
-    for (const [name, routes] of Object.entries(DOMAIN_ROUTES_BY_TOOL)) {
+    for (const [name, routes] of Object.entries(S2A_DOMAIN_ROUTES)) {
       const tool = registry.getTool(name);
       expect(tool).toBeDefined();
       if (!tool) throw new Error('unreachable');

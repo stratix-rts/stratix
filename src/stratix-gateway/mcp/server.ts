@@ -94,7 +94,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套八十七件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套九十四件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /**
    * v3 信封面（docs/design/mcp-surface-final-spec.md §2.4，@since task_1798426510554_1）：
@@ -119,7 +119,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（八十七件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（九十四件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -202,9 +202,10 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   teamCreateTool, //      §2.74（task_1797772802273_4：team 域新开 —— 一句话建队服务端工具面，排序位 36 排在末段）
   teamBootstrapTool, //   §2.78（task_1798260696683_40：一句话建队向导的一键入口 —— 组合队形 + 自循环护栏 + 建队事件流，排序位 36.5）
   teamWizardTool, //       §2.80（task_1798423742012_33：一句话建队向导的行业模板入口 —— 关键词选行业模板 + 定死 1+2+1 队形 + 硬编码护栏 + 目标层 program，排序位 36.6）
-  ...DOMAIN_MCP_TOOLS, // §2.81–§2.84（task_1798433676158_24 · S2a 域工具化第一批：mission / task / pipeline / goal 四域工具 ——
+  ...DOMAIN_MCP_TOOLS, // §2.81 起（S2a 四域 + task_1798436504035_39 · S2c 七域：
+  //                        team / context / field / ledger / governance / vision / label；
   //                        action 参数分发到上列旧面工具，旧工具一个不删、行为逐字不变（新旧并存金丝雀）；
-  //                        排序位 37 / 37.1 / 37.2 / 37.3 追加在清单末位，既有工具位次不动）
+  //                        S2a 用 37.x，本批用 38–38.6，为 S2b 并行批预留 37.x 后续位次）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {

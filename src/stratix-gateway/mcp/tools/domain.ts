@@ -1,6 +1,6 @@
 /**
- * 文件职责：S2a 域工具化第一批 —— mission / task / pipeline / goal 四域工具
- *   （`stratix_mission` / `stratix_task` / `stratix_pipeline` / `stratix_goal`）：
+ * 文件职责：S2 域工具化 —— S2a 的 mission / task / pipeline / goal 与
+ *   S2c 的 team / context / field / ledger / governance / vision / label 域工具：
  *   一个工具 + `action` 参数分发到旧面逐动作工具（docs/design/mcp-surface-final-spec.md §2.2 / §8 S2）。
  * 输入：调用方入参 `{ action, ...该 action 的参数 }`（参数名与旧面同一套；广播面同样由方言层驼峰化）。
  * 输出：**旧面工具的回执原样透传**（与直接调旧工具同形 —— 信封 / 错误码 / next·poll 下一跳都是同一份）。
@@ -13,8 +13,8 @@
  *      逐 action 的必填 / 边界一律由旧工具的门裁决（否则同一份入参两面结论不同）；
  *      worker 凭据参数（scopeToken / scope_token）不进域级 schema：域工具不在作用域白名单里，
  *      带令牌调域工具在 schema 门之前就被 scope guard 拒，把它广播给编排面只会误导；
- *   5. 收编 worker 运行时动词 —— claim / heartbeat / complete / review_submit 按设计 §5 归 CLI 自举层，
- *      不进编排面域工具（旧面金丝雀期照常可调）；
+ *   5. 收编 worker 运行时动词 —— claim / heartbeat / complete 按设计 §5 归 CLI 自举层，
+ *      不进编排面域工具；review_submit 由 S2c 合同点名归入 governance（旧面金丝雀期照常可调）；
  *   6. 手抄参数表 —— 域级 schema 与逐参数说明一律从旧工具的 inputSchema **派生**（旧工具改参数，
  *      域工具自动跟随；手抄一份 = 两份漂移）。
  *
@@ -27,8 +27,12 @@ import type { JsonSchemaProperty, ToolSpec } from '../types';
 import { withSchemaValidationGate } from '../validation';
 
 import { taskAskProgressTool } from './ask-progress';
+import { characterCreateTool, characterEditTool } from './character';
+import { contextAppendTool, contextCompactTool, contextGetTool } from './context-file';
+import { evalConfirmTool } from './eval';
 import { GOAL_MCP_TOOLS } from './goal';
-import { deliveryDiscardTool, missionReadyTool } from './governance';
+import { copilotStatusTool, deliveryDiscardTool, missionReadyTool } from './governance';
+import { labelDefineTool } from './labels';
 import {
   dualTrackSynthesizeTool,
   missionCancelTool,
@@ -44,9 +48,12 @@ import {
   missionUpdateTool,
   missionWithdrawTool,
 } from './mission';
-import { taskEventsTool } from './orchestration';
+import { escalateReportTool, taskEventsTool } from './orchestration';
 import { PIPELINE_MCP_TOOLS } from './pipeline';
-import { taskEnqueueTool, taskFailTool, taskQuestionTool } from './pull';
+import { reviewSubmitTool, taskEnqueueTool, taskFailTool, taskQuestionTool } from './pull';
+import { queueStatusTool } from './queue';
+import { reconcileReportTool } from './reconcile';
+import { registryTool } from './registry';
 import {
   taskApproveTool,
   taskAssignTool,
@@ -59,12 +66,19 @@ import {
   taskSteerTool,
   taskWaitTool,
 } from './task';
+import { teamCreateTool } from './team';
+import { teamBootstrapTool } from './team-bootstrap';
+import { teamWizardTool } from './team-wizard';
+import { usageListTool } from './usage';
+import { visionDescribeTool } from './vision';
+import { worldSnapshotTool } from './world';
 
 /** action 参数键（对外 / 对内同名 —— 它不是下划线键，方言层不改写）。 */
 export const DOMAIN_ACTION_ARG_KEY = 'action';
 
 /** action → 旧面工具（一张表既当路由，也当对账映射：测试与战报的映射表从这里派生）。 */
 export type DomainRoutes = Readonly<Record<string, ToolSpec>>;
+type FixedLegacyArgs = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 
 interface DomainToolConfig {
   readonly name: string;
@@ -82,6 +96,10 @@ interface DomainToolConfig {
   readonly actionBodies?: Readonly<Record<string, readonly string[]>>;
   /** 工具说明尾部的域专属约定。 */
   readonly notes: readonly string[];
+  /** 全部 action 都是只读时为 true；混合读写域保持 false。 */
+  readonly readOnly?: boolean;
+  /** 分发时补回的旧面固定入参（如 label.define 固定旧面 action=add）。 */
+  readonly fixedLegacyArgs?: FixedLegacyArgs;
 }
 
 const MISSION_ROUTES: DomainRoutes = {
@@ -130,6 +148,46 @@ const GOAL_ROUTES: DomainRoutes = {
   propose: GOAL_MCP_TOOLS[1],
   advance: GOAL_MCP_TOOLS[2],
   get: GOAL_MCP_TOOLS[0],
+};
+
+const TEAM_ROUTES: DomainRoutes = {
+  bootstrap: teamBootstrapTool,
+  create: teamCreateTool,
+  wizard: teamWizardTool,
+  roster_create: characterCreateTool,
+  roster_edit: characterEditTool,
+  registry: registryTool,
+};
+
+const CONTEXT_ROUTES: DomainRoutes = {
+  append: contextAppendTool,
+  compact: contextCompactTool,
+  get: contextGetTool,
+};
+
+const FIELD_ROUTES: DomainRoutes = {
+  battlefield_snapshot: worldSnapshotTool,
+  queue_status: queueStatusTool,
+  copilot_status: copilotStatusTool,
+};
+
+const LEDGER_ROUTES: DomainRoutes = {
+  usage_list: usageListTool,
+  reconcile_report: reconcileReportTool,
+};
+
+const GOVERNANCE_ROUTES: DomainRoutes = {
+  review_submit: reviewSubmitTool,
+  escalate_report: escalateReportTool,
+  eval_confirm: evalConfirmTool,
+};
+
+const VISION_ROUTES: DomainRoutes = {
+  describe: visionDescribeTool,
+};
+
+const LABEL_ROUTES: DomainRoutes = {
+  define: labelDefineTool,
 };
 
 /* ────────────────────────── schema 派生：各 action 入参的并集 ────────────────────────── */
@@ -265,6 +323,10 @@ function firstLine(description: string): string {
  */
 const EXCLUDED_PARAM_KEYS: ReadonlySet<string> = new Set(['scope_token', 'scopeToken']);
 
+function fixedLegacyKeys(fixedLegacyArgs: FixedLegacyArgs): ReadonlySet<string> {
+  return new Set(Object.values(fixedLegacyArgs).flatMap((args) => Object.keys(args)));
+}
+
 /**
  * 域级 schema 用的键名集合：旧面各工具的入参键并集，**驼峰 / 下划线双拼写归一到驼峰**。
  *
@@ -273,9 +335,10 @@ const EXCLUDED_PARAM_KEYS: ReadonlySet<string> = new Set(['scope_token', 'scopeT
  *   就会广播出一个下划线键（dual-view 守卫：广播面一个下划线键都不许剩）。归一到驼峰后
  *   方案层不再转译这个键，而旧工具的拼写归一层本来两种拼写都收 ⇒ 两面等价不受影响。
  */
-function domainLevelKeys(routes: DomainRoutes): string[] {
+function domainLevelKeys(routes: DomainRoutes, fixedLegacyArgs: FixedLegacyArgs): string[] {
+  const fixedKeys = fixedLegacyKeys(fixedLegacyArgs);
   const rawKeys = unionInOrder(Object.values(routes).flatMap((legacy) => Object.keys(legacy.inputSchema.properties ?? {})))
-    .filter((key) => !EXCLUDED_PARAM_KEYS.has(key));
+    .filter((key) => !EXCLUDED_PARAM_KEYS.has(key) && !fixedKeys.has(key));
   const camelKeys = new Set(rawKeys.filter((key) => !isSnakeCaseKey(key)));
   return rawKeys.filter((key) => !isSnakeCaseKey(key) || !camelKeys.has(toCamelCaseKey(key)));
 }
@@ -292,13 +355,15 @@ function equivalentRawKeys(key: string, rawKeys: readonly string[]): string[] {
 function buildDomainInputSchema(
   routes: DomainRoutes,
   summaries: Readonly<Record<string, string>>,
+  fixedLegacyArgs: FixedLegacyArgs,
 ): ToolSpec['inputSchema'] {
+  const fixedKeys = fixedLegacyKeys(fixedLegacyArgs);
   const rawKeys = unionInOrder(Object.values(routes).flatMap((legacy) => Object.keys(legacy.inputSchema.properties ?? {})))
-    .filter((key) => !EXCLUDED_PARAM_KEYS.has(key));
+    .filter((key) => !EXCLUDED_PARAM_KEYS.has(key) && !fixedKeys.has(key));
   const properties: Record<string, JsonSchemaProperty> = {
     [DOMAIN_ACTION_ARG_KEY]: actionDescription(routes, summaries),
   };
-  for (const key of domainLevelKeys(routes)) {
+  for (const key of domainLevelKeys(routes, fixedLegacyArgs)) {
     const equivalents = equivalentRawKeys(key, rawKeys);
     const variants: LevelVariant[] = Object.entries(routes)
       .flatMap(([action, legacy]) => equivalents
@@ -325,15 +390,17 @@ function composeToolDescription(config: DomainToolConfig): string {
   const summaries = config.actionSummaries ?? {};
   const lines: string[] = [
     `${config.name}（${config.domain} 域）：${config.headline}`,
-    'S2a 域工具化第一批（docs/design/mcp-surface-final-spec.md §2.2）：旧面逐动作工具并存不动（金丝雀），'
+    'S2 域工具化（docs/design/mcp-surface-final-spec.md §2.2）：旧面逐动作工具并存不动（金丝雀），'
       + `本工具把 ${Object.keys(routes).length} 个动作收进一个入口，回执与直接调旧面工具同形。`,
     '',
     `■ action 清单（${Object.keys(routes).length} 个）`,
   ];
   const bodies = config.actionBodies ?? {};
   for (const [action, legacy] of Object.entries(routes)) {
-    const required = legacy.inputSchema.required ?? [];
-    const keys = Object.keys(legacy.inputSchema.properties ?? {}).filter((key) => !EXCLUDED_PARAM_KEYS.has(key));
+    const fixedKeys = new Set(Object.keys(config.fixedLegacyArgs?.[action] ?? {}));
+    const required = (legacy.inputSchema.required ?? []).filter((key) => !fixedKeys.has(key));
+    const keys = Object.keys(legacy.inputSchema.properties ?? {})
+      .filter((key) => !EXCLUDED_PARAM_KEYS.has(key) && !fixedKeys.has(key));
     const optional = keys.filter((key) => !required.includes(key));
     lines.push(`- action=${action}：${summaries[action] ?? firstLine(legacy.description)}`);
     lines.push(`  必填：${required.length > 0 ? required.join('、') : '（无）'}`
@@ -355,8 +422,11 @@ function createDomainTool(config: DomainToolConfig): ToolSpec {
   const routes = config.routes;
   const summaries = config.actionSummaries ?? {};
   const legacyHandlers = new Map<string, ToolSpec>();
-  if (Object.keys(routes).some((action) => routes[action]?.inputSchema.properties?.[DOMAIN_ACTION_ARG_KEY] !== undefined)) {
-    throw new Error(`${config.name}：某个旧面工具已有名为 ${DOMAIN_ACTION_ARG_KEY} 的参数，与域工具分发键相撞`);
+  const fixedLegacyArgs = config.fixedLegacyArgs ?? {};
+  if (Object.entries(routes).some(([action, legacy]) =>
+    legacy.inputSchema.properties?.[DOMAIN_ACTION_ARG_KEY] !== undefined
+      && fixedLegacyArgs[action]?.[DOMAIN_ACTION_ARG_KEY] === undefined)) {
+    throw new Error(`${config.name}：某个旧面工具已有名为 ${DOMAIN_ACTION_ARG_KEY} 的参数，与域工具分发键相撞且未声明固定映射`);
   }
   return {
     name: config.name,
@@ -364,9 +434,9 @@ function createDomainTool(config: DomainToolConfig): ToolSpec {
     verb: Object.keys(routes).join('/'),
     order: config.order,
     description: composeToolDescription(config),
-    inputSchema: buildDomainInputSchema(routes, summaries),
+    inputSchema: buildDomainInputSchema(routes, summaries, fixedLegacyArgs),
     errors: unionInOrder(Object.values(routes).flatMap((legacy) => [...legacy.errors])),
-    readOnly: false,
+    readOnly: config.readOnly ?? false,
     handler: async (args, host) => {
       const action = args[DOMAIN_ACTION_ARG_KEY];
       // 旧面全套包装（方言层 + schema 门 + handler）按首次用到时装配一次：
@@ -385,7 +455,7 @@ function createDomainTool(config: DomainToolConfig): ToolSpec {
       }
       const rest: Record<string, unknown> = { ...args };
       delete rest[DOMAIN_ACTION_ARG_KEY];
-      return route.handler(rest, host);
+      return route.handler({ ...rest, ...fixedLegacyArgs[action as string] }, host);
     },
   };
 }
@@ -455,12 +525,134 @@ export const stratixGoalTool: ToolSpec = createDomainTool({
   ],
 });
 
-/** 四域工具（按 tools/list 位次：mission → task → pipeline → goal）。 */
+export const stratixTeamTool: ToolSpec = createDomainTool({
+  name: 'stratix_team',
+  domain: 'team',
+  order: 38,
+  headline: '建队与名册：一句话建队（一键 / 两段 / 行业向导）、角色建档与改档、可操作对象清单，一个入口按 action 选动作。',
+  routes: TEAM_ROUTES,
+  actionSummaries: {
+    roster_create: '角色建档即上场：起名并绑定 CLI 原型，回执带 character_id 与 unit_id。',
+    roster_edit: '改已有角色的名字 / 人设 / 上下文开关 / 模型绑定。',
+    registry: '列出可用 CLI agent、角色名册与战场单位名册（只读）。',
+  },
+  notes: [
+    'wizard 收编 M2-M1 的行业模板入口；bootstrap / create / wizard 仍走各自旧 handler，不另建第二套建队状态。',
+  ],
+});
+
+export const stratixContextTool: ToolSpec = createDomainTool({
+  name: 'stratix_context',
+  domain: 'context',
+  order: 38.1,
+  headline: '项目级上下文：读全文、追加一行结论、用更短正文压缩替换并归档旧文。',
+  routes: CONTEXT_ROUTES,
+  notes: [
+    'search 是后续新增能力，旧面没有实现，不进本工具枚举；写入仍是同一份 context.md，不新增任务状态。',
+  ],
+});
+
+export const stratixFieldTool: ToolSpec = createDomainTool({
+  name: 'stratix_field',
+  domain: 'field',
+  order: 38.2,
+  headline: '战场与编排读面：战场快照、派单队列与池容量、项目副驾进度摘要。',
+  routes: FIELD_ROUTES,
+  actionSummaries: {
+    battlefield_snapshot: '原 world_snapshot 的域面名称：读取单位 / 编组任务 / 角色任务 / 角色的有界快照。',
+    queue_status: '读取排队任务、排队原因与各池在办数 / 并发上限。',
+    copilot_status: '读取 ready/running/blocked/done、在制、driver、交付与风险摘要。',
+  },
+  readOnly: true,
+  notes: [
+    'battlefield_snapshot 只是 stratix_world_snapshot 的 action 收编，旧工具名与行为保留；三项都是只读投影。',
+  ],
+});
+
+export const stratixLedgerTool: ToolSpec = createDomainTool({
+  name: 'stratix_ledger',
+  domain: 'ledger',
+  order: 38.3,
+  headline: '只读台账：token 用量聚合与最近一次跨重启工作区对账报告。',
+  routes: LEDGER_ROUTES,
+  readOnly: true,
+  notes: [
+    'usage_list 的新 filter{taskId,since,until} 与 reconcile_report 的新 scope 均无旧实现，不在本批虚构参数；reconcile_report 只读快照，不触发对账。',
+  ],
+});
+
+export const stratixGovernanceTool: ToolSpec = createDomainTool({
+  name: 'stratix_governance',
+  domain: 'governance',
+  order: 38.4,
+  headline: '评审与升级治理：提交结构化评审裁决、投递升级事件、确认等待副驾裁决的自循环。',
+  routes: GOVERNANCE_ROUTES,
+  notes: [
+    'review_submit 按 S2c 派单点名收编，是 S2a worker 动词排除规则的例外；claim / heartbeat / complete 仍不进域工具。',
+    'escalate_get / escalate_wait 是 S3 新能力，旧面没有实现，不进枚举；升级上报沿用旧回执，不虚构 escalateId。',
+  ],
+});
+
+export const stratixVisionTool: ToolSpec = createDomainTool({
+  name: 'stratix_vision',
+  domain: 'vision',
+  order: 38.5,
+  headline: '让视觉模型看一张白名单内截图并回答具体问题；只读、无副作用。',
+  routes: VISION_ROUTES,
+  readOnly: true,
+  notes: [
+    'description 是视觉模型描述，不是已核对的事实；结构化战场事实仍走 stratix_field。',
+  ],
+});
+
+export const stratixLabelTool: ToolSpec = createDomainTool({
+  name: 'stratix_label',
+  domain: 'label',
+  order: 38.6,
+  headline: '把受控标签加入词表；标签按 kind / lang / domain / skill 命名空间约束。',
+  routes: LABEL_ROUTES,
+  fixedLegacyArgs: { define: { action: 'add' } },
+  actionSummaries: {
+    define: '把 labels 中一批标签加入受控词表（固定映射旧面 action=add，整批原子写入）。',
+  },
+  actionBodies: {
+    define: [
+      '把 labels 中一批标签加入受控词表；标签形式是 <命名空间>:<名字>，命名空间为 kind / lang / domain / skill。',
+      '何时用：入队任务或改 worker 画像前，要用的标签不在词表里（旧面返回 unknown_label）。',
+      '何时不用：只列词表或移除标签，继续使用旧面 stratix_label_define 的 action=list / remove；本域只收 define。',
+      '边界：labels 必填且至少一个，一次最多 64 个；整批要么全成要么全不成，重复或形状非法回 invalid_arguments。',
+      '错误：invalid_arguments / unknown_label / internal_error。',
+    ],
+  },
+  notes: [
+    '旧 stratix_label_define 自身也有 action 参数；域级 action=define 在分发时固定补旧面 action=add，labels 与校验门原样复用。',
+  ],
+});
+
+/** S2c 第三批七域工具（38.x 为 S2b 的 37.x 并行列预留位次）。 */
+export const S2C_DOMAIN_MCP_TOOLS: readonly ToolSpec[] = [
+  stratixTeamTool,
+  stratixContextTool,
+  stratixFieldTool,
+  stratixLedgerTool,
+  stratixGovernanceTool,
+  stratixVisionTool,
+  stratixLabelTool,
+];
+
+/** 全部域工具（S2a 四域 + S2c 七域）。 */
 export const DOMAIN_MCP_TOOLS: readonly ToolSpec[] = [
   stratixMissionTool,
   stratixTaskTool,
   stratixPipelineTool,
   stratixGoalTool,
+  stratixTeamTool,
+  stratixContextTool,
+  stratixFieldTool,
+  stratixLedgerTool,
+  stratixGovernanceTool,
+  stratixVisionTool,
+  stratixLabelTool,
 ];
 
 /** 域工具名 → 旧面路由表（测试对账与战报映射表的唯一来源）。 */
@@ -469,6 +661,13 @@ export const DOMAIN_ROUTES_BY_TOOL: Readonly<Record<string, DomainRoutes>> = Obj
   stratix_task: TASK_ROUTES,
   stratix_pipeline: PIPELINE_ROUTES,
   stratix_goal: GOAL_ROUTES,
+  stratix_team: TEAM_ROUTES,
+  stratix_context: CONTEXT_ROUTES,
+  stratix_field: FIELD_ROUTES,
+  stratix_ledger: LEDGER_ROUTES,
+  stratix_governance: GOVERNANCE_ROUTES,
+  stratix_vision: VISION_ROUTES,
+  stratix_label: LABEL_ROUTES,
 });
 
 export const DOMAIN_MCP_TOOL_NAMES: readonly string[] = Object.keys(DOMAIN_ROUTES_BY_TOOL);

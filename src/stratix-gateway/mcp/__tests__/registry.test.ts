@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（八十七件，顺序固定）', () => {
+  it('工具面按清单位次返回（九十四件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -153,7 +153,14 @@ describe('MCP 工具注册表', () => {
       'stratix_mission', //                §2.81（task_1798433676158_24 · S2a 域工具化第一批：mission 域工具 —— action 分发到上列 mission 域逐动作工具，排序位 37）
       'stratix_task', //                  §2.82（task_1798433676158_24 · S2a：task 域工具 —— action 分发到上列 task 域逐动作工具，排序位 37.1）
       'stratix_pipeline', //              §2.83（task_1798433676158_24 · S2a：pipeline 域工具 —— action 分发到管线三件（PIPELINE_MCP_TOOLS，注册在 gateway 组合根），排序位 37.2）
-      'stratix_goal', //                   §2.84（task_1798433676158_24 · S2a：goal 域工具 —— action 分发到 goal 三件，排序位 37.3，清单末位）
+      'stratix_goal', //                   §2.84（task_1798433676158_24 · S2a：goal 域工具 —— action 分发到 goal 三件，排序位 37.3）
+      'stratix_team', //                  §2.85（S2c：team 域工具，排序位 38）
+      'stratix_context', //               §2.86（S2c：context 域工具，排序位 38.1）
+      'stratix_field', //                 §2.87（S2c：field 域工具，排序位 38.2）
+      'stratix_ledger', //                §2.88（S2c：ledger 域工具，排序位 38.3）
+      'stratix_governance', //            §2.89（S2c：governance 域工具，排序位 38.4）
+      'stratix_vision', //                §2.90（S2c：vision 域工具，排序位 38.5）
+      'stratix_label', //                 §2.91（S2c：label 域工具，排序位 38.6，清单末位）
     ]);
   });
 
