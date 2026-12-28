@@ -32,7 +32,7 @@ import { createAtlasCopilotMcpServer, ATLAS_COPILOT_MCP_TOOL_NAMES } from '../co
 import { buildToolRegistry } from '../registry';
 import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from '../server';
 import { TASK_SCOPE_WHITELIST } from '../scope-guard';
-import { DOMAIN_MCP_TOOLS, DOMAIN_ROUTES_BY_TOOL, domainActionOfCall } from '../tools/domain';
+import { DOMAIN_MCP_TOOLS, DOMAIN_ROUTES_BY_TOOL, S3_NEW_CAPABILITY_ROUTE_TARGETS, domainActionOfCall } from '../tools/domain';
 import { EXECUTOR_ONBOARD_MCP_TOOLS } from '../tools/executor-verify';
 import { PIPELINE_MCP_TOOLS } from '../tools/pipeline';
 import type { JsonRpcResponse, McpHost } from '../types';
@@ -216,6 +216,16 @@ const S2A_DOMAIN_ROUTES = Object.fromEntries(
   S2A_DOMAIN_NAMES.map((name) => [name, DOMAIN_ROUTES_BY_TOOL[name]]),
 );
 
+/**
+ * S3 T1（task_1798458602204_9）：stratix_task 的四件新增能力 action 路由到**新增实现件**
+ * （S3_NEW_CAPABILITY_ROUTE_TARGETS，tools/task-s3.ts）—— 它们不进组合根注册清单（tools/list 工具数不变）。
+ * 本文件对账「域级 schema = 各 action 入参并集」与「描述逐 action 一段」时，要把这四件也装进测试本地
+ * 注册表走同一道方言层（驼峰化后的 schema / 描述才是广播面口径），否则拿原始 snake 件对驼峰件必红。
+ */
+const S3_ROUTE_TARGETS = Object.values(DOMAIN_ROUTES_BY_TOOL['stratix_task'])
+  .filter((legacy) => S3_NEW_CAPABILITY_ROUTE_TARGETS.has(legacy.name));
+const S2A_TEST_REGISTRY_SPECS = [...LEGACY_REGISTRY_SPECS, ...S3_ROUTE_TARGETS];
+
 describe('S2a 域工具 · 可见面（tools/list）', () => {
   it('主面 tools/list 看得见全部域工具，位次在清单末位且既有 88 件（DEFAULT 83 旧面 + 管线 3 + 执行体上架 2）的相对次序不动', async () => {
     const names = await listToolNames(sharedServer);
@@ -247,8 +257,11 @@ describe('S2a 域工具 · 可见面（tools/list）', () => {
 describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
   /**
    * §2.2 列出的 action 里，**旧面已有实现**的进本批；新增能力（§6：mission.resume / events、
-   * task.checkpoint / reopen / update / verify / get / retry / hold / dispatch、goal.close / link、
-   * pipeline advance 的 dryRun）没有旧实现 ⇒ 不进枚举（不造没有实现的 action）。
+   * task.verify / retry / hold / dispatch、goal.close / link、pipeline advance 的 dryRun）没有旧实现
+   * ⇒ 不进枚举（不造没有实现的 action）。
+   * task_1798458602204_9（S3 T1 · §6 必含清单组 3）：task.checkpoint / reopen / update / get 四件有了实现件
+   * （tools/task-s3.ts）⇒ 按本注释自己的口径进枚举；它们的路由目标是**新增件**而不是注册在册的旧面工具
+   * （S3_NEW_CAPABILITY_ROUTE_TARGETS），「路由到旧面工具」的不变量对这组按「自成的 domain/verb 对得上」对账。
    * 两个 §2.2 未列、按 §0.4「功能零损失」收编的旧面动作：mission.synthesize（双轨合成）、
    * task.ask_progress（标准问进度）—— 都不是 worker 运行时动词，留在编排面。
    */
@@ -260,6 +273,7 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     stratix_task: [
       'enqueue', 'assign', 'status', 'list', 'result', 'events', 'wait', 'approve', 'reject', 'steer',
       'ask_progress', 'attach_link', 'discard_delivery', 'cancel', 'fail', 'question',
+      'checkpoint', 'reopen', 'update', 'get',
     ],
     stratix_pipeline: ['create', 'query', 'advance'],
     stratix_goal: ['propose', 'advance', 'get'],
@@ -297,7 +311,7 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       const missing = SPEC_2_2_ACTIONS[name].filter((action) => !actions.includes(action));
       expect(missing).toEqual(
         name === 'stratix_mission' ? ['resume', 'events']
-          : name === 'stratix_task' ? ['checkpoint', 'reopen', 'update', 'verify', 'get', 'retry', 'hold', 'dispatch']
+          : name === 'stratix_task' ? ['verify', 'retry', 'hold', 'dispatch']
             : name === 'stratix_goal' ? ['close', 'link'] : [],
       );
     }
@@ -308,26 +322,37 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     for (const verb of ['claim', 'heartbeat', 'complete', 'review_submit']) expect(actions).not.toContain(verb);
   });
 
-  it('每个 action 路由到真实存在的旧面工具；一件旧工具最多被一个 (域工具, action) 认领', () => {
+  it('每个 action 路由到真实存在的旧面工具；一件旧工具最多被一个 (域工具, action) 认领（S3 新增能力 action 路由到自成的实现件）', () => {
     const legacyNames = new Set(LEGACY_REGISTRY_SPECS.map((tool) => tool.name));
     const claimed = new Map<string, string>();
     for (const [name, routes] of Object.entries(S2A_DOMAIN_ROUTES)) {
       for (const [action, legacy] of Object.entries(routes)) {
-        expect(legacyNames.has(legacy.name)).toBe(true);
+        if (S3_NEW_CAPABILITY_ROUTE_TARGETS.has(legacy.name)) {
+          // S3 T1（task_1798458602204_9）：新增能力的路由目标是新增实现件 —— 不注册成独立工具（tools/list 工具数不变），
+          //   但它自己得是一件自洽的 ToolSpec：domain/verb 与「域工具.action」逐字对得上。
+          expect(legacyNames.has(legacy.name)).toBe(false);
+          expect(legacy.domain).toBe(name.replace(/^stratix_/, ''));
+          expect(legacy.verb).toBe(action);
+        } else {
+          expect(legacyNames.has(legacy.name)).toBe(true);
+        }
         expect(legacy.inputSchema.properties?.action).toBeUndefined();
         const owner = `${name}.${action}`;
         expect(claimed.get(legacy.name)).toBeUndefined();
         claimed.set(legacy.name, owner);
       }
     }
-    // S2a 四域的认领总数：mission 14 + task 16 + pipeline 3 + goal 3 = 36
+    // S2a 四域的认领总数：mission 14 + task 16 + pipeline 3 + goal 3 = 36；S3 T1 给 task 加四件（各自成名）⇒ 40。
     //   （S2b 十九件与 S2c 十九件的认领各自由 domain-tools-s2b / -s2c 详测文件守卫）。
-    expect(claimed.size).toBe(36);
+    expect(claimed.size).toBe(40);
+    expect([...claimed.keys()].filter((toolName) => S3_NEW_CAPABILITY_ROUTE_TARGETS.has(toolName))).toEqual([
+      'stratix_task_checkpoint', 'stratix_task_reopen', 'stratix_task_update', 'stratix_task_get',
+    ]);
   });
 });
 
 describe('S2a 域工具 · 域级 schema 是各 action 入参的并集', () => {
-  const registry = buildToolRegistry(LEGACY_REGISTRY_SPECS);
+  const registry = buildToolRegistry(S2A_TEST_REGISTRY_SPECS);
 
   it('旧面每个参数（驼峰拼写）在域面都有同名键；域面必填只剩 action；域面的类型/枚举是各变体的最宽并集', () => {
     for (const [name, routes] of Object.entries(S2A_DOMAIN_ROUTES)) {
@@ -359,7 +384,7 @@ describe('S2a 域工具 · 域级 schema 是各 action 入参的并集', () => {
 });
 
 describe('S2a 域工具 · 描述即文档', () => {
-  const registry = buildToolRegistry(LEGACY_REGISTRY_SPECS);
+  const registry = buildToolRegistry(S2A_TEST_REGISTRY_SPECS);
   const toCamel = (key: string): string => key.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
   const propOf = (tool: NonNullable<ReturnType<typeof registry.getTool>>, key: string): Record<string, unknown> | undefined =>
     (tool.inputSchema.properties?.[toCamel(key)] ?? tool.inputSchema.properties?.[key]) as Record<string, unknown> | undefined;

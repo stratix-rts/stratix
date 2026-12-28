@@ -103,6 +103,15 @@ export interface McpServerOptions {
    *   `.data` 断言钉死，动形状 = 大面积回归；包装只在显式接线的面上启用（金丝雀并存）。
    */
   readonly v3Envelope?: boolean;
+  /**
+   * v3 信封的**作用域**（@since task_1798458602204_9 · S3 T1 组 1）：
+   *   - `'all'`（缺省）：`v3Envelope:true` 时注册表里每件工具都包 —— S1/S2 测试面的既有口径；
+   *   - `'domain'`：只包 **18 件域工具**（stratix_mission 等 action 分发型），旧面逐动作工具
+   *     字节不动 —— 新旧并存金丝雀在**接线面**也成立：域工具回执带具名主键 + state
+   *     （§2.0「写返回体」），旧 87 件的 `{ok, data|error}` 形状一个键都不增。
+   * `v3Envelope` 为 false / 缺省时本字段无意义（默认面字节不动）。
+   */
+  readonly v3EnvelopeScope?: 'all' | 'domain';
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
 }
@@ -404,6 +413,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   const registry = options.registry ?? buildToolRegistry(DEFAULT_MCP_TOOLS);
   const serverInfo = options.serverInfo ?? { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION };
   const v3Envelope = options.v3Envelope === true;
+  const v3DomainOnly = options.v3EnvelopeScope === 'domain';
+  /** 这一件工具的回执要不要包 v3 信封（作用域门：all = 全包；domain = 只包域工具）。 */
+  const v3AppliesTo = (tool: Pick<ToolSpec, 'name'> | undefined): boolean =>
+    v3Envelope && (tool !== undefined && (!v3DomainOnly || isDomainTool(tool)));
 
   const listTools = (): {
     tools: Array<{ name: string; description: string; inputSchema: unknown }>;
@@ -497,9 +510,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           });
           const rejectionResult = compactToolResult(toToolResult(scopeRejection.toEnvelope()));
           // v3 信封面：scope guard 拒绝也是失败回执，同一出口投影（precondition 通道）。
+          const scopeRejectedTool = registry.getTool(params.name);
           return respond(
-            v3Envelope
-              ? wrapToolResultWithV3Envelope(v3DomainActionOf(registry.getTool(params.name), scopedArgs), rejectionResult)
+            v3AppliesTo(scopeRejectedTool)
+              ? wrapToolResultWithV3Envelope(v3DomainActionOf(scopeRejectedTool, scopedArgs), rejectionResult)
               : rejectionResult
           );
         }
@@ -528,10 +542,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           // why 在协议层统一做：逐工具各写一套投影 ⇒ 73 份口径、必然漂移；
           //   协议层一处投影 ⇒ 所有视图（主面 / 副驾面 / worker 面）拿到的都是同一个形状。
           const projected = debugRequested(scopedArgs) ? result : compactToolResult(result);
-          // v3 信封面（§2.4）：默认关闭 —— 金丝雀并存，接线面经 options.v3Envelope 显式开启；
+          // v3 信封面（§2.4）：默认关闭 —— 金丝雀并存，接线面经 options.v3Envelope 显式开启
+          // （作用域由 v3EnvelopeScope 定：all / 只包域工具）；
           // 具名主键按工具注册项的 domain+verb 桥接（v3DomainActionOf），映射表外原样透传。
           return respond(
-            v3Envelope
+            v3AppliesTo(tool)
               ? wrapToolResultWithV3Envelope(v3DomainActionOf(tool, scopedArgs), projected)
               : projected
           );
@@ -542,7 +557,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
             // v3 信封面：抛错路径与回信封路径同一出口（五码投影，映射表外原样透传）。
             const failureResult = compactToolResult(toToolResult(error.toEnvelope()));
             return respond(
-              v3Envelope
+              v3AppliesTo(tool)
                 ? wrapToolResultWithV3Envelope(v3DomainActionOf(tool, toolArgs), failureResult)
                 : failureResult
             );

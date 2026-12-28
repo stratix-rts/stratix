@@ -151,10 +151,13 @@ export type MissionReopener = Pick<MissionManager, 'reopenMission'>;
  * 无副作用，见 main-entry.ts 的既有断言），`proxyRejectTask` 的状态机裁决 / task.failed 事件 /
  * warn Notice 全在 core 的 manager 里 —— 工具层不自己写状态。
  * 缺省 = 不挂端口 ⇒ 工具如实报 internal_error（stdio 等无运行时宿主），绝不「在 MCP 层改状态」。
+ *
+ * @since task_1798458602204_9（S3 T1 组 3）：窄口加 `reopenTask`（failed / cancelled → queued 原位复活）——
+ *   与 proxyRejectTask 同为「终态开口」，相位裁决同样只在 core 的 manager；工具层只投理由与重开方。
  */
 export type TaskTerminalWriter = Pick<
   import('../../core/task').TaskManager,
-  'proxyRejectTask'
+  'proxyRejectTask' | 'reopenTask'
 >;
 
 /**

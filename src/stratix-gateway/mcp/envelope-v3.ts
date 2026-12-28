@@ -67,6 +67,15 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   'task.cancel': 'taskId',
   'task.steer': 'taskId',
   'task.discard': 'taskId',
+  // task 域补齐（@since task_1798458602204_9 · S3 T1 组 1「主键桥接归 S3 核对面」的核对面）：
+  //   question / attach_link 回执顶层 task_id 已核对；get / reopen / checkpoint / update 是 T1 新增 action，
+  //   回执由本棒写死带顶层 task_id（与 task 家族同一键）。
+  'task.question': 'taskId',
+  'task.attach_link': 'taskId',
+  'task.get': 'taskId',
+  'task.reopen': 'taskId',
+  'task.checkpoint': 'taskId',
+  'task.update': 'taskId',
   // driver 域（registry 实况：verbs status/claim；回执顶层 driver，值即名字不是 id）。
   'driver.claim': 'driverName',
   // driver.status 回执是清单（data 顶层数组）→ 读面不桥接。
@@ -74,6 +83,9 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   //   无 escalate_id —— 主键桥接归 S3 核对面，本单不立假契约）。
   // pipeline 域（registry 实况：verbs create/query/advance；create/advance 回执顶层都是
   //   pipeline 视图（无 id 字符串）—— 主键桥接归 S3 核对面，本单不立假契约）。
+  //   task_1798458602204_9（S3 T1）核对：视图里 id 嵌在 pipeline.id（pipelineViewOf 首键）⇒ 嵌套源桥接 pipelineId。
+  'pipeline.create': 'pipelineId',
+  'pipeline.advance': 'pipelineId',
   // program 域（registry 实况：create 回执顶层是 program 视图 + next，**没有** program_id 键 ——
   //   主键在嵌套的 program.id（task_1798435694482_36 S2b 核对实况后改指嵌套源，见 KEY_SOURCES）；
   //   advance 回执顶层 program_id）。
@@ -90,6 +102,9 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   'program.advance': 'programId',
   // goal 域（registry 实况：verbs get/propose/advance；propose/advance 回执顶层是 task_id，
   //   无 goal_id —— 主键桥接归 S3 核对面，本单不立假契约）。
+  //   task_1798458602204_9（S3 T1）核对：goal 以任务为键（一个任务一份 goal，goalViewOf 无 id）⇒ 桥接 taskId。
+  'goal.propose': 'taskId',
+  'goal.advance': 'taskId',
   // session 域（registry 实况：verbs list/get/interrupt/resume/fork；interrupt / resume / fork
   //   回执顶层 session_id —— fork 回的是**新会话**的 id；list / get 是读面不进表）。
   //   task_1798435694482_36（S2b）：resume / fork 按回执实况补进表。
@@ -139,10 +154,15 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   ...domainKeySources('task', 'task_id', [
     'enqueue', 'assign', 'claim', 'heartbeat', 'complete', 'fail',
     'approve', 'reject', 'cancel', 'discard',
+    // S3 T1（task_1798458602204_9）：question / attach_link 回执顶层 task_id 已核对；T1 新增四 action 同键。
+    'question', 'attach_link', 'get', 'reopen', 'checkpoint', 'update',
   ]),
   // steer 的回执主键是 camelCase taskId（历史口径）—— camel 形态的唯一在册实例。
   'task.steer': { source: 'camel', key: 'taskId' },
   'driver.claim': { source: 'snake', key: 'driver' },
+  // pipeline create / advance 回执顶层是 pipeline 视图（id 嵌在 pipeline.id）—— 嵌套源（S3 T1 核对实况）。
+  'pipeline.create': { source: 'nested', path: ['pipeline', 'id'] },
+  'pipeline.advance': { source: 'nested', path: ['pipeline', 'id'] },
   // program.create 的回执顶层是 program 视图（id 嵌在 program.id）、没有平铺的 program_id ——
   //   S1 把它指到 program_id 是**核对失准**（源键不在载荷里 ⇒ 桥接静默不生效）；
   //   task_1798435694482_36（S2b）按回执实况改指嵌套源 program.id。advance 顶层有 program_id，不动。
@@ -153,6 +173,8 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   'governance.review_submit': { source: 'snake', key: 'task_id' },
   'governance.eval_confirm': { source: 'snake', key: 'loop_id' },
   ...domainKeySources('program', 'program_id', ['advance']),
+  // goal 以任务为键（propose / advance 回执顶层 task_id）—— S3 T1 核对实况。
+  ...domainKeySources('goal', 'task_id', ['propose', 'advance']),
   // create 不进生成器：S2b 已复核的嵌套源修正行（上面的 program.create）是它的源 ——
   //   生成器再列 create 会以同键展开覆盖回 snake/program_id（载荷顶层没有这个键 ⇒ 桥接静默失效，
   //   S2M 合并回归，task_1798439231276_43 修正）。
@@ -189,6 +211,13 @@ function deriveV3State(payload: Readonly<Record<string, unknown>>): string | und
   if (typeof phase === 'string' && phase.length > 0) return phase;
   const status = payload['status'];
   if (typeof status === 'string' && status.length > 0) return status;
+  // goal 家族：相位嵌在 goal.phase（goalViewOf；回执顶层只有 task_id + goal 视图）——
+  //   只读这一处嵌套，不递归猜（@since task_1798458602204_9 · S3 T1 组 1）。
+  const goal = payload['goal'];
+  if (goal !== null && typeof goal === 'object' && !Array.isArray(goal)) {
+    const goalPhase = (goal as Readonly<Record<string, unknown>>)['phase'];
+    if (typeof goalPhase === 'string' && goalPhase.length > 0) return goalPhase;
+  }
   return undefined;
 }
 

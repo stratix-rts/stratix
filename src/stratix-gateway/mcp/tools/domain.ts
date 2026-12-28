@@ -23,10 +23,20 @@
  * @since task_1798433676158_24（mission_1798423016232_22 · S2a）。
  * @since task_1798435694482_36（S2b 第二批：七域路由进同一张表 —— session / driver / delivery /
  *   release / executor / dispatch / program；装配框架一字不改，只加路由与域配置）。
+ * @since task_1798458602204_9（S3 T1 · §6 必含清单）：stratix_task 收四件新增能力 action
+ *   （checkpoint / reopen / update / get，实现件 tools/task-s3.ts —— 路由目标是新增件而非旧面工具，
+ *   见 S3_NEW_CAPABILITY_ROUTE_TARGETS）；两张状态机表 + 枚举表 + runbook 四条从 mcp/surface-model.ts
+ *   逐字拼进 stratix_task / stratix_mission 的说明面（组 2）。装配框架一字不改。
  */
 
 import { collectSnakeArgKeys, isSnakeCaseKey, toCamelCaseKey, withDialect } from '../dialect';
 import { McpToolError } from '../envelope';
+import {
+  ENUM_TABLE_LINES,
+  MISSION_STATE_MACHINE_LINES,
+  RUNBOOK_LINES,
+  TASK_STATE_MACHINE_LINES,
+} from '../surface-model';
 import type { JsonSchemaProperty, ToolSpec } from '../types';
 import { withSchemaValidationGate } from '../validation';
 
@@ -78,6 +88,7 @@ import {
   taskSteerTool,
   taskWaitTool,
 } from './task';
+import { taskCheckpointTool, taskGetTool, taskReopenTool, taskUpdateTool } from './task-s3';
 import { teamCreateTool } from './team';
 import { teamBootstrapTool } from './team-bootstrap';
 import { teamWizardTool } from './team-wizard';
@@ -90,6 +101,19 @@ export const DOMAIN_ACTION_ARG_KEY = 'action';
 
 /** action → 旧面工具（一张表既当路由，也当对账映射：测试与战报的映射表从这里派生）。 */
 export type DomainRoutes = Readonly<Record<string, ToolSpec>>;
+
+/**
+ * S3 新增能力 action 的**路由目标**（§6 必含清单）：它们是**新增实现件**而不是旧面逐动作工具 ——
+ * 不进 DEFAULT_MCP_TOOLS（tools/list 工具数不变），只经域工具的 action 分发到达。
+ * 键 = 路由件的 ToolSpec.name（stratix_<域>_<动作>）。导出给守卫对账用：S2a 的「每个 action 路由到
+ * 注册在册的旧面工具」不变量对这组不适用（见 domain-tools.test / domain-tools-s2b.test）。
+ */
+export const S3_NEW_CAPABILITY_ROUTE_TARGETS: ReadonlySet<string> = new Set([
+  'stratix_task_checkpoint',
+  'stratix_task_reopen',
+  'stratix_task_update',
+  'stratix_task_get',
+]);
 type FixedLegacyArgs = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 
 interface DomainToolConfig {
@@ -150,6 +174,11 @@ const TASK_ROUTES: DomainRoutes = {
   cancel: taskCancelTool,
   fail: taskFailTool,
   question: taskQuestionTool,
+  // S3 T1（task_1798458602204_9 · §6 必含清单组 3）：四件新增能力，次序照 §2.2 的 action 序。
+  checkpoint: taskCheckpointTool,
+  reopen: taskReopenTool,
+  update: taskUpdateTool,
+  get: taskGetTool,
 };
 
 const PIPELINE_ROUTES: DomainRoutes = {
@@ -525,6 +554,10 @@ export const stratixMissionTool: ToolSpec = createDomainTool({
   routes: MISSION_ROUTES,
   notes: [
     '相位流转与连坐语义见 docs/design/mcp-surface-final-spec.md §2.1（状态机）；本批只收旧面已有动作，resume / events 留给新增能力批（§6）。',
+    // 组 2（§6 必含清单 · task_1798458602204_9）：编组状态机表 + runbook 四条，相位词全是 core 实况
+    //   （surface-model.ts 单一源；设计词以「≙」映射行给出）。
+    ...MISSION_STATE_MACHINE_LINES,
+    ...RUNBOOK_LINES,
   ],
 });
 
@@ -532,11 +565,15 @@ export const stratixTaskTool: ToolSpec = createDomainTool({
   name: 'stratix_task',
   domain: 'task',
   order: 37.1,
-  headline: '角色任务（task）是执行单元：入队 / 派定 / 查状态·结果·事件 / 等待 / 批准·驳回 / 追加指令 / 问进度 / 回填外链 / 废弃交付 / 撤单 / 报失败 / 提问，一个入口按 action 选动作。',
+  headline: '角色任务（task）是执行单元：入队 / 派定 / 查状态·结果·事件 / 等待 / 批准·驳回 / 追加指令 / 问进度 / 回填外链 / 废弃交付 / 撤单 / 报失败 / 提问 / 记检查点 / 重开 / 受控改单 / 读全文，一个入口按 action 选动作。',
   routes: TASK_ROUTES,
   notes: [
     'worker 运行时动词（认领 claim / 心跳 heartbeat / 显式交付 complete / 评审提交 review_submit）不在本工具 —— worker 走 CLI 自举层（设计 §3）；带作用域令牌调本工具按越界（task_scope_violation）拒收。',
     'fail / question 两个 action 是 worker 协议出口的编排面写法（按任务号 + driver 鉴权），与旧面同名工具同一道门。',
+    // 组 2（§6 必含清单 · task_1798458602204_9）：任务状态机表 + 枚举表，相位词全是 core 实况
+    //   （surface-model.ts 单一源；done≙completed 唯一不可逆终态，failed / cancelled 可 reopen）。
+    ...TASK_STATE_MACHINE_LINES,
+    ...ENUM_TABLE_LINES,
   ],
 });
 

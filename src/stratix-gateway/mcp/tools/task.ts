@@ -4789,7 +4789,7 @@ export const taskWaitTool: ToolSpec = {
  *
  * 边界：宿主没挂收编口（stdio 等无账本通路）⇒ 只认世界态（旧口径逐字不变）。
  */
-function findTaskForRead(host: McpHost, taskId: string): CharacterTask | undefined {
+export function findTaskForRead(host: McpHost, taskId: string): CharacterTask | undefined {
   const present = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
   if (present) return present;
   if (!host.adoptResidualTask) return undefined;
@@ -4799,7 +4799,9 @@ function findTaskForRead(host: McpHost, taskId: string): CharacterTask | undefin
   return (host.getWorldState().tasks ?? []).find((task) => task.id === taskId) ?? outcome.task;
 }
 
-function findPersistedTaskForRead(host: McpHost, taskId: string): PersistedTaskRecord | null {
+/** 读库兜底：终态或不可收编的 id 回读 SQLite 的 character_tasks 同一行（不改写、不装载任务）。
+ * @since task_1798458602204_9（S3 T1）：从私有改 export —— `task.get`（tools/task-s3.ts）复用同一份库行读口。 */
+export function findPersistedTaskForRead(host: McpHost, taskId: string): PersistedTaskRecord | null {
   if (!host.taskResults) return null;
   try {
     const db = getDatabase().getDatabase() as unknown as SqliteDatabaseLike;

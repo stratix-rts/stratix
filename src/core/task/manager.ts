@@ -37,6 +37,9 @@
  * @since task_1798237110467_6（mission_1798089710171_23 SPEC「task_cancel 与编组解耦」）：
  *   追加 cancelTaskInFlight（**在办撤单**入口）—— 父会话显式撤掉在办任务 ⇒ 落 cancelled
  *   （既有终态）⇒ 编组不连坐；排队取消口径（cancelTask）逐字不动。
+ * @since task_1798458602204_9（S3 T1 组 3 · docs/design/mcp-surface-final-spec.md §6「task.reopen」/ §2.1 注记选项 C）：
+ *   追加 reopenTask（**重开**入口）—— failed / cancelled 任务原位复活回 queued（同一个任务号 /
+ *   指令 / 工作区合同），上一轮终态记录进 reopenHistory；终态铁律不破（completed 仍不可逆）。
  * @since v3.16（task_037）；v3.23（task_047）追加 cancelTask（排队取消）与 TaskCancelOutcome；
  *   v3.25（task_049）追加审批门三口：requestApproval / approveTask / rejectTask；
  *   v3.26（task_050）assignTask 增可选 targetCharacterId（指定承接人直达其队列，不在档 →
@@ -269,6 +272,17 @@ export interface TaskManager {
    * 返回 null = 任务不存在 / 非 completed（含已终态）⇒ 调用方（网关）报 internal_error。
    */
   proxyRejectTask(taskId: string, options: { readonly reason: string; readonly by: string }): CharacterTask | null;
+  /**
+   * 重开（@since task_1798458602204_9 · S3 T1 组 3）：failed / cancelled → queued **原位复活**
+   *   （同一个任务号 / 指令 / 工作区合同）—— 状态机的第二道受控终态开口（task-engine 的 `reopen` 动作）。
+   *
+   * why 不复用 {@link failTask} / {@link cancelTask}：终态铁律下它们都进不了 queued；血缘承接新单
+   *   （continueFromTaskId）是另一条单，不是复活（S3a 被否的「冒充」）。相位裁决交给状态机
+   *   （只认 failed / cancelled），本方法只做管道：写库 + 按任务类型分流事件 + Notice。
+   * `reason` = 重开理由（进 reopenHistory）；`by` = 重开方标识（进 reopenHistory 的 by）。
+   * 返回 null = 任务不存在 / 非 failed·cancelled（含 completed 不可逆）⇒ 调用方按当下实况回话。
+   */
+  reopenTask(taskId: string, options: { readonly reason: string; readonly by: string }): CharacterTask | null;
   /**
    * queued → cancelled：排队取消（@since v3.23，task_047）。结构化结果（见 TaskCancelOutcome）：
    * running 拒（不强杀，Notice 提示「先停止」）；终态拒（幂等拒绝，不改写历史）。
@@ -699,6 +713,69 @@ class Manager implements TaskManager {
       notice: (task, character) =>
         this.notify('warn', `「${character?.name ?? task.characterId}」交付被父会话拒收：${firstLine(task.output)}`),
     });
+  }
+
+  /**
+   * 重开（@since task_1798458602204_9 · S3 T1 组 3）：failed / cancelled → queued 原位复活。
+   *
+   * why 不走通用 transition 管道：它的 event 联合里没有 task.queued / task.enqueued，而复活后必须
+   *   **回到首次入队的那条派发路径** —— 拉取式（source=pull）发 task.enqueued（task-service 只落
+   *   快照、等认领，泵不出队）；派单式发 task.queued（task-service 落快照 + 进角色 FIFO）。
+   *   发错一边 = 要么拉取式任务被泵当派单任务直接跑掉、要么派单式任务永远躺在池里没人认领。
+   * why 不碰单位忙闲：复活前的终态已经回收过忙闲，queued 从不让单位 busy（与 cancelTask 同一论证）。
+   * 裁决与写入在同一次 setState 里完成（与 cancelTaskInFlight 同款）；事件与 Notice 在写库之后发。
+   */
+  reopenTask(
+    taskId: string,
+    options: { readonly reason: string; readonly by: string }
+  ): CharacterTask | null {
+    const outcome: { task?: CharacterTask; previousStatus?: TaskStatus; rejectedCode?: 'not-found' | 'illegal-transition'; status?: TaskStatus } = {};
+    this.store.setState((state) => {
+      const tasks = state.tasks ?? [];
+      const index = tasks.findIndex((task) => task.id === taskId);
+      if (index < 0) {
+        outcome.rejectedCode = 'not-found';
+        return state;
+      }
+      const current = tasks[index];
+      const step = applyTaskAction(current, {
+        type: 'reopen',
+        at: this.now(),
+        reason: options.reason,
+        by: options.by,
+      });
+      if (step.error || !step.changed) {
+        outcome.rejectedCode = 'illegal-transition';
+        outcome.status = current.status;
+        return state;
+      }
+      const nextTasks = tasks.slice();
+      nextTasks[index] = step.next;
+      outcome.task = step.next;
+      outcome.previousStatus = current.status;
+      return { ...state, tasks: nextTasks };
+    });
+
+    const task = outcome.task;
+    if (!task) {
+      const notFound = outcome.rejectedCode === 'not-found';
+      this.reportRejection('task.reopen', notFound ? 'not-found' : 'illegal-transition', taskId);
+      this.notify(
+        'warn',
+        notFound
+          ? '任务不存在，无法重开'
+          : `任务当前是 ${outcome.status ?? '未知'} 相位，只有 failed / cancelled 可重开（completed 不可逆）`,
+      );
+      return null;
+    }
+    // 事件在写库之后发：订阅者（task-service 落库 / 入队）读到的状态一定是新的。
+    //   分流与两条首次入队路径一一对应（enqueuePullTask 发 task.enqueued / assignTask 发 task.queued）。
+    emitWorldEvent(isPullTask(task) ? { type: 'task.enqueued', task } : { type: 'task.queued', task });
+    this.notify(
+      'info',
+      `任务「${task.id}」已重开回队列（上一轮 ${outcome.previousStatus}；第 ${task.reopenCount} 次重开）`,
+    );
+    return task;
   }
 
   /**

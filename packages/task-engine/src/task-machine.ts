@@ -2,6 +2,7 @@ import { normalizeDependsOn } from './mission-machine';
 import { parentCancelTaskOutput } from './task-cancel';
 import {
   MAX_TASK_PLAN_LEN,
+  MAX_TASK_REOPEN_HISTORY,
   MAX_TASK_SUMMARY_LEN,
   type CharacterTask,
   type MissionPriority,
@@ -12,6 +13,7 @@ import {
   type TaskLabels,
   type TaskPipeline,
   type TaskReviewOf,
+  type TaskReopenRecord,
   type TaskRisk,
   type TaskSource,
   type TaskSpec,
@@ -84,6 +86,21 @@ export type TaskAction =
    *   {@link isProxyRejectionExempted}（worker-result.ts 纯函数）；状态机只管动作形状。
    */
   | { type: 'proxyReject'; at: number; reason: string; by: string }
+  /**
+   * 重开（@since task_1798458602204_9 · S3 T1 组 3，设计 §2.1 注记**选项 C**）—— 状态机的
+   * **第二道受控终态开口**：failed / cancelled → queued 原位复活（同一个任务号 / 指令 / 工作区合同）。
+   *
+   * why 需要它：设计 §6 必含清单要求 task.reopen（含 cancelled），而终态铁律「终态一律 reject」
+   *   让死任务只能另起新单（血缘承接 = 冒充复活，S3a 被否）。边界（写法对齐 proxyReject）：
+   *   - **只认 failed / cancelled**：completed 不可逆（done 唯一不可逆终态），其余相位照旧拒；
+   *   - **原终态记录不动**：复活前的相位 / 收尾时刻 / 收尾文本进 reopenHistory（只追加、封顶
+   *     MAX_TASK_REOPEN_HISTORY 环）—— 「历史不改写」的安全论证（task-result-node.ts 的终态
+   *     保真裁决）说的是终态记录本身，它仍在链上可查；任务本体回到全新 queued 的生命周期字段；
+   *   - **只由 manager 的 reopenTask 一条路进入**（按任务类型分流发 task.queued / task.enqueued，
+   *     回到首次入队那条派发路径）—— 工具面不直接派此动作。
+   * `reason` = 重开理由（调用方守卫保证非空）；`by` = 重开方标识（审计面要「谁开的」）。
+   */
+  | { type: 'reopen'; at: number; reason: string; by: string }
   | { type: 'resubmit'; at: number; plan: string }
   /**
    * 拉取式认领（SAC A1）：queued → running，并在**同一次迁移**里写入认领记录（claim）、
@@ -118,6 +135,25 @@ export function isActiveTaskStatus(status: TaskStatus): boolean {
 
 function reject(current: CharacterTask): TaskTransition {
   return { next: current, changed: false, error: 'illegal-transition' };
+}
+
+/**
+ * 复活时剥掉的**上一轮审批门痕迹**（approvedAt / rejectedAt / rejectedBy / resubmissionCount / plan）
+ * 与取消时刻（cancelledAt）：这些是「某一轮执行」的事实，不随任务跨轮 —— 留着会让下一轮
+ * awaiting_approval 误判「已驳回过、可 resubmit」（resubmit 的门是 rejectedAt != null）。
+ * 导出给测试钉一致性（stripPriorRoundGate 的解构清单必须与本表逐字相同）。
+ *
+ * @since task_1798458602204_9（S3 T1 组 3 · 设计 §2.1 注记选项 C）。
+ */
+export const PRIOR_ROUND_GATE_KEYS = [
+  'approvedAt', 'rejectedAt', 'rejectedBy', 'resubmissionCount', 'plan', 'cancelledAt',
+] as const;
+
+function stripPriorRoundGate(task: CharacterTask): CharacterTask {
+  const { approvedAt, rejectedAt, rejectedBy, resubmissionCount, plan, cancelledAt, ...rest } = task;
+  // 六个剥掉的键只用于解构（它们不进返回值）；列表与 PRIOR_ROUND_GATE_KEYS 的一致性由测试钉死。
+  void [approvedAt, rejectedAt, rejectedBy, resubmissionCount, plan, cancelledAt];
+  return rest;
 }
 
 function move(
@@ -208,10 +244,13 @@ export function createQueuedTask(input: {
 }
 
 export function applyTaskAction(current: CharacterTask, action: TaskAction): TaskTransition {
-  // 终态总闸（历史不改写的既有契约）—— 唯一例外是 `proxyReject`（代位拒收，状态机的
-  //   受控终态开口 completed → failed）：它自己只认 completed、只进 failed、不回活态
-  //   （边界见 TaskAction 联合类型的 doc），其余动作在终态上照旧一律拒。
-  if (isTerminalTaskStatus(current.status) && action.type !== 'proxyReject') return reject(current);
+  // 终态总闸（历史不改写的既有契约）—— 两道受控终态开口例外：`proxyReject`（代位拒收，
+  //   completed → failed）与 `reopen`（重开，failed / cancelled → queued 原位复活）：
+  //   各自只认自己的源相位、不回写原终态记录（重开把它记进 reopenHistory），
+  //   其余动作在终态上照旧一律拒。
+  if (isTerminalTaskStatus(current.status) && action.type !== 'proxyReject' && action.type !== 'reopen') {
+    return reject(current);
+  }
 
   switch (action.type) {
     case 'start': {
@@ -253,7 +292,7 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
       });
     }
     case 'proxyReject': {
-      // 代位拒收（@since task_1797772843838_10，方案 A）：状态机唯一的受控终态开口
+      // 代位拒收（@since task_1797772843838_10，方案 A）：状态机的第一道受控终态开口
       //   （completed → failed）。why 不套 isTerminalTaskStatus 的总闸：总闸在 switch 之前
       //   已经 return reject(current) —— 本 case 是**唯一**从终态迁出的动作，边界（只认
       //   completed、只进 failed、不回活态）见 TaskAction 联合类型里的 doc。
@@ -263,6 +302,32 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
         output: action.reason.length > 0 ? action.reason : '任务失败（未提供原因）',
         // 拒收方必带（网关守卫已保证非空）—— rejectedBy 落契约，审计面「谁拒的」有据可查。
         rejectedBy: action.by,
+      });
+    }
+    case 'reopen': {
+      // 重开（@since task_1798458602204_9 · S3 T1 组 3，设计 §2.1 注记选项 C）：第二道受控终态开口
+      //   （failed / cancelled → queued 原位复活）。只认这两个源相位：completed 唯一不可逆，
+      //   其余相位本就是活态、不需要重开（照旧拒）。
+      if (current.status !== 'failed' && current.status !== 'cancelled') return reject(current);
+      // 上一轮终态记录原封进链（只追加；每环收尾文本按摘要上限截，防无限增长），任务本体回到全新 queued。
+      const record: TaskReopenRecord = {
+        fromStatus: current.status,
+        endedAt: current.endedAt,
+        output: current.output.length > MAX_TASK_SUMMARY_LEN
+          ? `${current.output.slice(0, MAX_TASK_SUMMARY_LEN)}…`
+          : current.output,
+        reopenedAt: action.at,
+        reason: action.reason,
+        by: action.by,
+      };
+      return move(stripPriorRoundGate(current), 'queued', {
+        startedAt: null,
+        endedAt: null,
+        output: '',
+        reopenedAt: action.at,
+        reopenCount: (current.reopenCount ?? 0) + 1,
+        reopenReason: action.reason,
+        reopenHistory: [...(current.reopenHistory ?? []), record].slice(-MAX_TASK_REOPEN_HISTORY),
       });
     }
     case 'resubmit': {
