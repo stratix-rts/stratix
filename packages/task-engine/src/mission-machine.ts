@@ -862,8 +862,8 @@ export function missionCancelAuditNote(input: MissionCancelAuditNoteInput): stri
 
 /** 编组**挂起**（可逆 halt）审计正文的最小输入：与取消审计链同构 —— 来源必带，原因 / 任务 id 缺省落默认标注。 */
 export interface MissionHaltedAuditNoteInput {
-  /** 挂起来源：`mission-halt`（父会话显式 halt，带自动恢复策略）/ `session-interrupt`（会话中断连动）。 */
-  readonly source: 'mission-halt' | 'session-interrupt';
+  /** 挂起来源：`mission-suspend`（父会话经 stratix_mission suspend 显式挂起）/ `session-interrupt`（会话中断连动）。 */
+  readonly source: 'mission-suspend' | 'session-interrupt';
   /** 人类可读原因；缺省（或空白）⇒ 默认标注（不拒绝 —— 与取消审计链同一口径）。 */
   readonly reason?: string;
   /** 级联挂起时被 interrupt 的角色任务 id（§6 连坐表：halt → 在跑 task interrupt → held）；无 ⇒ `-`。 */

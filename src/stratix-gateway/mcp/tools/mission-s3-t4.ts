@@ -5,9 +5,10 @@
  *   工具数不变，编排面经 `stratix_mission{action:…}` 调用。
  *
  * why 不是 halt 的重写：既有 `stratix_mission_halt` 的语义是「非终态 → cancelled 终态墓碑」
- *   （不可逆，总线 mission.cancel），逐字不动（旧回执形状 = 提示词缓存的一部分）。挂起的
- *   **可逆挂起**语义走 halt 增强（相位机的 `suspend` 动作 → halted 相位），恢复走本件的
- *   `resume`（halted → haltedFrom 记下的原相位）。旧 halt 工具与 MISSION_ROUTES.halt 保留。
+ *   （不可逆，总线 mission.cancel），逐字不动（旧回执形状 = 提示词缓存的一部分）。可逆挂起
+ *   走相位机的 `suspend` 动作 → halted 相位（工具面入口见 tools/mission-suspend.ts —— 挂起
+ *   是独立 action，不是 halt 的参数变体），恢复走本件的 `resume`（halted → haltedFrom 记下的
+ *   原相位）。旧 halt 工具与 MISSION_ROUTES.halt 保留。
  *
  * events 是挂起插曲的**事件读面**：从检查点履历里按 `since` 过滤挂起 / 恢复两行
  *   （审计正文前缀即过滤器，判据单一出处 = missionHaltedAuditNote 的固定前缀）。
@@ -55,8 +56,9 @@ function haltEventsOf(
 
 /**
  * `stratix_mission_resume`（域路由 `resume`）—— 挂起恢复：halted → haltedFrom 记下的原相位，
- * 级联解冻名下 hold 在位的角色任务（hold-resume 清账回原态）。相位机拒（非 halted / 终态）
- * ⇒ illegal_transition；编组不存在 ⇒ mission_not_found。
+ * 级联解冻名下 hold 在位的角色任务（hold-resume 清账回原态）。suspend 的配对恢复（入口见
+ * tools/mission-suspend.ts）。相位机拒（非 halted / 终态）⇒ illegal_transition；
+ * 编组不存在 ⇒ mission_not_found。
  */
 export const missionResumeTool: ToolSpec = {
   name: 'stratix_mission_resume',

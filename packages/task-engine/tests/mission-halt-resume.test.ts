@@ -98,22 +98,28 @@ describe('编组可逆挂起（suspend → halted）与恢复（resume）· S3 T
     expect(missionHaltTimeoutDecision(missionAt('halted', { haltPolicy: policy }), 999_999_999)).toBe('wait');
   });
 
-  it('④ 挂起审计正文与取消版逐字同构，仅「取消（cancelled）」↔「叫停（halted）」词差', () => {
-    const input = { source: 'mission-halt' as const, reason: ' 等复核 ', taskId: 'task_9' };
+  it('④ 挂起审计正文与取消版逐字同构，词差只在「取消（cancelled）」↔「叫停（halted）」与各自的来源词表', () => {
+    const input = { source: 'session-interrupt' as const, reason: ' 等复核 ', taskId: 'task_9' };
     const halted = missionHaltedAuditNote(input);
-    const cancelled = missionCancelAuditNote(input);
-    expect(halted).toBe('叫停（halted）：来源=mission-halt；原因=等复核；任务=task_9；操作者=driver');
-    // 同构性判定：去掉各自相位词前缀后逐字相同（四段同序同标点）。
-    expect(halted.replace('叫停（halted）：', '')).toBe(cancelled.replace('取消（cancelled）：', ''));
+    const cancelled = missionCancelAuditNote({ ...input, source: 'mission-cancel' });
+    expect(halted).toBe('叫停（halted）：来源=session-interrupt；原因=等复核；任务=task_9；操作者=driver');
+    // 同构性判定：相位词前缀去掉后，来源词各自归位（挂起链 mission-cancel ↔ 取消链 mission-cancel
+    //   是两个词表：挂起链缺省 = mission-suspend，取消链的 mission-halt 属取消链词表）—— 模板四段同序同标点。
+    expect(halted.replace('叫停（halted）：来源=session-interrupt；', '')).toBe(
+      cancelled.replace('取消（cancelled）：来源=mission-cancel；', ''),
+    );
     // 缺省标注同款：空白原因 / 无任务 id 落默认文案。
     expect(missionHaltedAuditNote({ source: 'session-interrupt' }))
       .toBe('叫停（halted）：来源=session-interrupt；原因=未提供原因（默认标注：调用方未携带）；任务=-；操作者=driver');
+    // 挂起链缺省来源词（task_1798491435656_7 换代）：mission-suspend。
+    expect(missionHaltedAuditNote({ source: 'mission-suspend', reason: '先挂', taskId: 'task_2' }))
+      .toBe('叫停（halted）：来源=mission-suspend；原因=先挂；任务=task_2；操作者=driver');
   });
 
   it('⑤ halted 非终态：检查点照常可追加（先记后迁的前提）；MISSION_PHASES 八相含 halted', () => {
     expect(isTerminalPhase('halted')).toBe(false);
     const suspended = applyMissionAction(missionAt('running'), { type: 'suspend', at: 100 }).next;
-    const checkpoint = appendMissionCheckpoint(suspended, '叫停（halted）：来源=mission-halt；操作者=driver', 120);
+    const checkpoint = appendMissionCheckpoint(suspended, '叫停（halted）：来源=session-interrupt；操作者=driver', 120);
     expect(checkpoint.error).toBeUndefined();
     expect(checkpoint.changed).toBe(true);
     expect(checkpoint.next.checkpoints?.at(-1)?.note).toContain('叫停（halted）');

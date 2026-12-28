@@ -3,8 +3,9 @@
  *   **接线级**守卫 —— 每一组至少一条用例穿过真实装配层（真 MCP server 信封出口 + 真域路由 +
  *   真相位机（@stratix-rts/task-engine）+ 真 core store），不接受纯函数单测冒充接线证据：
  *
- *   组 5 mission 挂起 / 恢复全链：stratix_mission halt 增强（host.missionLifecycle.suspendMission 直投，
- *     域路由 halt 键保留旧面）→ halted + 级联 hold 名下在办任务（pending 不动）→ resume 全链回原相位 +
+ *   组 5 mission 挂起 / 恢复全链：stratix_mission 可逆挂起（host.missionLifecycle.suspendMission 直投，
+ *     task_1798491435656_7 起域路由 suspend 键直达同一写面；halt 键保留旧面终态墓碑语义）→
+ *     halted + 级联 hold 名下在办任务（pending 不动）→ resume 全链回原相位 +
  *     级联解冻 + 恢复检查点逐字 + 挂起审计检查点逐字 + haltPolicy 到点自动恢复（假时钟 sweep）。
  *   组 7 task 挂起 / 恢复：stratix_task hold（status 原值不动 + hold 留痕）→ completed → hold
  *     illegal_transition → hold-resume 回原态 → 重复挂起拒。
@@ -171,7 +172,7 @@ function useContext(missions: readonly MissionView[] = [], tasks: readonly Chara
 
 /* ══════════════════════════ 组 5：mission 挂起 / 恢复全链 ══════════════════════════ */
 
-describe('S3 T4 组 5 · mission 挂起（halt 增强 suspend）→ resume 全链 + 级联 + 超时自动恢复', () => {
+describe('S3 T4 组 5 · mission 挂起（suspend → halted）→ resume 全链 + 级联 + 超时自动恢复', () => {
   const ctx = useContext(
     [makeMission('mission_a', 'running')],
     [
@@ -196,7 +197,7 @@ describe('S3 T4 组 5 · mission 挂起（halt 增强 suspend）→ resume 全�
     expect(mission.haltedFrom).toBe('running');
     // 挂起审计检查点逐字（missionHaltedAuditNote 的固定文案，先记后迁 ⇒ 在履历第一格）。
     expect(mission.checkpoints?.some((checkpoint) =>
-      checkpoint.note === '叫停（halted）：来源=mission-halt；原因=等父会话回来；任务=-；操作者=driver')).toBe(true);
+      checkpoint.note === '叫停（halted）：来源=mission-suspend；原因=等父会话回来；任务=-；操作者=driver')).toBe(true);
     // 级联：名下在办（running / queued）逐条 hold —— status 原值不动 + hold 留痕。
     const tasks = ctx.get().store.getState().tasks ?? [];
     const running = tasks.find((task) => task.id === 'task_running')!;
@@ -287,7 +288,7 @@ describe('S3 T4 组 5 · mission 挂起（halt 增强 suspend）→ resume 全�
     expect(result.isError).toBeFalsy();
     const events = dataOf(result)['events'] as readonly Structured[];
     expect(events).toHaveLength(2);
-    expect(String(events[0]!['note'])).toContain('叫停（halted）：来源=mission-halt');
+    expect(String(events[0]!['note'])).toContain('叫停（halted）：来源=mission-suspend');
     expect(String(events[1]!['note'])).toContain('挂起恢复（resume）：回到=running');
     // since 过滤：只要恢复那行。
     const firstAt = events[0]!['at'] as number;
@@ -297,6 +298,59 @@ describe('S3 T4 组 5 · mission 挂起（halt 增强 suspend）→ resume 全�
     const missing = await callDomain(server, 'stratix_mission', 'events', { mission_id: 'mission_x' });
     expect(missing.isError).toBe(true);
     expect(errorCodeOf(missing)).toBe('not_found');
+  });
+
+  it('⑥ suspend（域路由 stratix_mission suspend，task_1798491435656_7 补齐的工具面入口）：running → halted + 挂起审计检查点 + 级联 hold + halt_policy 透传', async () => {
+    const host = makeHost(ctx.get());
+    const server = makeMainFaceServer(host);
+    const result = await callDomain(server, 'stratix_mission', 'suspend', {
+      mission_id: 'mission_a',
+      reason: ' 等父会话回来 ',
+      halt_policy: { max_wait_sec: 60, on_timeout: 'resume' },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(dataOf(result)).toMatchObject({
+      mission_id: 'mission_a',
+      action: 'suspended',
+      previous_phase: 'running',
+      phase: 'halted',
+      halted_at: expect.any(Number),
+      halt_policy: { max_wait_sec: 60, on_timeout: 'resume' },
+      tasks_held: 2,
+    });
+    const mission = ctx.get().store.getState().missions.find((item) => item.id === 'mission_a')!;
+    expect(mission.phase).toBe('halted');
+    expect(mission.haltedFrom).toBe('running');
+    expect(mission.haltedAt).toBeDefined();
+    expect(mission.haltPolicy).toEqual({ maxWaitSec: 60, onTimeout: 'resume' });
+    // 挂起审计检查点逐字（先记后迁 ⇒ 在履历里；缺省来源 = mission-suspend，不是旧 halt 的 mission-halt）。
+    expect(mission.checkpoints?.some((checkpoint) =>
+      checkpoint.note === '叫停（halted）：来源=mission-suspend；原因=等父会话回来；任务=-；操作者=driver')).toBe(true);
+    // 级联：名下在办逐条 hold（status 原值不动）；域外任务（不带 missionId）不动。
+    const tasks = ctx.get().store.getState().tasks ?? [];
+    expect(tasks.find((task) => task.id === 'task_running')?.status).toBe('running');
+    expect(tasks.find((task) => task.id === 'task_running')?.hold?.reason).toBe('等父会话回来');
+    expect(tasks.find((task) => task.id === 'task_queued')?.hold).toBeDefined();
+    expect(tasks.find((task) => task.id === 'task_pending')?.hold).toBeUndefined();
+  });
+
+  it('⑦ 全链穿真实装配层（缺口 A 钉子）：suspend（域路由）→ resume（域路由）→ events 读回挂起 / 恢复行；旧 halt 墓碑语义逐字不动', async () => {
+    const server = makeMainFaceServer(makeHost(ctx.get()));
+    const suspended = await callDomain(server, 'stratix_mission', 'suspend', { mission_id: 'mission_a', reason: '先挂' });
+    expect(suspended.isError).toBeFalsy();
+    expect(dataOf(suspended)).toMatchObject({ mission_id: 'mission_a', action: 'suspended', phase: 'halted' });
+    const resumed = await callDomain(server, 'stratix_mission', 'resume', { mission_id: 'mission_a', reason: '续跑' });
+    expect(resumed.isError).toBeFalsy();
+    expect(dataOf(resumed)).toMatchObject({ mission_id: 'mission_a', action: 'resumed', phase: 'running' });
+    const events = await callDomain(server, 'stratix_mission', 'events', { mission_id: 'mission_a' });
+    expect(events.isError).toBeFalsy();
+    const rows = dataOf(events)['events'] as readonly Structured[];
+    expect(rows).toHaveLength(2);
+    expect(String(rows[0]!['note'])).toContain('叫停（halted）：来源=mission-suspend；原因=先挂');
+    expect(String(rows[1]!['note'])).toContain('挂起恢复（resume）：回到=running');
+    // 旧 halt（cancelled 终态墓碑）语义与签名逐字不动：同一域入口的 halt 照旧走墓碑。
+    const tombstone = await callDomain(makeMainFaceServer(makeHost(ctx.get())), 'stratix_mission', 'halt', { missionId: 'mission_a', reason: '旧语义核对' });
+    expect(dataOf(tombstone)).toMatchObject({ phase: 'cancelled', halted: true });
   });
 });
 

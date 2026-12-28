@@ -75,6 +75,7 @@ import {
   missionWithdrawTool,
 } from './mission';
 import { missionEventsTool, missionResumeTool } from './mission-s3-t4';
+import { missionSuspendTool } from './mission-suspend';
 import { deliveryMergeTool, escalateReportTool, releaseDeployTool, taskEventsTool } from './orchestration';
 import { PIPELINE_MCP_TOOLS } from './pipeline';
 import { pipelineAdvanceS3Tool, pipelineQueryS3Tool } from './pipeline-s3';
@@ -142,10 +143,14 @@ export const S3_NEW_CAPABILITY_ROUTE_TARGETS: ReadonlySet<string> = new Set([
   //   不立假相位 —— GoalPhase 词表本单不动，见 goal.ts 的 goalCloseTool 注释）。
   'stratix_goal_close',
   // S3 T4（task_1798476695694_22 · §6 组 5）：mission.resume / mission.events 两件新增实现件
-  //   （tools/mission-s3-t4.ts）—— resume 是 halt 增强挂起（suspend → halted）的配对恢复；
+  //   （tools/mission-s3-t4.ts）—— resume 是可逆挂起（suspend → halted）的配对恢复；
   //   旧 halt 工具与路由逐字不动。
+  // task_1798491435656_7（发版验收缺口 A）：mission.suspend 新增实现件（tools/mission-suspend.ts）——
+  //   可逆挂起的**独立**工具面入口（接 missionLifecycle.suspendMission，与 resume / events 配套）；
+  //   定形为独立 action 而不是 halt 增强：旧 halt（cancelled 墓碑）语义与签名逐字不动，零兼容税。
   'stratix_mission_resume',
   'stratix_mission_events',
+  'stratix_mission_suspend',
   // S3 T4（task_1798476695694_22 · §6 组 7）：task.hold / task.resume 两件新增实现件
   //   （tools/task-s3-t4.ts）—— 挂起是「冻结在原相位 + 可清的账」，不是新相位词。
   'stratix_task_hold',
@@ -193,8 +198,11 @@ const MISSION_ROUTES: DomainRoutes = {
   withdraw: missionWithdrawTool,
   cancel: missionCancelTool,
   // S3 T4（task_1798476695694_22 · §6 组 5）：resume / events 两件新增实现件（tools/mission-s3-t4.ts）。
-  //   halt 路由键不动：旧 halt 是独立注册工具（非终态 → cancelled 终态墓碑，不可逆）；
-  //   可逆挂起走 halt 增强（相位机 suspend → halted），resume 是它的配对恢复。
+  //   halt 路由键不动：旧 halt 是独立注册工具（非终态 → cancelled 终态墓碑，不可逆）。
+  // task_1798491435656_7（发版验收缺口 A）：suspend 进路由（tools/mission-suspend.ts）——
+  //   可逆挂起（相位机 suspend → halted）从「没有任何工具面入口」补成「域路由直达」；
+  //   resume 是它的配对恢复，events 读挂起插曲。旧 halt 一字不动，两件事分得开。
+  suspend: missionSuspendTool,
   resume: missionResumeTool,
   events: missionEventsTool,
 };
@@ -641,11 +649,13 @@ export const stratixMissionTool: ToolSpec = createDomainTool({
   name: 'stratix_mission',
   domain: 'mission',
   order: 37,
-  headline: '编组任务（mission）是委托容器：建单 / 拆解 / 双轨 / 查改 / 确认 / 叫停 / 挂起恢复 / 挂起事件 / 收尾 / 重开，一个入口按 action 选动作。',
+  headline: '编组任务（mission）是委托容器：建单 / 拆解 / 双轨 / 查改 / 确认 / 叫停 / 可逆挂起 / 挂起恢复 / 挂起事件 / 收尾 / 重开，一个入口按 action 选动作。',
   routes: MISSION_ROUTES,
   notes: [
-    // S3 T4（task_1798476695694_22 · §6 组 5）：resume / events 已收口（原「留给后续批」注记退役）。
-    'resume = 可逆挂起的配对恢复（只认 halted 相位，回 haltedFrom 记下的原相位，级联解冻名下在办任务）；events = 挂起插曲读面（检查点里的叫停 / 恢复行，since 可选）—— 可逆挂起本身走 halt 增强挂起语义（相位机 suspend → halted，带 haltPolicy 自动恢复策略）；旧 halt（非终态 → cancelled 终态墓碑）语义逐字不动，两件事分得开。',
+    // S3 T4（task_1798476695694_22 · §6 组 5）+ task_1798491435656_7（发版验收缺口 A）：
+    //   suspend / resume / events 三件已收口 —— 可逆挂起有独立工具面入口（原「走 halt 增强」
+    //   的说法退役：halt 是终态墓碑语义，不承载可逆挂起）。
+    'suspend = 可逆挂起（confirmed / running / awaiting_review → halted，带 haltedAt / haltedFrom / haltPolicy 三键账 + 挂起审计检查点，级联 hold 名下在办角色任务）；resume = 配对恢复（只认 halted 相位，回 haltedFrom 记下的原相位，级联解冻名下在办任务）；events = 挂起插曲读面（检查点里的叫停 / 恢复行，since 可选）—— 三件都是独立 action（相位机 suspend → halted → haltedFrom），与旧 halt（非终态 → cancelled 终态墓碑）两件事分得开，旧 halt 语义逐字不动。',
     // 组 2（§6 必含清单 · task_1798458602204_9）：编组状态机表 + runbook 四条，相位词全是 core 实况
     //   （surface-model.ts 单一源；设计词以「≙」映射行给出）。
     ...MISSION_STATE_MACHINE_LINES,

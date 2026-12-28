@@ -1720,7 +1720,8 @@ export interface McpHost {
   readonly missionPipelines?: MissionPipelineMcpPort;
   /**
    * 编组挂起 / 恢复写面（@since task_1798476695694_22 · S3 T4 §6 组 5）——
-   *   `stratix_mission` 域路由 `resume` / `events` 与 halt 增强挂起语义的唯一落点：
+   *   `stratix_mission` 域路由 `suspend`（@since task_1798491435656_7 · 独立 action，见
+   *   tools/mission-suspend.ts）/ `resume` / `events` 的唯一落点：
    *   suspendMission（可逆挂起 + 级联 hold 名下在办任务）/ resumeMission（回 haltedFrom 原相位 +
    *   级联解冻）/ sweepHaltTimeouts（haltPolicy 到点自动恢复的一拍扫描）。
    *

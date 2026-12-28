@@ -79,7 +79,7 @@ export const MISSION_STATE_MACHINE_LINES: readonly string[] = [
   'running → awaiting_review：结算进待复核（settle / settle-channel-reassign）；running → pending：运营死因改道（defer）',
   'awaiting_review → running：重开（reopen，仅此一相可 reopen）/ 自动重试（retry-automatic）/ 释放人工复核（release-manual-review）',
   'awaiting_review → done：收尾（complete，只认复核后的显式关闭）；pending → done：撤回确认 / 交付已并回血统的收割关单（withdraw-confirm / harvest-complete）',
-  'confirmed / running / awaiting_review → halted：可逆挂起（suspend，stratix_mission 的 halt 增强动作；resume 与它配对恢复）；halted → 原相位：恢复（resume）—— halt 超时策略（haltPolicy.onTimeout=resume）到点由编排面自动 resume；挂起级联把名下在办角色任务逐条 hold（status 原值不动 + hold 留痕，pending 不动）',
+  'confirmed / running / awaiting_review → halted：可逆挂起（suspend，stratix_mission 域的独立 action；resume 与它配对恢复）；halted → 原相位：恢复（resume）—— halt 超时策略（haltPolicy.onTimeout=resume）到点由编排面自动 resume；挂起级联把名下在办角色任务逐条 hold（status 原值不动 + hold 留痕，pending 不动）',
   '任意相位 → cancelled：叫停（cancel）；终态 done / cancelled 不可逆（cancelled → pending 的重开在 core 尚无实现）',
   '级联（实况）：任务失败按失败码分流 —— 连坐码把编组带去 cancelled（可配豁免），hold 码只记检查点、编组保持 running 可返修重派；在办撤单不连坐',
 ];

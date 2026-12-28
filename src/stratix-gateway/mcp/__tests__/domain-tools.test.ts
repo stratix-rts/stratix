@@ -274,7 +274,9 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     stratix_mission: [
       'create', 'confirm', 'decompose', 'dualtrack', 'synthesize', 'status', 'update', 'checkpoint',
       'ready', 'complete', 'halt', 'reopen', 'withdraw', 'cancel',
-      // S3 T4（task_1798476695694_22 · §6 组 5）：resume / events 进枚举（路由目标 = 新实现件）。
+      // S3 T4（task_1798476695694_22 · §6 组 5）：resume / events 进枚举（路由目标 = 新实现件）；
+      // task_1798491435656_7（发版验收缺口 A）：suspend 进枚举（独立工具面入口，路由目标 = mission-suspend.ts）。
+      'suspend',
       'resume', 'events',
     ],
     stratix_task: [
@@ -293,7 +295,7 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
   const SPEC_2_2_ACTIONS: Readonly<Record<string, readonly string[]>> = {
     stratix_mission: [
       'create', 'confirm', 'decompose', 'dualtrack', 'checkpoint', 'update', 'status', 'ready', 'complete',
-      'halt', 'resume', 'reopen', 'withdraw', 'cancel', 'events',
+      'halt', 'resume', 'suspend', 'reopen', 'withdraw', 'cancel', 'events',
     ],
     stratix_task: [
       'enqueue', 'assign', 'status', 'list', 'result', 'events', 'wait', 'approve', 'reject', 'cancel',
@@ -359,9 +361,11 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     //   S3 T2（task_1798466215231_11）再加三件新成名（retry / log / link）⇒ 43；
     //   assign / pipeline.query / pipeline.advance / goal.get 四件是**增强件换位**（同名替换，认领数不变）。
     // S3 T3（task_1798470703170_16）再加两件新成名（verify / dispatch）⇒ 45。
-    // S3 T4（task_1798476695694_22）再加五件新成名（mission.resume / events、task.hold / resume、goal.close）⇒ 50。
-    expect(claimed.size).toBe(50);
+    // S3 T4（task_1798476695694_22）再加五件新成名（mission.resume / events、task.hold / resume、goal.close）⇒ 50；
+    // task_1798491435656_7（发版验收缺口 A）再加一件新成名（mission.suspend）⇒ 51。
+    expect(claimed.size).toBe(51);
     expect([...claimed.keys()].filter((toolName) => S3_NEW_CAPABILITY_ROUTE_TARGETS.has(toolName))).toEqual([
+      'stratix_mission_suspend',
       'stratix_mission_resume', 'stratix_mission_events',
       'stratix_task_assign_s3', 'stratix_task_checkpoint', 'stratix_task_reopen', 'stratix_task_update', 'stratix_task_get',
       'stratix_task_retry', 'stratix_task_log', 'stratix_task_verify', 'stratix_task_dispatch',
@@ -585,7 +589,7 @@ describe('S2a 域工具 · 作用域与 v3 信封', () => {
   it('v3 信封：域工具按本次 action 桥接具名主键（mission.create → missionId）；注册项 verb 是整张清单不直接当动词', () => {
     const mission = buildToolRegistry(LEGACY_REGISTRY_SPECS).getTool('stratix_mission');
     expect(resolveV3DomainAction(mission ?? {})).toBe(
-      'mission.create/confirm/decompose/dualtrack/synthesize/status/update/checkpoint/ready/complete/halt/reopen/withdraw/cancel/resume/events',
+      'mission.create/confirm/decompose/dualtrack/synthesize/status/update/checkpoint/ready/complete/halt/reopen/withdraw/cancel/suspend/resume/events',
     );
     expect(domainActionOfCall(mission ?? { name: '', domain: '' }, { action: 'create' })).toBe('mission.create');
     expect(domainActionOfCall(mission ?? { name: '', domain: '' }, {})).toBeNull();

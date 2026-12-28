@@ -55,6 +55,8 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   // S3 T4（task_1798476695694_22 · §6 组 5）：resume（挂起恢复，回执顶层 mission_id）/ events
   //   （挂起插曲读面 —— events 回执主键是 mission 视图，无顶层 mission_id ⇒ 不进表，同 status 口径）。
   'mission.resume': 'missionId',
+  // task_1798491435656_7（发版验收缺口 A）：suspend（可逆挂起，回执顶层 mission_id）进桥接表。
+  'mission.suspend': 'missionId',
   // mission.ready 是聚合读面（readyData 回执无顶层 mission_id）→ 不桥接（S3 核对面）。
   // task 域（registry 实况：domain 'task'，写面 verbs enqueue/assign/claim/heartbeat/complete/
   //   fail/question/review/approve/reject/cancel/steer/discard/merge/attach-link）：
@@ -168,6 +170,8 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
     'withdraw', 'cancel', 'dualtrack',
     // S3 T4（task_1798476695694_22）：resume 回执顶层 mission_id（events 是读面不进表）。
     'resume',
+    // task_1798491435656_7（发版验收缺口 A）：suspend 回执顶层 mission_id（可逆挂起写面）。
+    'suspend',
   ]),
   // decompose 的回执主键是 parent_id（拆解回执站在父任务视角）—— 单独指源键。
   'mission.decompose': { source: 'snake', key: 'parent_id' },

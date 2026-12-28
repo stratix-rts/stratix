@@ -317,9 +317,9 @@ describe('S3 T2 组 4 · field filter 枚举（stratix_field battlefield_snapsho
   });
 });
 
-/* ══════════════════════════ 组 5：mission.resume + halt 超时策略（本批未交付 —— 钉缺席） ══════════════════════════ */
+/* ══════════════════════════ 组 5：mission.resume + halt 超时策略（S3 T4 已收口；入口见 s3-t4-wiring） ══════════════════════════ */
 
-describe('S3 T2 组 5 · mission.resume / halt 级联：语义裁决面在 core，本批未交付（钉子钉缺席，不造恒败 action）', () => {
+describe('S3 T2 组 5 · mission.resume / halt 级联：S3 T4 已收口、task_1798491435656_7 补齐 suspend 入口（本文件只留枚举与旧 halt 语义核对）', () => {
   const ctx = useContext([makeMission('mission_h', 'running')]);
 
   it('stratix_mission 的 action 枚举收了 resume（S3 T4 落地：可逆挂起 suspend → halted + 配对恢复）；core 编组八相含 halted；现役 halt 仍是 cancel 留墓碑', async () => {
