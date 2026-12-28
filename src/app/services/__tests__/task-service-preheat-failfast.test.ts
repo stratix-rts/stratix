@@ -21,6 +21,9 @@
  */
 
 import { resetBus } from '../../../core/bus';
+import type { CapabilityRecord } from '../../../core/capability';
+import { defaultPolicy } from '../../../core/dispatch-policy/defaults';
+import type { DispatchPolicy } from '../../../core/dispatch-policy/types';
 import { createSessionManager, type SessionEvent } from '../../../core/session';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
@@ -31,7 +34,7 @@ import type {
   DetectedAgent,
 } from '../../../core/types';
 import type { SpawnOptions, TransportEvent } from '../cli-transport/transport';
-import type { LaneWarmupDegradeOptIn } from '../cli-transport/lane-warmup';
+import { LANE_FAILOVER_STEP_LABEL, type LaneWarmupDegradeOptIn } from '../cli-transport/lane-warmup';
 import { createTaskService, LANE_QWEN_PING_PROMPT, type TaskTransportFactory } from '../task-service';
 
 // ============================================================================
@@ -119,6 +122,8 @@ interface Harness {
   /** 会话面事件（@since task_1798047479085_7）—— 「会话面无『执行开始』」这条断言读它。 */
   readonly sessionEvents: SessionEvent[];
   start(): void;
+  /** 开机重排队（组合根开机调的那个）：把状态面里 queued 的任务交还任务泵。 */
+  requeue(): readonly string[];
   seed(characterId: string, prompt: string): CharacterTask;
   statusOf(taskId: string): CharacterTask['status'] | undefined;
   outputOf(taskId: string): string | undefined;
@@ -132,14 +137,34 @@ function makeHarness(
   optIn?: {
     readonly preheatDegradeAllowed?: boolean;
     readonly preheatDegradeAllowedByPolicy?: () => boolean;
+    /** 在册角色（缺省 = 只有砌墨）；改道候选的宿主装配在这里（@since task_1798447289537_53）。 */
+    readonly characters?: readonly CharacterView[];
+    /** 改道候选的池序 / 池归属来源（策略窄口 + 能力登记表窄口）。 */
+    readonly reroute?: {
+      readonly policy: DispatchPolicy;
+      readonly records: readonly CapabilityRecord[];
+    };
+    /** 服务启动前的夹具动作（派单 / 改状态面：要在泉还没转的时候把任务摆好就用它）。 */
+    readonly beforeStart?: (ctx: {
+      readonly manager: ReturnType<typeof createTaskManager>;
+      readonly store: CoreStore;
+    }) => void;
   }
 ): Harness {
   resetBus();
   const store = createStore();
+  const characters = optIn?.characters ?? [qimo];
+  const kinds = [
+    ...new Set(
+      characters
+        .map((item) => item.agentKind)
+        .filter((kind): kind is AgentKind => kind !== null && kind !== undefined)
+    ),
+  ];
   store.setState((state) => ({
     ...state,
-    characters: [qimo],
-    detectedAgents: [detectedOpenclaw],
+    characters: [...characters],
+    detectedAgents: kinds.map((kind) => ({ ...detectedOpenclaw, kind })),
     units: [],
   }));
   const manager = createTaskManager({
@@ -173,7 +198,14 @@ function makeHarness(
     ...(optIn?.preheatDegradeAllowedByPolicy !== undefined
       ? { preheatDegradeAllowedByPolicy: optIn.preheatDegradeAllowedByPolicy }
       : {}),
+    ...(optIn?.reroute
+      ? {
+          dispatchPolicy: { get: () => ({ policy: optIn.reroute!.policy }) },
+          capabilityStore: { load: () => ({ records: optIn.reroute!.records }) },
+        }
+      : {}),
   });
+  optIn?.beforeStart?.({ manager, store });
   return {
     service,
     manager,
@@ -184,6 +216,7 @@ function makeHarness(
     start: () => {
       harnessStops.push(service.start());
     },
+    requeue: () => service.requeueOnBoot().requeuedTaskIds,
     seed: (characterId, prompt) => {
       const task = manager.assignTask({ characterId, prompt });
       if (!task) throw new Error(`派发失败：${characterId} / ${prompt}`);
@@ -355,3 +388,124 @@ describe('TaskService 车道预热：失败后缺省拒派（task_1797807603173_
     expect(output).toContain('qwen');
   });
 });
+
+// ============================================================================
+// 改道候选的池归属（@since task_1798447289537_53 · mission_1798433527648_19）
+//   池归属按**角色**解（core/capability 的共享解析器 —— 与泵面同源）：
+//   角色绑了模型 ⇒ 取「<通道>+<模型>」那条记录的池；没绑模型 ⇒ 回退「同通道取池序
+//   最靠前那条记录」的既有折叠。按通道折叠会把同通道的所有角色塞进同一个池 ——
+//   openclaw 通道被 glm 池占住时，千问池在改道侧根本表达不出来。
+//   这三条钉的是**改道候选枚举**这一侧（判据全过才入选）：
+//     ① 同 runtime 双记录 ⇒ 候选按记录取池（不再被折叠成一个池）；
+//     ② pinned-only 池不接改道来的活（excludePinnedOnlyPools=true）；
+//     ③ 钉死单（poolHint 硬约束）⇒ 不改道。
+// ============================================================================
+
+describe('改道候选的池归属：按记录绑池（task_1798447289537_53）', () => {
+  /** 负暄（同在 openclaw 通道，但绑 glm 模型）—— 改道候选。 */
+  const fuxuan: CharacterView = { ...qimo, id: 'ch-fuxuan', name: '负暄', model: 'newapi/glm-5.4' };
+
+  /** 能力登记表：同一条 openclaw 通道下的两条记录（qwen 池 / glm 池）。 */
+  const RECORDS: readonly CapabilityRecord[] = [
+    {
+      key: 'openclaw+newapi/qwen4-35b-a3b',
+      runtime: 'openclaw',
+      model: 'newapi/qwen4-35b-a3b',
+      pool: 'qwen',
+    } as unknown as CapabilityRecord,
+    {
+      key: 'openclaw+newapi/glm-5.4',
+      runtime: 'openclaw',
+      model: 'newapi/glm-5.4',
+      pool: 'glm',
+    } as unknown as CapabilityRecord,
+  ];
+
+  /** 策略夹具：qwen / glm 两个池，池序 qwen 在前（钉死尊重 respectPoolHint）。 */
+  function twoPoolPolicy(glmUsageClass: 'standard' | 'pinned-only' = 'standard'): DispatchPolicy {
+    return {
+      ...defaultPolicy(),
+      pools: {
+        qwen: { modelFamilies: ['qwen'], concurrency: 2, usageClass: 'standard' },
+        glm: { modelFamilies: ['glm'], concurrency: 1, usageClass: glmUsageClass },
+      },
+      priority: { default: ['qwen', 'glm'], byKind: {} },
+      respectPoolHint: true,
+    };
+  }
+
+  /** 改道留痕（会话面 step 里 label = lane_failover 的那些）。 */
+  function failoverSteps(h: Harness): readonly { readonly detail: string }[] {
+    return h.sessionEvents
+      .filter((event) => event.type === 'step')
+      .map((event) => event.payload as { label?: string; detail?: string })
+      .filter((payload) => payload.label === LANE_FAILOVER_STEP_LABEL)
+      .map((payload) => ({ detail: payload.detail ?? '' }));
+  }
+
+  test('① 同 runtime 双记录 ⇒ 候选按**记录**取池（负暄落 glm 池，不是被折叠成 qwen 池）', async () => {
+    const h = makeHarness([scripted(PING_FAILED), scripted(DONE)], {
+      characters: [qimo, fuxuan],
+      reroute: { policy: twoPoolPolicy(), records: RECORDS },
+    });
+    h.start();
+
+    const task = h.seed('ch-qimo', '正式活');
+    await waitFor(() => h.statusOf(task.id) === 'completed', '改道到负暄后正式活收尾');
+
+    // 改道留痕点名了**目标池**：负暄绑 glm 模型 ⇒ 池 glm（按记录绑池的结论）。
+    const steps = failoverSteps(h);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.detail).toContain('池 glm');
+    expect(steps[0]?.detail).not.toContain('池 qwen');
+  });
+
+  test('② pinned-only 池不接改道来的活（跳过 pinned-only 池候选 ⇒ 没有可改道的目标）', async () => {
+    const h = makeHarness([scripted(PING_FAILED), scripted(DONE)], {
+      characters: [qimo, fuxuan],
+      reroute: { policy: twoPoolPolicy('pinned-only'), records: RECORDS },
+    });
+    h.start();
+
+    const task = h.seed('ch-qimo', '正式活');
+    await waitFor(() => h.statusOf(task.id) === 'failed', '没有可改道的目标 ⇒ 照旧 failed');
+
+    // 零改道留痕（负暄在 pinned-only 池里 ⇒ 不作候选）。
+    expect(failoverSteps(h)).toHaveLength(0);
+    // 正式活一次都没发出去（只有那一次 ping）。
+    expect(h.calls).toHaveLength(1);
+  });
+
+  test('③ 钉死单（poolHint 硬约束）⇒ 预热失败**不改道**（零 lane_failover 留痕）', async () => {
+    let pinnedTaskId = '';
+    const h = makeHarness([scripted(PING_FAILED), scripted(DONE)], {
+      characters: [qimo, fuxuan],
+      reroute: { policy: twoPoolPolicy(), records: RECORDS },
+      beforeStart: ({ manager, store }) => {
+        const pinned = manager.assignTask({ characterId: qimo.id, prompt: '钉死给千问的活' });
+        if (!pinned) throw new Error('派发失败');
+        // core 的 assignTask 派单路径**不落** poolHint ⇒ 在服务启动前写进状态面
+        //   （派单式任务只有拉取式入队才带 poolHint，而拉取式任务不经预热环）。
+        store.setState((state) => ({
+          ...state,
+          tasks: (state.tasks ?? []).map((item) =>
+            item.id === pinned.id ? { ...item, poolHint: ['qwen'] } : item
+          ),
+        }));
+        pinnedTaskId = pinned.id;
+      },
+    });
+    h.start();
+    expect(h.requeue()).toEqual([pinnedTaskId]);
+
+    await waitFor(() => h.statusOf(pinnedTaskId) === 'failed', '钉死单预热失败 ⇒ 照常 failed');
+
+    // 钉死单不改道：零 lane_failover 留痕，正式活一次都没发出去。
+    expect(failoverSteps(h)).toHaveLength(0);
+    expect(h.calls).toHaveLength(1);
+    expect(h.outputOf(pinnedTaskId) ?? '').toContain('车道预热失败');
+    // 日志如实说了钉死这件事。
+    expect(h.lines.some((line) => line.includes('硬池约束') && line.includes('不改道'))).toBe(true);
+  });
+});
+

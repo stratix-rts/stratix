@@ -339,7 +339,7 @@ import {
 // 派单失败回退（@since task_1798037696563_18 · mission_1797999789279_35）：带 mission_id 的
 //   派单没派出去 ⇒ 那条编组任务别白占在制名额（回 pending + 留一条审计检查点）。
 import { markRequestShapeFailure, rollbackMissionOnAssignFailure } from './assign-mission-rollback';
-import type { CapabilityRecord } from '../../../core/capability/types';
+import { resolveCharacterPools } from '../../../core/capability';
 import {
   findVerificationOutputScopeFindings,
   formatVerificationOutputScopeViolation,
@@ -1059,34 +1059,6 @@ function requiredEnvForAssignment(
     }
   }
   return manifestForKind(agentKind as BuiltinAgentKind).requiredEnv;
-}
-
-/**
- * 能力画像记录 → **runtime（agent kind）→ 池** 映射（@since task_1797954818655_45）。
- *
- * 口径：池归属由画像记录上的 `pool` 标注**逐字**决定（A2-4；capability patch 强制 pool
- *   必须是策略已定义池名），角色 ↔ 记录的桥是「记录 runtime = 角色 agentKind」——
- *   池名与 kind 同名是巧合不是契约（生产里砌墨 kind=openclaw 落 qwen 池，全靠画像标注）。
- * 同 runtime 多条记录取哪个池：**策略池序里最靠前**的那个（确定、可解释；策略没挂 ⇒
- *   池名码位序第一个兜底）。冲突不另打日志、不打断派单 —— 均衡选路只需要一个确定的池名。
- */
-function capabilityPoolsByRuntime(
-  records: readonly CapabilityRecord[],
-  policyPoolOrder: readonly string[],
-): Map<string, string> {
-  const rankOf = (pool: string): number => {
-    const index = policyPoolOrder.indexOf(pool);
-    return index === -1 ? Number.MAX_SAFE_INTEGER : index;
-  };
-  const byRuntime = new Map<string, string>();
-  for (const record of records) {
-    if (record.pool === undefined) continue;
-    const known = byRuntime.get(record.runtime);
-    if (known === undefined || rankOf(record.pool) < rankOf(known)) {
-      byRuntime.set(record.runtime, record.pool);
-    }
-  }
-  return byRuntime;
 }
 
 /**
@@ -3654,11 +3626,15 @@ const taskAssignToolBase: ToolSpec = {
     //   两轮派单全废）：
     //   ① 池序 = policyPoolOrderOf（labels 按 byKind 命中 → default → 池名码位序垫底，
     //      点名池垫最前）—— 跨池铺开不再按 id 码位序撞大运；
-    //   ② 每个角色的池出自**能力画像**（capabilityStore.load().records 的 pool 标注，
-    //      记录 runtime = 角色 agentKind 对上号）—— 池名与 kind 同名是巧合不是契约
-    //      （生产里砌墨 kind=openclaw 落 qwen 池，全靠画像标注）。登记表读不到 /
-    //      宿主没挂 capabilityStore ⇒ 没有标注（fail-open：均衡按 kind 当池键的
-    //      兼容口径跑，行为逐字不变）。
+    //   ② 每个角色的池出自**能力画像**（capabilityStore.load().records 的 pool 标注），
+    //      经 **core/capability 的共享解析器**（resolveCharacterPools）按**角色**解出来：
+    //      角色绑了模型 ⇒ 取「<通道>+<模型>」那条记录的池（**按记录绑池**）；没绑模型 ⇒
+    //      回退「同通道取池序最靠前那条记录」的既有折叠。池名与 kind 同名是巧合不是契约
+    //      （生产里砌墨 kind=openclaw 落 qwen 池，全靠画像标注）。
+    //      why 改成按角色（@since task_1798447289537_53）：按通道折叠会把同通道的所有角色
+    //      塞进同一个池（openclaw 被 glm 池占住 ⇒ 千问池表达不出来）。
+    //      登记表读不到 / 宿主没挂 capabilityStore ⇒ 没有标注（fail-open：均衡按 kind
+    //      当池键的兼容口径跑，行为逐字不变）。
     //   why 这里一次性读：候选裁剪与 chooseSpreadUnit 吃**同一份**映射与**同一份**池序，
     //     两次读之间落盘变化会让同一次派单看到两张表。
     const spreadPoolOrder = spreadPolicy
@@ -3673,7 +3649,16 @@ const taskAssignToolBase: ToolSpec = {
     })();
     const characterPools =
       capabilityRecords !== undefined
-        ? capabilityPoolsByRuntime(capabilityRecords, spreadPoolOrder)
+        ? resolveCharacterPools({
+            records: capabilityRecords,
+            // 键 = **角色 id**（不是通道种类）：同通道的两个角色可以落在不同的池里。
+            characters: (drivingState.characters ?? []).map((item) => ({
+              id: item.id,
+              agentKind: item.agentKind ?? null,
+              model: item.model ?? null,
+            })),
+            poolOrder: spreadPoolOrder,
+          })
         : undefined;
     // 熔断快照**只读一次**（@since mission_1797712759344_10）：按池均衡与后面的熔断前置拒绝
     //   必须看**同一份**窗口 —— 两次读之间时刻会走，剩余冷却对不上号，

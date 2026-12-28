@@ -240,8 +240,9 @@ describe('均衡改道按策略池序选路（task_1797954818655_45）', () => {
 
   it('unitBalanceFacts：characterPools 有标注 ⇒ fact.pool 带上；没传 ⇒ undefined（行为不变）', () => {
     const state = makeState();
-    // 映射键 = agent kind（画像记录 runtime 对上号），不是角色 id。
-    const withPool = unitBalanceFacts(state, new Map([['dsh', 'dsh']]));
+    // 映射键 = **角色 id**（@since task_1798447289537_53：池归属按角色解 ——
+    //   同一条通道下的两个角色可以落在不同的池里，键位不再是通道种类）。
+    const withPool = unitBalanceFacts(state, new Map([['ch_dsh', 'dsh']]));
     expect(withPool[0]?.pool).toBe('dsh');
     const withoutPool = unitBalanceFacts(state);
     expect(withoutPool[0]?.pool).toBeUndefined();

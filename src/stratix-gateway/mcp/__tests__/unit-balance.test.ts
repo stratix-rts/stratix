@@ -10,6 +10,11 @@
  *   3. 不依赖跑测环境的环境键（凭据 / 均衡开关）—— describe 内 beforeEach/afterEach 钉死并还原。
  */
 
+import {
+  resolveCharacterPools,
+  type CapabilityRecord,
+} from '../../../core/capability';
+import type { DispatchPolicy } from '../../../core/dispatch-policy/types';
 import type { CharacterTask, HudCommand, WorldState } from '../../../core/types';
 import { taskAssignTool } from '../tools/task';
 import {
@@ -35,7 +40,7 @@ function task(id: string, characterId: string, status: CharacterTask['status']):
   } as unknown as CharacterTask;
 }
 
-function character(id: string, name: string, agentKind: string): WorldState['characters'][number] {
+function character(id: string, name: string, agentKind: string, model?: string): WorldState['characters'][number] {
   return {
     id,
     name,
@@ -43,6 +48,8 @@ function character(id: string, name: string, agentKind: string): WorldState['cha
     level: 1,
     experience: 0,
     agentKind,
+    // 模型绑定（@since task_1798447289537_53）：池归属按**记录**绑池 ⇒ 角色得带模型。
+    ...(model !== undefined ? { model } : {}),
   } as unknown as WorldState['characters'][number];
 }
 
@@ -278,5 +285,136 @@ describe('按池均衡派单', () => {
     ] as unknown as WorldState['missions'];
     expect(missionRosterCharacterIds(state, 'mission_1').sort()).toEqual(['ch_cc', 'ch_dsh']);
     expect(missionRosterCharacterIds(state, null)).toEqual([]);
+  });
+});
+
+// ============================================================================
+// 按角色绑池（@since task_1798447289537_53 · mission_1798433527648_19）
+//   池归属按**角色**解（core/capability 的共享解析器 resolveCharacterPools）：
+//   同一条通道下的两个角色可以落在**不同的池**里 —— 按通道折叠会把它们挤进同一个池
+//   （生产形态：openclaw 通道被 glm 池占住 ⇒ 千问池在派单侧根本表达不出来）。
+// ============================================================================
+
+describe('按角色绑池：同通道的两个角色各落各的池', () => {
+  /** 能力登记表夹具：同一条 openclaw 通道下的两条记录（glm 池 / qwen 池）。 */
+  const RECORDS: readonly CapabilityRecord[] = [
+    {
+      key: 'openclaw+newapi/glm-5.4',
+      runtime: 'openclaw',
+      model: 'newapi/glm-5.4',
+      pool: 'glm',
+    } as unknown as CapabilityRecord,
+    {
+      key: 'openclaw+newapi/qwen4-35b-a3b',
+      runtime: 'openclaw',
+      model: 'newapi/qwen4-35b-a3b',
+      pool: 'qwen',
+    } as unknown as CapabilityRecord,
+  ];
+
+  /** 策略夹具：qwen / glm 两个池，池序 qwen 在前。 */
+  const POLICY = {
+    version: 1,
+    pools: {
+      glm: { modelFamilies: ['glm'], concurrency: 1 },
+      qwen: { modelFamilies: ['qwen'], concurrency: 2 },
+    },
+    priority: { default: ['qwen', 'glm'], byKind: {} },
+  } as unknown as DispatchPolicy;
+
+  /** 世界态夹具：两个同通道（openclaw）角色，各绑各的模型；glm 那个压着两条活（到缺省上限 2）。 */
+  function makeTwoPoolState(): WorldState {
+    return {
+      activeInstanceId: INSTANCE,
+      characters: [
+        character('ch_glm', '照野', 'openclaw', 'newapi/glm-5.4'),
+        character('ch_qwen', '砌墨', 'openclaw', 'newapi/qwen4-35b-a3b'),
+      ],
+      detectedAgents: [
+        {
+          kind: 'openclaw',
+          tier: 'T1',
+          installed: true,
+          status: 'installed',
+          version: '1',
+          path: '/usr/bin/openclaw',
+        },
+      ],
+      units: [unit('unit_glm', '照野', 'ch_glm'), unit('unit_qwen', '砌墨', 'ch_qwen')],
+      tasks: [task('task_1', 'ch_glm', 'queued'), task('task_2', 'ch_glm', 'running')],
+      missions: [],
+    } as unknown as WorldState;
+  }
+
+  /** 生产同款接线：共享解析器出「角色 id ⇒ 池」⇒ 均衡事实按角色 id 取池。 */
+  function factsOf(state: WorldState): UnitBalanceFact[] {
+    const pools = resolveCharacterPools({
+      records: RECORDS,
+      characters: (state.characters ?? []).map((item) => ({
+        id: item.id,
+        agentKind: item.agentKind ?? null,
+        model: item.model ?? null,
+      })),
+      poolOrder: POLICY.priority.default,
+    });
+    return unitBalanceFacts(state, pools);
+  }
+
+  it('unitBalanceFacts：池标注按**角色 id** 查 ⇒ 同通道的两个角色池各不相同', () => {
+    const facts = factsOf(makeTwoPoolState());
+    expect(facts.find((fact) => fact.id === 'ch_glm')?.pool).toBe('glm');
+    expect(facts.find((fact) => fact.id === 'ch_qwen')?.pool).toBe('qwen');
+  });
+
+  it('选路不串池：点名的角色到上限 ⇒ 挪到**另一个池**的那个角色（不是同池串行）', () => {
+    const facts = factsOf(makeTwoPoolState());
+    const decision = chooseSpreadUnit({
+      facts,
+      targetId: 'ch_glm',
+      limit: 2,
+      policy: POLICY,
+    });
+    expect(decision?.to).toBe('ch_qwen');
+    expect(decision?.reason).toBe('other_pool');
+  });
+
+  it('没绑模型的角色 ⇒ 回退折叠（该通道下池序最靠前那条记录的池）', () => {
+    const state = makeTwoPoolState();
+    state.characters = [
+      character('ch_unbound', '负暄', 'openclaw'),
+      ...(state.characters ?? []),
+    ] as unknown as WorldState['characters'];
+    const facts = factsOf(state);
+    // 池序 ['qwen','glm'] ⇒ 回退折叠取 qwen（绑定模型的那条记录也在 qwen 池，一致）。
+    expect(facts.find((fact) => fact.id === 'ch_unbound')?.pool).toBe('qwen');
+  });
+
+  it('变异抽检：只改登记表一行（qwen 记录 pool → glm）⇒ 泵面读到的池归属**跟着翻**（登记表是唯一事实源）', () => {
+    // 基准：生产同款接线（resolveCharacterPools → unitBalanceFacts）下，砌墨落 qwen 池。
+    expect(factsOf(makeTwoPoolState()).find((fact) => fact.id === 'ch_qwen')?.pool).toBe('qwen');
+
+    // 变异：只改那一行登记（qwen 记录 pool: qwen → glm），角色绑定 / 池序 / 世界态全不动
+    //   ⇒ 同一条生产接线下，砌墨的池归属翻成 glm。
+    //   为什么这就证明了「同源」：泵面（本文件的接线）与改道面（task-service 的改道候选）
+    //   吃的是**同一个解析器** resolveCharacterPools / resolveCharacterPool + **同一份登记表**
+    //   —— 登记表上这一行变了，两面对同一个角色解析出的池必然同时变，
+    //   不存在「改了登记 routing 不动」的第二套映射。
+    const mutated: readonly CapabilityRecord[] = [
+      RECORDS[0] as CapabilityRecord,
+      { ...RECORDS[1], pool: 'glm' } as CapabilityRecord,
+    ];
+    const pools = resolveCharacterPools({
+      records: mutated,
+      characters: (makeTwoPoolState().characters ?? []).map((item) => ({
+        id: item.id,
+        agentKind: item.agentKind ?? null,
+        model: item.model ?? null,
+      })),
+      poolOrder: POLICY.priority.default,
+    });
+    const facts = unitBalanceFacts(makeTwoPoolState(), pools);
+    expect(facts.find((fact) => fact.id === 'ch_qwen')?.pool).toBe('glm');
+    // 对照组：绑 glm 模型的照野不受这一行影响（仍按自己的记录落 glm 池）。
+    expect(facts.find((fact) => fact.id === 'ch_glm')?.pool).toBe('glm');
   });
 });
