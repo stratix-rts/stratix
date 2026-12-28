@@ -174,7 +174,7 @@ const QUESTION_ARGS = { taskId: TASK, question: '用哪个分支？', blocking: 
 // ============================================================================
 
 describe('worker 协议：登记与 inputSchema（契约面）', () => {
-  it('三件都在 B04 段末尾（位次 29.9 / 29.91 / 29.92，排在 heartbeat 之后；其后只有 C08 / E15 / W4、相机域、vision 域、eval 域与 release 域两件的追加）；都是写工具、task 域', () => {
+  it('三件都在 B04 段末尾（位次 29.9 / 29.91 / 29.92，排在 heartbeat 之后、review_submit 之前；其后只有 C08 / E15 / W4、相机域、vision 域、eval 域、release 域两件、escalate 一件、team 域三件与 S2a 四域 + S2b 七域 + S2c 七域共十四件域工具的追加）；都是写工具、task 域', () => {
     const names = DEFAULT_MCP_TOOLS.map((tool) => tool.name);
     // mission_1796679285548_11 首批在清单末尾追加了相机四件（排序位 30–30.3），task_1797212020026_48 再追加 vision 一件（31），
     //   task_1797248612698_26 再追加 eval 确认一件（32），task_1797332795253_52 再追加编排原语四件
@@ -184,15 +184,15 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     //   task_1798433676158_24 再在清单末位追加 S2a 四域工具（stratix_mission / stratix_task / stratix_pipeline / stratix_goal，
     //   排序位 37 / 37.1 / 37.2 / 37.3）⇒ 收尾段再往后挪四位，段内相对次序不变；
     //   task_1798435694482_36 再在清单末位追加 S2b 七域工具（stratix_session / stratix_driver / stratix_delivery /
-    //   stratix_release / stratix_executor / stratix_dispatch / stratix_program，排序位 37.4–37.91）⇒ 收尾段再往后挪七位。
-    //   排序位 37 / 37.1 / 37.2 / 37.3）⇒ 收尾段再往后挪四位，段内相对次序不变。
-    //   task_1798436504035_39 再追加 S2c 七域工具（38–38.6）⇒ 再后移七位。
-    expect(names.slice(-34)).toEqual([
-      'stratix_task_heartbeat',
-      'stratix_task_complete',
-      'stratix_task_fail',
-      'stratix_task_question',
-      'stratix_review_submit', // §2.37（SAC C08）：排在提问之后，同为 worker 协议的收尾段
+    //   stratix_release / stratix_executor / stratix_dispatch / stratix_program，排序位 37.4–37.91）⇒ 收尾段再往后挪七位；
+    //   task_1798436504035_39 再追加 S2c 七域工具（38–38.6）⇒ 再后移七位（S2M 合并后清单末位共 14 件域工具）。
+    //   B04 五件的段内相对次序不变：heartbeat → complete → fail → question → review_submit。
+    expect(names.slice(-41)).toEqual([
+      'stratix_task_heartbeat', //    §2.31：B04 段头
+      'stratix_task_complete', //    §2.32（位次 29.9）
+      'stratix_task_fail', //        §2.33（位次 29.91）
+      'stratix_task_question', //    §2.34（位次 29.92）
+      'stratix_review_submit', // §2.37（SAC C08）：排在提问之后，同为 worker 协议的收尾段（位次 29.93）
       'stratix_goal_get', //     §2.38–§2.40（SAC E15）：按排序位 29.94–29.96 追加在收尾段之后
       'stratix_goal_propose',
       'stratix_goal_advance',

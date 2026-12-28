@@ -200,7 +200,7 @@ async function listToolSchemas(server: McpServer): Promise<Array<{ name: string;
   return response.result.tools;
 }
 
-/** S2a 四域（本文件的钉子只盯这四件；S2b 七域见 domain-tools-s2b.test.ts）。 */
+/** S2a 四域（本文件的钉子只盯这四件；S2b 七域见 domain-tools-s2b.test.ts，S2c 七域见 domain-tools-s2c.test.ts）。 */
 const S2A_DOMAIN_NAMES = ['stratix_mission', 'stratix_task', 'stratix_pipeline', 'stratix_goal'];
 const S2B_DOMAIN_NAMES = [
   'stratix_session', 'stratix_driver', 'stratix_delivery', 'stratix_release',
@@ -211,21 +211,19 @@ const S2C_DOMAIN_NAMES = [
   'stratix_governance', 'stratix_vision', 'stratix_label',
 ];
 const DOMAIN_NAMES = [...S2A_DOMAIN_NAMES, ...S2B_DOMAIN_NAMES, ...S2C_DOMAIN_NAMES];
-
-describe('S2a 域工具 · 可见面（tools/list）', () => {
-  it('主面 tools/list 看得见四域工具，位次在 S2b 七域之前；既有 87 件（DEFAULT 80 + 管线 3 + 执行体上架 2 + …）的相对次序不动', async () => {
-const S2A_DOMAIN_NAMES = ['stratix_mission', 'stratix_task', 'stratix_pipeline', 'stratix_goal'];
+/** S2a 四域的路由切片：本文件的 action 对齐 / 守卫遍历只盯这四域（S2b / S2c 各有详测文件）。 */
 const S2A_DOMAIN_ROUTES = Object.fromEntries(
   S2A_DOMAIN_NAMES.map((name) => [name, DOMAIN_ROUTES_BY_TOOL[name]]),
 );
 
 describe('S2a 域工具 · 可见面（tools/list）', () => {
-  it('主面 tools/list 看得见全部域工具，位次在清单末位且既有 86 件（DEFAULT 83 + 管线 3）的相对次序不动', async () => {
+  it('主面 tools/list 看得见全部域工具，位次在清单末位且既有 88 件（DEFAULT 83 旧面 + 管线 3 + 执行体上架 2）的相对次序不动', async () => {
     const names = await listToolNames(sharedServer);
     const legacyNames = buildToolRegistry(LEGACY_REGISTRY_SPECS.filter((tool) => !DOMAIN_NAMES.includes(tool.name))).listTools().map((tool) => tool.name);
     expect(names.slice(0, legacyNames.length)).toEqual(legacyNames);
     expect(names.slice(legacyNames.length)).toEqual(DOMAIN_NAMES);
-    expect(names).toHaveLength(87 + S2B_DOMAIN_NAMES.length + S2C_DOMAIN_NAMES.length);
+    // S2M 合并后：DEFAULT 101 = 83 旧面 + 18 域工具；组合根另装管线 3 + 执行体上架 2 ⇒ tools/list = 106。
+    expect(names).toHaveLength(83 + 5 + DOMAIN_NAMES.length);
   });
 
   it('副驾白名单含全部域工具；worker 白名单一件都不含（worker 永不接触编排面域工具）', async () => {
@@ -243,6 +241,7 @@ describe('S2a 域工具 · 可见面（tools/list）', () => {
     expect(DEFAULT_MCP_TOOLS.length).toBe(101);
     expect(DOMAIN_MCP_TOOLS.map((tool) => tool.name)).toEqual([...S2A_DOMAIN_NAMES, ...S2B_DOMAIN_NAMES, ...S2C_DOMAIN_NAMES]);
     expect(Object.keys(DOMAIN_ROUTES_BY_TOOL)).toEqual([...S2A_DOMAIN_NAMES, ...S2B_DOMAIN_NAMES, ...S2C_DOMAIN_NAMES]);
+  });
 });
 
 describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
@@ -321,7 +320,9 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
         claimed.set(legacy.name, owner);
       }
     }
-    expect(claimed.size).toBe(55);
+    // S2a 四域的认领总数：mission 14 + task 16 + pipeline 3 + goal 3 = 36
+    //   （S2b 十九件与 S2c 十九件的认领各自由 domain-tools-s2b / -s2c 详测文件守卫）。
+    expect(claimed.size).toBe(36);
   });
 });
 
