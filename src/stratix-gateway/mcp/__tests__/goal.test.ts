@@ -16,6 +16,7 @@ import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from '../server';
 import { GOAL_MCP_TOOLS } from '../tools/goal';
 import type {
   GoalAdvanceOutcome,
+  GoalCloseOutcome,
   GoalDescribeOutcome,
   GoalProposeOutcome,
   GoalServiceFailure,
@@ -31,6 +32,7 @@ interface StubCalls {
   readonly describe: readonly string[];
   readonly propose: ReadonlyArray<{ taskId: string; proposedText: string; rationale: string | null }>;
   readonly advance: ReadonlyArray<{ taskId: string; refs: { gateResultRef?: string | null; reviewVerdictRef?: string | null } }>;
+  readonly close: ReadonlyArray<{ taskId: string; summary: string | null }>;
 }
 
 /** goal 服务替身：记录入参，按调用序回给定结果面。 */
@@ -38,13 +40,15 @@ function stubGoalService(options: {
   describe?: GoalDescribeOutcome | GoalServiceFailure;
   propose?: GoalProposeOutcome | GoalServiceFailure;
   advance?: GoalAdvanceOutcome | GoalServiceFailure;
+  close?: GoalCloseOutcome | GoalServiceFailure;
 } = {}): GoalMcpPort & { readonly calls: StubCalls } {
   // 记录口要可 push；回执面（StubCalls）是 readonly —— 可变数组赋给 readonly 字段是协变合法的。
   const describe: string[] = [];
   const propose: Array<{ taskId: string; proposedText: string; rationale: string | null }> = [];
   const advance: Array<{ taskId: string; refs: { gateResultRef?: string | null; reviewVerdictRef?: string | null } }> = [];
+  const close: Array<{ taskId: string; summary: string | null }> = [];
   return {
-    calls: { describe, propose, advance },
+    calls: { describe, propose, advance, close },
     describeGoal: async (taskId) => {
       describe.push(taskId);
       return (
@@ -82,6 +86,24 @@ function stubGoalService(options: {
           goal: { text: '收窄范围', version: 3, phase: 'climbing', maxRounds: 5, round: 2, bestScore: 57 },
         }
       );
+    },
+    closeGoal: async (taskId, summary) => {
+      close.push({ taskId, summary: summary ?? null });
+      const closed: GoalCloseOutcome = {
+        ok: true,
+        taskId,
+        summary: summary ?? null,
+        goal: {
+          text: '把门禁跑绿',
+          version: 2,
+          phase: 'aborted',
+          maxRounds: 5,
+          round: 1,
+          bestScore: 60,
+          ...(summary ? { closeSummary: summary } : {}),
+        },
+      };
+      return options.close ?? closed;
     },
   };
 }

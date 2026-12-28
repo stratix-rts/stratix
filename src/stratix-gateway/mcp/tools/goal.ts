@@ -52,6 +52,7 @@ function goalViewOf(goal: {
   readonly round: number;
   readonly bestScore: number | null;
   readonly trailFile?: string;
+  readonly closeSummary?: string;
 }): Record<string, unknown> {
   return {
     text: goal.text,
@@ -61,6 +62,7 @@ function goalViewOf(goal: {
     round: goal.round,
     best_score: goal.bestScore,
     ...(goal.trailFile !== undefined ? { trail_file: goal.trailFile } : {}),
+    ...(goal.closeSummary !== undefined ? { close_summary: goal.closeSummary } : {}),
   };
 }
 
@@ -241,3 +243,72 @@ export const goalAdvanceTool: ToolSpec = {
 
 /** 供 server.ts 的注册清单与 copilot.ts 的白名单引用（保持单一事实源）。 */
 export const GOAL_MCP_TOOLS: readonly ToolSpec[] = [goalGetTool, goalProposeTool, goalAdvanceTool];
+
+/**
+ * `stratix_goal_close`（@since task_1798476695694_22 · S3 T4 §6 组 6）—— **外部显式关单**：
+ * 爬山立刻收场（goal.phase → aborted），goal.text 归位任务指令原文，被关掉的改写方向进
+ * close_summary 存档（goal 快照可查）。关单后 propose / advance / 泵自动推进全被
+ * goal_not_climbing 拒（既有闸，零新增裁决）。
+ *
+ * why 落 aborted 而不是新词 closed：GoalPhase 词表（climbing / converged / stalled / aborted）
+ * 是 core 冻结契约（取值域门禁测试 + programs.goal_phase CHECK 同构约束都钉它），本单合同
+ * 未获 core 扩域（合同回执 missing_paths 点名）⇒ 不立假相位 —— 「外部显式关单」与「爬山被
+ * 外部取消」共占 aborted（泵的失败轮 aborted 不带 close_summary，两种来源读快照可分）。
+ *
+ * why 只对 climbing 生效：终态 goal（converged / stalled / aborted）各有各的收口，关单是
+ * 「把还在爬的单收掉」—— 对已收口的单重复关单是 goal_not_climbing（幂等拒绝，不报成功）。
+ */
+export const goalCloseTool: ToolSpec = {
+  name: 'stratix_goal_close',
+  domain: 'goal',
+  verb: 'close',
+  order: 29.97,
+  description: [
+    'goal 显式关单：把一条还在爬山（climbing）的 goal 立刻收场 —— 相位落 aborted（既有终态词，不新增相位词），',
+    'goal 文本归位任务指令原文，被关掉的改写方向存进 close_summary（goal_get 可查），轨迹追加一条 score=0 / accepted=false 的关单行。',
+    '关单后这条 goal 不再进爬山循环：propose / advance / 泵自动推进都会被 goal_not_climbing 拒。',
+    '何时用：目标被砍掉 / 换思路 / 任务要提前收口，不打算让这条 goal 爬完。',
+    '何时不用：goal 已经收敛或触顶（converged / stalled / aborted）—— 它已经收场了，重复关单会被拒；',
+    '只想暂停 —— goal 没有「暂停」语义，关单是不可逆收场（文本已归档，不会丢）。',
+    '边界：只认 climbing；summary 可选（建议写一句为什么关 —— 它会进轨迹行与 close_summary）。',
+    '错误：goal_not_found（不可重试）/ goal_not_climbing（不可重试）/ internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: {
+        type: 'string',
+        minLength: 1,
+        description: '任务 id（goal 相位为 climbing 的那一条）。',
+      },
+      summary: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 2000,
+        description:
+          '关单理由（一句话，可选）：进轨迹行（verdict）与 goal.close_summary 存档 —— 事后可追「为什么没爬完就关了」。',
+      },
+    },
+    required: ['task_id'],
+    additionalProperties: false,
+  },
+  errors: ['goal_not_found', 'goal_not_climbing', 'internal_error'],
+  readOnly: false,
+  handler: async (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const summary = optionalString(args, 'summary');
+    const service = requireGoalService(host);
+    const outcome = await service.closeGoal(taskId, summary ?? null);
+    if (!outcome.ok) throwGoalFailure(outcome);
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: outcome.taskId,
+        action: 'closed',
+        summary: outcome.summary,
+        goal: goalViewOf(outcome.goal),
+        poll: { tool: 'stratix_goal', args: { action: 'get', task_id: outcome.taskId } },
+      },
+    });
+  },
+};

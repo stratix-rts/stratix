@@ -90,6 +90,16 @@ export interface GoalAdvanceOutcome {
   readonly goal: TaskGoal;
 }
 
+/** goal_close 的回执：关单后的 goal 快照 + 归档文本（回显给调用方对账）。 */
+export interface GoalCloseOutcome {
+  readonly ok: true;
+  readonly taskId: string;
+  /** 关单理由（trim 后；没给 ⇒ null —— 轨迹行的 verdict 同样落 null）。 */
+  readonly summary: string | null;
+  /** 关单后的 goal（phase=aborted；text=挂载原文；closeSummary=归档的改写方向）。 */
+  readonly goal: TaskGoal;
+}
+
 /** 服务失败的三个码（MCP-SPEC 附录 A 同名）：任务不存在 / 没有 goal ⇒ not_found；非 climbing ⇒ not_climbing。 */
 export type GoalServiceFailure =
   | { readonly ok: false; readonly code: 'goal_not_found'; readonly message: string }
@@ -151,6 +161,15 @@ export interface GoalService {
     taskId: string,
     refs?: { readonly gateResultRef?: string | null; readonly reviewVerdictRef?: string | null },
   ): Promise<GoalAdvanceOutcome | GoalServiceFailure>;
+  /**
+   * goal_close（@since task_1798476695694_22 · S3 T4 §6 组 6）：**外部显式关单** ——
+   * 爬山立刻收场，goal.phase 落**既有** aborted（GOAL_PHASES 词表本单不动 —— 合同回执
+   * missing_paths 点名 src/core，词表扩值过不了取值域门禁），goal.text **归位任务指令原文**
+   * （被关掉的改写方向进 closeSummary 存档，不丢），轨迹追加一行 score=0/accepted=false，
+   * 发既有 goal_aborted 事件。closed 之后：propose / advance / 泵全被 `goal_not_climbing` 拒
+   * （aborted 不是 climbing，既有闸零改动生效）。
+   */
+  closeGoal(taskId: string, summary?: string | null): Promise<GoalCloseOutcome | GoalServiceFailure>;
   /** 泵 sink（组合根把它挂进 task-service / review-service 的 deps）。 */
   pumpHooks: GoalPumpHooks;
   /** 退订总线（进程收尾用）。 */
@@ -435,6 +454,56 @@ export function createGoalService(deps: GoalServiceDeps): GoalService {
         reviewVerdict: verdict,
         verdictLabel: verdict?.decision ?? null,
       });
+    },
+
+    closeGoal: async (taskId, summary) => {
+      const task = findTask(taskId);
+      if (!task || task.goal === undefined) {
+        return { ok: false, code: 'goal_not_found', message: `任务 ${taskId} 不存在或没有 goal` };
+      }
+      const current = task.goal;
+      if (current.phase !== 'climbing') {
+        return {
+          ok: false,
+          code: 'goal_not_climbing',
+          message: `任务 ${taskId} 的 goal 已不在爬山（phase=${current.phase}），关单只对在爬的 goal 生效`,
+          phase: current.phase,
+        };
+      }
+      const trimmed = typeof summary === 'string' ? summary.trim() : '';
+      const archive = trimmed.length > 0
+        ? Array.from(trimmed).slice(0, MAX_GOAL_RATIONALE_LEN).join('')
+        : null;
+      // 关单 = 爬山立刻收场：phase 落**既有** aborted（词表不动，见接口注释）；goal.text 归位
+      //   任务指令原文（advance 采纳过的改写不再代表方向），被关掉的改写进 closeSummary 存档；
+      //   轮次 / 最优分原样保留（爬过几轮是事实，不因关单清零）。
+      const closed: TaskGoal = {
+        ...current,
+        text: task.prompt,
+        phase: 'aborted',
+        ...(archive !== null ? { closeSummary: archive } : {}),
+      };
+      const updated = writeGoal(taskId, closed);
+      if (!updated) {
+        return { ok: false, code: 'goal_not_found', message: `任务 ${taskId} 在关单写面时消失了` };
+      }
+      const at = now();
+      const line: GoalTrailLine = {
+        round: closed.round,
+        goalVersion: closed.version,
+        score: 0,
+        verdict: archive,
+        accepted: false,
+        at,
+      };
+      const trailFile = trailPathOf(taskId, closed);
+      void appendTrail(trailFile, encodeGoalTrailLine(line)).catch((error: unknown) =>
+        logger(`[goal] ${taskId} 关单轨迹落盘失败（${trailFile}）：${describeError(error)}`)
+      );
+      emitGoalEvent(taskId, closed, 'aborted', 0, task.prompt);
+      proposals.delete(taskId);
+      logger(`[goal] ${taskId} goal 已关单（aborted${archive === null ? '' : `，理由：${archive.slice(0, 60)}`}）`);
+      return { ok: true, taskId, summary: archive, goal: closed };
     },
 
     pumpHooks: {

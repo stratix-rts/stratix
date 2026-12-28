@@ -274,6 +274,8 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     stratix_mission: [
       'create', 'confirm', 'decompose', 'dualtrack', 'synthesize', 'status', 'update', 'checkpoint',
       'ready', 'complete', 'halt', 'reopen', 'withdraw', 'cancel',
+      // S3 T4（task_1798476695694_22 · §6 组 5）：resume / events 进枚举（路由目标 = 新实现件）。
+      'resume', 'events',
     ],
     stratix_task: [
       'enqueue', 'assign', 'status', 'list', 'result', 'events', 'wait', 'approve', 'reject', 'steer',
@@ -282,9 +284,11 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       // S3 T3（task_1798470703170_16 · §6 组 9/10）：verify 证据裁决 / dispatch 批量承接派发进枚举
       //   （路由目标 = 新实现件 stratix_task_verify / stratix_task_dispatch；追加在路由表尾，键序同表）。
       'verify', 'dispatch',
+      // S3 T4（task_1798476695694_22 · §6 组 7）：hold / resume 进枚举（路由目标 = 新实现件）。
+      'hold', 'resume',
     ],
     stratix_pipeline: ['create', 'query', 'advance'],
-    stratix_goal: ['propose', 'advance', 'get', 'link'],
+    stratix_goal: ['propose', 'advance', 'get', 'link', 'close'],
   };
   const SPEC_2_2_ACTIONS: Readonly<Record<string, readonly string[]>> = {
     stratix_mission: [
@@ -294,7 +298,7 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     stratix_task: [
       'enqueue', 'assign', 'status', 'list', 'result', 'events', 'wait', 'approve', 'reject', 'cancel',
       'fail', 'steer', 'checkpoint', 'attach_link', 'question', 'discard_delivery', 'reopen', 'update',
-      'verify', 'get', 'retry', 'hold', 'dispatch',
+      'verify', 'get', 'retry', 'hold', 'resume', 'dispatch',
       // task.log 在设计 §2.3（读路径补齐 G9「worker 进度不可见」），不在 §2.2 的 action 行 —— 按 §2.3 收。
       'log',
     ],
@@ -319,12 +323,8 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       for (const action of actions) expect(inSpec.has(action) || folded.has(action)).toBe(true);
       // §2.2 里有、本批没收的 = 旧面没有对应工具（下面逐条点名，防漏）。
       const missing = SPEC_2_2_ACTIONS[name].filter((action) => !actions.includes(action));
-      expect(missing).toEqual(
-        name === 'stratix_mission' ? ['resume', 'events']
-          // S3 T3 后只剩 hold（held 态裁决面在 core，§2.1 注记 —— 不造恒败 action）。
-          : name === 'stratix_task' ? ['hold']
-            : name === 'stratix_goal' ? ['close'] : [],
-      );
+      // S3 T4（task_1798476695694_22）后四域 §2.2 清单全部收齐 —— 缺列恒空数组。
+      expect(missing).toEqual([]);
     }
   });
 
@@ -341,6 +341,8 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
         if (S3_NEW_CAPABILITY_ROUTE_TARGETS.has(legacy.name)) {
           // S3 T1（task_1798458602204_9）：新增能力的路由目标是新增实现件 —— 不注册成独立工具（tools/list 工具数不变），
           //   但它自己得是一件自洽的 ToolSpec：domain/verb 与「域工具.action」逐字对得上。
+          //   goal 域例外沿族例（goal_get_s3 / goal_link 既有件 domain:'goal'；goal_close 同族 'goal'）——
+          //   goal_* 三件旧面工具是 domain:'task'（注册矩阵的既有事实，tools/list 面逐字不动）。
           expect(legacyNames.has(legacy.name)).toBe(false);
           expect(legacy.domain).toBe(name.replace(/^stratix_/, ''));
           expect(legacy.verb).toBe(action);
@@ -357,12 +359,15 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     //   S3 T2（task_1798466215231_11）再加三件新成名（retry / log / link）⇒ 43；
     //   assign / pipeline.query / pipeline.advance / goal.get 四件是**增强件换位**（同名替换，认领数不变）。
     // S3 T3（task_1798470703170_16）再加两件新成名（verify / dispatch）⇒ 45。
-    expect(claimed.size).toBe(45);
+    // S3 T4（task_1798476695694_22）再加五件新成名（mission.resume / events、task.hold / resume、goal.close）⇒ 50。
+    expect(claimed.size).toBe(50);
     expect([...claimed.keys()].filter((toolName) => S3_NEW_CAPABILITY_ROUTE_TARGETS.has(toolName))).toEqual([
+      'stratix_mission_resume', 'stratix_mission_events',
       'stratix_task_assign_s3', 'stratix_task_checkpoint', 'stratix_task_reopen', 'stratix_task_update', 'stratix_task_get',
       'stratix_task_retry', 'stratix_task_log', 'stratix_task_verify', 'stratix_task_dispatch',
+      'stratix_task_hold', 'stratix_task_hold_resume',
       'stratix_pipeline_query_s3', 'stratix_pipeline_advance_s3',
-      'stratix_goal_get_s3', 'stratix_goal_link',
+      'stratix_goal_get_s3', 'stratix_goal_link', 'stratix_goal_close',
     ]);
   });
 });
@@ -580,7 +585,7 @@ describe('S2a 域工具 · 作用域与 v3 信封', () => {
   it('v3 信封：域工具按本次 action 桥接具名主键（mission.create → missionId）；注册项 verb 是整张清单不直接当动词', () => {
     const mission = buildToolRegistry(LEGACY_REGISTRY_SPECS).getTool('stratix_mission');
     expect(resolveV3DomainAction(mission ?? {})).toBe(
-      'mission.create/confirm/decompose/dualtrack/synthesize/status/update/checkpoint/ready/complete/halt/reopen/withdraw/cancel',
+      'mission.create/confirm/decompose/dualtrack/synthesize/status/update/checkpoint/ready/complete/halt/reopen/withdraw/cancel/resume/events',
     );
     expect(domainActionOfCall(mission ?? { name: '', domain: '' }, { action: 'create' })).toBe('mission.create');
     expect(domainActionOfCall(mission ?? { name: '', domain: '' }, {})).toBeNull();

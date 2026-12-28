@@ -453,8 +453,9 @@ describe('S2b 域工具 · action 清单与 §2.2 对齐口径', () => {
     // S2M 合并后 18 域全集：S2a 36 + S2b 19 + S2c 19 = 74 个 action，认领互不重复（label.define 也在内）；
     //   S3 T1 给 stratix_task 加四件自成一件 ⇒ 78；S3 T2（task_1798466215231_11）再加三件新成名
     //   （task.retry / log / goal.link）⇒ 81（assign / pipeline.query / pipeline.advance / goal.get 四件增强件换位，数量不变）；
-    //   S3 T3（task_1798470703170_16）再加两件新成名（task.verify / dispatch）⇒ 83。
-    expect(claimed.size).toBe(83);
+    //   S3 T3（task_1798470703170_16）再加两件新成名（task.verify / dispatch）⇒ 83；
+    //   S3 T4（task_1798476695694_22）再加五件新成名（mission.resume / events、task.hold / resume、goal.close）⇒ 88。
+    expect(claimed.size).toBe(88);
     for (const name of S2B_NAMES) expect(claimed.size).toBeGreaterThan(0);
     const s2bClaimed = [...claimed.values()].filter((owner) => (S2B_NAMES as readonly string[]).some((n) => owner.startsWith(`${n}.`)));
     expect(s2bClaimed).toHaveLength(19);

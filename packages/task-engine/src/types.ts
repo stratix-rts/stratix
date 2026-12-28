@@ -113,6 +113,7 @@ export const MISSION_PHASES = [
   'pending',
   'confirmed',
   'running',
+  'halted',
   'awaiting_review',
   'done',
   'cancelled',
@@ -195,6 +196,30 @@ export interface MissionView {
   readonly automaticReassignCount?: number;
   readonly automaticReassignLimit?: number;
   readonly manualReviewReason?: 'automatic-reassign-limit';
+  /**
+   * 编组挂起留痕（§6 连坐表口径：「halt → 在跑 task 会话 interrupt → held（留现场）」，挂起
+   * 可逆 —— resume 回原相位）。**只挂起编组自己**：挂载的角色任务不跟着改相位（照 core 口径
+   * 「叫停不停挂载任务」），级联 interrupt 由编排面（MCP 工具层）读快照逐条投递，不进相位机。
+   *
+   * why 可选字段（缺省 = 无键）：与 supersededBy / manualReviewReason 同一口径 —— 不挂起就
+   *   不带键，老快照 / 老回执逐字不变，序列化面零回归。
+   *
+   * @since task_1798476695694_22（S3 T4 · §6 组 5 mission.halt/resume）。
+   */
+  readonly haltedAt?: number;
+  /**
+   * halt 入场的**自动恢复策略**（§2.2 halt{maxWaitSec?,onTimeout?}）：maxWaitSec 秒内没有
+   * 显式 resume ⇒ 按 onTimeout 裁决。缺省（不带键）= 没有自动恢复策略（只等人显式 resume
+   * —— 保守口径：治理文档没有现成拍板，宁可少自动动作）。裁决函数 = missionHaltTimeoutDecision。
+   */
+  readonly haltPolicy?: {
+    /** 最长挂起等待（秒）；到点即按 onTimeout 裁决。正整数。 */
+    readonly maxWaitSec: number;
+    /** 超时动作：本批只实现 `resume`（自动恢复）；`cancel` 留位（本批不裁决，进则拒收）。 */
+    readonly onTimeout: 'resume' | 'cancel';
+  };
+  /** 挂起前的相位（resume 的回退落点；挂起写面保证只在 confirmed/running/awaiting_review 上挂起）。 */
+  readonly haltedFrom?: MissionPhase;
 }
 
 export type ConfirmDecision = 'accept' | 'reject';
@@ -528,6 +553,33 @@ export interface CharacterTask {
    * 只追加不改写，最多留 MAX_TASK_REOPEN_HISTORY 环；缺省 = 从未重开。
    */
   readonly reopenHistory?: readonly TaskReopenRecord[];
+  /**
+   * 挂起留痕（@since task_1798476695694_22 · S3 T4 §6 组 7 task.hold / resume）。
+   *
+   * ⚠️ **不是新相位**：TaskStatus 六值联合是冻结契约（src/core 的取值域测试钉它、SQLite
+   *   CHECK 词表与镜像库 DDL 同构约束）⇒ 本单**不动相位机词表**，挂起是「status 原值不动 +
+   *   这份可选留痕」—— resume 回原态 = 清掉这份键。挂起中的任务对派发泵是**冻结**的
+   *   （§6 连坐表：halt → 在跑 task 冻结不派；resume 解冻可派），冻结的裁决面在编排面
+   *   （认领 / 派发读 hold 在位与否），相位机不为它开第六态。
+   *
+   * 缺省 = 无键（从未挂起；与其余可选字段同一口径，老快照 / 老回执逐字不变）。
+   */
+  readonly hold?: TaskHoldRecord;
+}
+
+/**
+ * 挂起留痕记录（{@link CharacterTask.hold} 的形状）：挂起时刻 / 原因 / 挂起前的相位 ——
+ * resume 按 {@link TaskHoldRecord.previousStatus} 原样回退（§2.1：resume 回原态）。
+ * previousStatus 只可能是三个在办值（queued / running / awaiting_approval —— hold 只认它们，
+ * completed → hold 按既有 illegal_transition 拒收，见 task-machine 的 hold 动作）。
+ */
+export interface TaskHoldRecord {
+  /** 挂起时刻（epoch ms）。 */
+  readonly heldAt: number;
+  /** 挂起原因（一句话）；调用方没带 ⇒ 缺省标注「调用方未携带」（不拒绝 —— 与取消审计同款）。 */
+  readonly reason?: string;
+  /** 挂起前的相位（resume 的回退落点）。 */
+  readonly previousStatus: 'queued' | 'running' | 'awaiting_approval';
 }
 
 // ============================================================================
@@ -825,6 +877,13 @@ export interface TaskGoal {
    * 缺省 = 没挂这个键，读写方按同一条缺省路径解析（路径规则只有一份，在消费方）。
    */
   readonly trailFile?: string;
+  /**
+   * 关单存档（@since task_1798476695694_22 · S3 T4 §6 组 6 goal.close）：外部显式关单
+   * （goal-service 的 closeGoal，落既有 aborted 相位 —— GOAL_PHASES 词表本单不动）那拍的
+   * 关单理由；爬到一半的 goal.text 已归位任务指令原文，被关掉的改写方向就记在这里。
+   * 缺省 = 无键（不是 close 关的 aborted —— 泵失败轮的 aborted 不带这个键，两种来源可分）。
+   */
+  readonly closeSummary?: string;
 }
 
 // ============================================================================

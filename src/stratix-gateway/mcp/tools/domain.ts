@@ -52,7 +52,7 @@ import { dispatchPolicyGetTool, dispatchPolicySetTool } from './dispatch-policy'
 import { driverClaimTool, driverStatusTool } from './driver';
 import { executorProbeTool } from './executor-probe';
 import { executorVerifyTool } from './executor-verify';
-import { GOAL_MCP_TOOLS } from './goal';
+import { GOAL_MCP_TOOLS, goalCloseTool } from './goal';
 import { goalGetS3Tool, goalLinkTool } from './goal-s3';
 import { characterCreateTool, characterEditTool } from './character';
 import { contextAppendTool, contextCompactTool, contextGetTool } from './context-file';
@@ -74,6 +74,7 @@ import {
   missionUpdateTool,
   missionWithdrawTool,
 } from './mission';
+import { missionEventsTool, missionResumeTool } from './mission-s3-t4';
 import { deliveryMergeTool, escalateReportTool, releaseDeployTool, taskEventsTool } from './orchestration';
 import { PIPELINE_MCP_TOOLS } from './pipeline';
 import { pipelineAdvanceS3Tool, pipelineQueryS3Tool } from './pipeline-s3';
@@ -96,6 +97,7 @@ import {
   taskWaitTool,
 } from './task';
 import { taskCheckpointTool, taskGetTool, taskReopenTool, taskUpdateTool } from './task-s3';
+import { taskHoldResumeTool, taskHoldTool } from './task-s3-t4';
 import { taskVerifyTool, taskDispatchTool } from './task-s3-t3';
 import { taskAssignS3Tool, taskLogTool, taskRetryTool } from './task-s3-t2';
 import { teamCreateTool } from './team';
@@ -136,6 +138,18 @@ export const S3_NEW_CAPABILITY_ROUTE_TARGETS: ReadonlySet<string> = new Set([
   // S3 T3（task_1798470703170_16 · §6 组 9/10）：task.verify / task.dispatch 两件新增实现件。
   'stratix_task_verify',
   'stratix_task_dispatch',
+  // S3 T4（task_1798476695694_22 · §6 组 6）：goal.close 显式关单（新增件；相位落既有 aborted，
+  //   不立假相位 —— GoalPhase 词表本单不动，见 goal.ts 的 goalCloseTool 注释）。
+  'stratix_goal_close',
+  // S3 T4（task_1798476695694_22 · §6 组 5）：mission.resume / mission.events 两件新增实现件
+  //   （tools/mission-s3-t4.ts）—— resume 是 halt 增强挂起（suspend → halted）的配对恢复；
+  //   旧 halt 工具与路由逐字不动。
+  'stratix_mission_resume',
+  'stratix_mission_events',
+  // S3 T4（task_1798476695694_22 · §6 组 7）：task.hold / task.resume 两件新增实现件
+  //   （tools/task-s3-t4.ts）—— 挂起是「冻结在原相位 + 可清的账」，不是新相位词。
+  'stratix_task_hold',
+  'stratix_task_hold_resume',
 ]);
 type FixedLegacyArgs = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 
@@ -178,6 +192,11 @@ const MISSION_ROUTES: DomainRoutes = {
   reopen: missionReopenTool,
   withdraw: missionWithdrawTool,
   cancel: missionCancelTool,
+  // S3 T4（task_1798476695694_22 · §6 组 5）：resume / events 两件新增实现件（tools/mission-s3-t4.ts）。
+  //   halt 路由键不动：旧 halt 是独立注册工具（非终态 → cancelled 终态墓碑，不可逆）；
+  //   可逆挂起走 halt 增强（相位机 suspend → halted），resume 是它的配对恢复。
+  resume: missionResumeTool,
+  events: missionEventsTool,
 };
 
 const TASK_ROUTES: DomainRoutes = {
@@ -212,6 +231,11 @@ const TASK_ROUTES: DomainRoutes = {
   //   工具数不变）；hold 的 held 态裁决面在 core，仍不在本批（见 notes）。
   verify: taskVerifyTool,
   dispatch: taskDispatchTool,
+  // S3 T4（task_1798476695694_22 · §6 组 7）：hold / resume 两件新增实现件（tools/task-s3-t4.ts）——
+  //   挂起不是相位（status 原值不动 + hold 留痕，task_meta 落盘）；task 域 resume 路由键与
+  //   mission 域各表各键，零冲突。
+  hold: taskHoldTool,
+  resume: taskHoldResumeTool,
 };
 
 const PIPELINE_ROUTES: DomainRoutes = {
@@ -227,6 +251,9 @@ const GOAL_ROUTES: DomainRoutes = {
   // S3 T2（task_1798466215231_11 · §6 组 6）：get 增绑定读回（增强件委托旧面）、link 为新增件；close 不在本批。
   get: goalGetS3Tool,
   link: goalLinkTool,
+  // S3 T4（task_1798476695694_22 · §6 组 6）：close 显式关单（新增件；相位落既有 aborted，
+  //   不立假相位 —— GoalPhase 词表本单不动，见 goal.ts 的 goalCloseTool 注释）。
+  close: goalCloseTool,
 };
 
 /* ── S2b 第二批（task_1798435694482_36）：七域路由，键序 = 派单 / 设计 §2.2 的 action 序 ── */
@@ -614,10 +641,11 @@ export const stratixMissionTool: ToolSpec = createDomainTool({
   name: 'stratix_mission',
   domain: 'mission',
   order: 37,
-  headline: '编组任务（mission）是委托容器：建单 / 拆解 / 双轨 / 查改 / 确认 / 叫停 / 收尾 / 重开，一个入口按 action 选动作。',
+  headline: '编组任务（mission）是委托容器：建单 / 拆解 / 双轨 / 查改 / 确认 / 叫停 / 挂起恢复 / 挂起事件 / 收尾 / 重开，一个入口按 action 选动作。',
   routes: MISSION_ROUTES,
   notes: [
-    '相位流转与连坐语义见 docs/design/mcp-surface-final-spec.md §2.1（状态机）；本批只收旧面已有动作，resume / events 留给后续批（§6；resume 的配对语义裁决面在 core，见 §2.1 注记）。',
+    // S3 T4（task_1798476695694_22 · §6 组 5）：resume / events 已收口（原「留给后续批」注记退役）。
+    'resume = 可逆挂起的配对恢复（只认 halted 相位，回 haltedFrom 记下的原相位，级联解冻名下在办任务）；events = 挂起插曲读面（检查点里的叫停 / 恢复行，since 可选）—— 可逆挂起本身走 halt 增强挂起语义（相位机 suspend → halted，带 haltPolicy 自动恢复策略）；旧 halt（非终态 → cancelled 终态墓碑）语义逐字不动，两件事分得开。',
     // 组 2（§6 必含清单 · task_1798458602204_9）：编组状态机表 + runbook 四条，相位词全是 core 实况
     //   （surface-model.ts 单一源；设计词以「≙」映射行给出）。
     ...MISSION_STATE_MACHINE_LINES,
@@ -629,7 +657,7 @@ export const stratixTaskTool: ToolSpec = createDomainTool({
   name: 'stratix_task',
   domain: 'task',
   order: 37.1,
-  headline: '角色任务（task）是执行单元：入队 / 派定 / 查状态·结果·事件 / 等待 / 批准·驳回 / 追加指令 / 问进度 / 回填外链 / 废弃交付 / 撤单 / 报失败 / 提问 / 记检查点 / 重开 / 受控改单 / 读全文 / 证据裁决 / 批量承接派发，一个入口按 action 选动作。',
+  headline: '角色任务（task）是执行单元：入队 / 派定 / 查状态·结果·事件 / 等待 / 批准·驳回 / 追加指令 / 问进度 / 回填外链 / 废弃交付 / 撤单 / 报失败 / 提问 / 记检查点 / 重开 / 受控改单 / 读全文 / 证据裁决 / 批量承接派发 / 挂起 / 挂起恢复，一个入口按 action 选动作。',
   routes: TASK_ROUTES,
   notes: [
     'worker 运行时动词（认领 claim / 心跳 heartbeat / 显式交付 complete / 评审提交 review_submit）不在本工具 —— worker 走 CLI 自举层（设计 §3）；带作用域令牌调本工具按越界（task_scope_violation）拒收。',
@@ -641,7 +669,10 @@ export const stratixTaskTool: ToolSpec = createDomainTool({
     // 组 9/10（§6 必含清单 · task_1798470703170_16）：verify 证据裁决读面 + dispatch 批量承接派发。
     'verify = **证据裁决读面**（读结果信封里的现成门禁证据逐条对验收清单，回 passed / failed / no_evidence —— 零子进程，不重跑命令）；',
     'dispatch = **批量承接派发**（missionId + taskIds 逐条按旧任务合同重建派单，先全量预检零副作用，单项失败不中断整批，逐项回执 + counts）；',
-    'hold 不在本批：held 态裁决面在 core（§2.1 注记），本批不造恒败 action。',
+    // 组 7（§6 必含清单 · S3 T4 task_1798476695694_22）：hold / resume 已收口（原「held 态裁决面在
+    //   core、本批不造恒败 action」注记退役 —— 裁决面随 S3 T4 落进 task-engine 相位机）。
+    'hold = 挂起在办任务（queued / running / awaiting_approval）：**status 原值不动** + hold 留痕（held_at / previous_status / 原因，落 task_meta 存活重启）；终态不可挂，已挂起不重复挂；',
+    'resume = 挂起恢复（清 hold 账、状态回挂起前原值）；挂起是编排词不是第六态 —— 相位机与取值域的六值词表零改动。',
 
     // 组 2（§6 必含清单 · task_1798458602204_9）：任务状态机表 + 枚举表，相位词全是 core 实况
     //   （surface-model.ts 单一源；done≙completed 唯一不可逆终态，failed / cancelled 可 reopen）。
@@ -692,8 +723,12 @@ export const stratixGoalTool: ToolSpec = createDomainTool({
   routes: GOAL_ROUTES,
   notes: [
     '采纳权在状态机：提案只在下一轮严格更优时被采纳（version + 1）。',
-    // 组 6（§6 必含清单 · task_1798466215231_11）：link 已收（绑定台账），close 未收。
-    'link = goal ↔ 编组任务显式绑定（一任务一 goal、一 goal 可绑多编组；绑定台账落盘，get 读回 linked_mission_ids）；close 不在本批 —— core 的 GoalPhase 无 closed、closed 后拒 propose / advance 的裁决在 app 层 goal-service，语义裁决面在 core/app，不立假相位。',
+    // 组 6（§6 必含清单 · task_1798466215231_11 → task_1798476695694_22）：link / close 都已收。
+    'link = goal ↔ 编组任务显式绑定（一任务一 goal、一 goal 可绑多编组；绑定台账落盘，get 读回 linked_mission_ids）。',
+    // 组 6（S3 T4 · task_1798476695694_22）：close 显式关单 —— 相位落**既有** aborted（GoalPhase
+    //   词表不动，不立假相位）；goal.text 归位任务指令原文、改写方向进 close_summary；关单后
+    //   propose / advance / 泵自动推进全被 goal_not_climbing 拒（app 层 goal-service 裁决）。
+    'close = 显式关单（只认 climbing；summary 可选）：相位落 aborted（既有词），关单方向存档可查 —— 想放弃爬山就关，别等触顶。',
   ],
 });
 

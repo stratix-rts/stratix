@@ -13,8 +13,9 @@
  *   2. 绑不存在的实体 —— 任一侧不存在就拒（goal_not_found / mission_not_found），不记半截绑定；
  *   3. 无落盘目录还「绑」—— 目录是前置条件（不留内存-only 绑定）。
  *
- * 不在本件：goal.close（GoalPhase 无 closed、closed 后拒 propose/advance 的裁决在 app 层 goal-service ——
- *   语义裁决面在 core/app，本单合同只有 mcp/**；已走合同提问通道，未获扩域则不交付，不立假相位）。
+ * 不在本件：goal.close（@since task_1798476695694_22 · S3 T4 已收口）—— 新增件落在 tools/goal.ts
+ *   的 goalCloseTool（stratix_goal 域路由 close），裁决面在 app 层 goal-service 的 closeGoal；
+ *   相位落既有 aborted（GoalPhase 词表不动，不立假相位）。
  *
  * @since task_1798466215231_11（S3 T2 · mission_1798465007636_5）。
  */
@@ -152,8 +153,7 @@ export const goalGetS3Tool: ToolSpec = {
     ...goalGetTool.description.split('\n'),
     '联动读回（S3 T2 · 设计 §4.3）：回执多带 linked_mission_ids[]（这份 goal 显式绑定过的编组任务 id）与 linked_missions[]{mission_id, phase, title}；'
       + '没绑过 = 空数组（不是「没有 goal」）；编组已被挤出世界态时 phase / title 为 null，如实。',
-    '不在本批：close（收口）—— core 的 GoalPhase 只有 climbing / converged / stalled / aborted，没有 closed，'
-      + 'closed 后拒 propose / advance 的裁决也不在网关层；语义裁决面在 core/app，本单未获扩域 ⇒ 不立假相位，待后续单。',
+    '不在本批：close（收口）—— 已在 S3 T4 收口（stratix_goal 的 action=close，相位落既有 aborted，不立假相位）。',
   ].join('\n'),
   inputSchema: goalGetTool.inputSchema,
   errors: goalGetTool.errors,

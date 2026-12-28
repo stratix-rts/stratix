@@ -1565,6 +1565,23 @@ export async function startGatewayService(
   //   域工具回执带具名主键 + state（§2.0「写返回体」），旧 87 件的 {ok, data|error} 字节不动（金丝雀并存）。
   app.use('/mcp', createMcpHttpRouter(createMcpServer({ host: mcpHost, registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS]), v3Envelope: true, v3EnvelopeScope: 'domain' }), mcpRouterOptions));
 
+  // 挂起超时自动恢复的墙钟挂点（S3 T4 · task_1798476695694_22）：每 30s 一拍问
+  //   missionLifecycle.sweepHaltTimeouts —— haltPolicy.maxWaitSec 到点的 halted 编组按
+  //   策略（仅 onTimeout:'resume' 裁决，其余保守等待）走与 stratix_mission resume 同一条
+  //   写面（级联解冻 + 恢复检查点）。裁决纯函数在 @stratix-rts/task-engine，写面在
+  //   mcp/hold-writer，这里只供墙钟。lifecycle 缺席（无库降级宿主）⇒ 整拍跳过；
+  //   单拍抛错只记日志（下一拍重试，不吊死进程）。不吊住进程退出（boot 周期面同款
+  //   纪律 unref）；关停在 shutdown 里 clearInterval。
+  const haltTimeoutSweepTimer = setInterval(() => {
+    try {
+      const resumed = mcpHost.missionLifecycle?.sweepHaltTimeouts(Date.now()) ?? [];
+      if (resumed.length > 0) console.log(`[mission-halt] 挂起超时自动恢复：${resumed.join(', ')}`);
+    } catch (error) {
+      console.error('[mission-halt] 挂起超时扫描拍失败（下一拍重试）：', error);
+    }
+  }, 30_000);
+  haltTimeoutSweepTimer.unref?.();
+
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）
   app.use(expressJson({ limit: '5mb' }));
@@ -1859,6 +1876,11 @@ export async function startGatewayService(
       if (abandonedTaskInterval) {
         clearInterval(abandonedTaskInterval);
       }
+    });
+
+    // 挂起超时扫描（S3 T4）：停了就不再有新的 sweep 拍。
+    await runStep('Stop mission halt timeout sweeper', () => {
+      clearInterval(haltTimeoutSweepTimer);
     });
 
     // service（A4 / task_080）：先停大脑（退执行环 / 养成回路 / runtime 订阅），再停周边子系统。

@@ -86,6 +86,11 @@ import {
   type TaskSpec,
   type TaskWorkspaceSpec,
 } from '../../../core/types';
+// 挂起留痕的**形状**（@since task_1798476695694_22 · S3 T4 §6 组 7）—— 纯类型导入（运行期
+// 无依赖边）。why 不经 core/types（contracts）： contracts 的类型再导出清单是冻结面，本单
+// 合同没批 packages/contracts 扩域（合同回执只批了 task-record-dao.ts），goal-service 对
+// TaskGoal 直引引擎包是同一条既有先例。
+import type { TaskHoldRecord } from '@stratix-rts/task-engine';
 // 模型事实的**形状**（@since task_1797910368377_15）—— 纯类型导入（运行期无依赖边）。
 // why 直接用 core 的形状而不是在本文件另立一份「持久化形状」：模型事实是**同一份事实**
 //   （服务端合并 → 落库 → 面板投影），另立一份就要两份映射、两处漂移；
@@ -237,6 +242,12 @@ export interface PersistedTaskRecord {
   readonly resubmissionCount?: number;
   readonly dependsOn?: readonly string[];
   /**
+   * 挂起留痕（@since task_1798476695694_22 · S3 T4 §6 组 7，`task_meta` JSON 的 `hold` 键）：
+   * status 原值不动（core 冻结契约），挂起事实在键里 —— heldAt / previousStatus / reason。
+   * 没挂起 ⇒ 不带键（老行 / 已恢复的行逐字不变）；读口 parseTaskMeta 按形状粗筛（坏形状丢键）。
+   */
+  readonly hold?: TaskHoldRecord;
+  /**
    * **run 回执**（@since task_1797896411455_20 · Agent 兼容 S4）—— 本条快照所属那一轮的
    *   run 事实：runId + 受理 / 完成两态 + 观测到的 seq 跨度。
    *
@@ -260,6 +271,22 @@ export interface PersistedTaskRecord {
 }
 
 /** 词表导出给 IPC 校验层用（主进程拒绝表外 status，别让脏词进 CHECK 约束炸 IPC）。 */
+/**
+ * 七态重建迁移（task_1798476695694_22）—— **CHECK 词表门**（不是 TS 词表）：
+ *
+ * TS 侧 {@link PersistedTaskStatus} 保持引擎六值联合（冻结契约：instance-loader /
+ * task-result-node 等读口按它窄化，多一字会污染整条投影链）；但 character_tasks.status 的
+ * CHECK 词表扩到**七态**（+ 'held'）。why 两层不一致是有意的：
+ *   - 本仓**没有任何写方**投 'held' 行（挂起事实走 `task_meta.hold` JSON —— status 原值不动
+ *     是 core 冻结契约）；门开在 CHECK 是防「手改库 / 外部工具塞脏词」之外的第三类脏源：
+ *     老库存量行若已被手工标过 held（真机出现过），六态 CHECK 会让**整表 UPDATE/重建全炸**
+ *     （CHECK 对存量行同样生效）—— 七态门让这类行能被迁移与读口剪枝，而不是把整库锁死。
+ *   - IPC 校验层（PERSISTED_TASK_STATUSES 导出）保持六值：主进程照旧拒表外词，
+ *     「held 不从 IPC 链路进库」的既有口径不变。
+ *
+ * 迁移本身沿用 task_047/task_049 的 v5/v7 方案（建新表 → INSERT SELECT 搬数据 → DROP → RENAME）；
+ * 旧表识别指纹 = DDL 含 'held'；对六态 / 七态都幂等。旧词表六态是新词表子集，数据零丢失。
+ */
 export const PERSISTED_TASK_STATUSES: readonly PersistedTaskStatus[] = [
   'queued',
   'running',
@@ -282,15 +309,19 @@ export interface PersistedTaskStatRow {
   readonly avgDurationMs: number | null;
 }
 
-/** 建表 DDL（六态 CHECK + artifacts + plan + pipeline_id + mission_id + instance_id + timeout_ms）
+/** 建表 DDL（七态 CHECK + artifacts + plan + pipeline_id + mission_id + instance_id + timeout_ms）
  *  —— 与 StratixDatabase 的 DDL 同构，两处同步改。
+ *  ⚠️ 同构镜像（src/stratix-database/StratixDatabase.ts）本单**不在写范围**（合同回执
+ *  missing_paths 点名）：status 词表七态是本文件单侧先行 —— 镜像仍建六态表，但本文件在
+ *  ensure 链里先跑七态重建迁移（对六态 / 七态都幂等）⇒ 无论表由哪一侧建出，最终形状都是
+ *  七态。旧库升级（镜像侧老 DDL）与新库（本文件 DDL）两条来路收敛到同一个 CHECK 词表。
  *  why instance_id 放最后：与 ALTER ADD 落地的列序一致（新建库与老库升级后形状逐列相同）。 */
 const CHARACTER_TASKS_DDL = `
   CREATE TABLE IF NOT EXISTS ${CHARACTER_TASKS_TABLE} (
     id TEXT PRIMARY KEY,
     character_id TEXT NOT NULL,
     prompt TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled')),
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled', 'held')),
     output TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     started_at INTEGER,
@@ -324,6 +355,9 @@ const CHARACTER_TASKS_MIGRATION_TABLE = 'character_tasks_v5';
 
 /** 六态重建的临时表名（task_049，五态 → 六态；沿用 047 方案）。 */
 const CHARACTER_TASKS_V7_MIGRATION_TABLE = 'character_tasks_v7';
+
+/** 七态重建的临时表名（task_1798476695694_22，六态 → 七态；沿用 v5/v7 方案 —— CHECK 不可 ALTER）。 */
+const CHARACTER_TASKS_V8_MIGRATION_TABLE = 'character_tasks_v8';
 
 /**
  * 旧表识别（task_047）：character_tasks 的建表 DDL 里是否已含五态 CHECK。
@@ -436,6 +470,82 @@ function migrateTaskStatusCheckToSix(db: SqliteDatabaseLike): void {
     ALTER TABLE ${CHARACTER_TASKS_V7_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
     CREATE INDEX IF NOT EXISTS idx_tasks_character
       ON ${CHARACTER_TASKS_TABLE}(character_id, created_at);
+  `);
+}
+
+/**
+ * 旧表识别（task_1798476695694_22）：建表 DDL 是否已含七态 CHECK（'held' 指纹）。
+ * 同 hasFiveStatusCheck / hasSixStatusCheck 的口径：DDL 不存在返回 false，由调用方走
+ * CREATE IF NOT EXISTS（本文件的 DDL 已是七态）。
+ */
+function hasSevenStatusCheck(db: SqliteDatabaseLike): boolean {
+  const row = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(CHARACTER_TASKS_TABLE) as { sql?: string } | undefined;
+  return typeof row?.sql === 'string' && row.sql.includes("'held'");
+}
+
+/**
+ * 六态表 → 七态重建迁移（task_1798476695694_22，沿用 047/049 重建方案）：SQLite 的 CHECK
+ * 不可 ALTER，扩词表只有重建一条路。幂等：已是七态或表不存在时 no-op。数据零丢失：
+ * 六态词表是七态子集。
+ *
+ * why 排在 ensure 链**最尾**：这一条要把全列搬走（含 task_meta / goal / link / program_id /
+ *   kind / approved_at / cancelled_at / rejected_at）—— 那些列各自的兑底 ALTER 都在链上前段，
+ *   跑到这里时列必已就位（缺列的 INSERT SELECT 会炸，与 v5/v7「先补列后重建」同一纪律）。
+ *
+ * ⚠️ 同构镜像（src/stratix-database/StratixDatabase.ts）本单不在写范围：镜像建出的六态老表
+ *   由本迁移统一收口到七态 —— 两条来路（镜像老 DDL / 本文件七态 DDL）最终形状一致。
+ */
+function migrateTaskStatusCheckToSeven(db: SqliteDatabaseLike): void {
+  const tables = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(CHARACTER_TASKS_TABLE) as { name?: string } | undefined;
+  if (!tables?.name) return; // 表不存在：交给 ensure 的 CREATE IF NOT EXISTS 建七态新表
+  if (hasSevenStatusCheck(db)) return; // 已是七态：幂等直过
+
+  db.exec(`
+    CREATE TABLE ${CHARACTER_TASKS_V8_MIGRATION_TABLE} (
+      id TEXT PRIMARY KEY,
+      character_id TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled', 'held')),
+      output TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      started_at INTEGER,
+      ended_at INTEGER,
+      artifacts TEXT NOT NULL DEFAULT '',
+      plan TEXT NOT NULL DEFAULT '',
+      pipeline_id TEXT NOT NULL DEFAULT '',
+      mission_id TEXT,
+      instance_id TEXT,
+      timeout_ms INTEGER,
+      idle_timeout_ms INTEGER,
+      max_output_events INTEGER,
+      idempotency_key TEXT,
+      driver TEXT,
+      session_id TEXT,
+      source TEXT,
+      priority TEXT,
+      task_meta TEXT,
+      goal TEXT,
+      link TEXT,
+      program_id TEXT,
+      kind TEXT,
+      approved_at INTEGER,
+      cancelled_at INTEGER,
+      rejected_at INTEGER
+    );
+    INSERT INTO ${CHARACTER_TASKS_V8_MIGRATION_TABLE}
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at, rejected_at)
+      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at, rejected_at
+      FROM ${CHARACTER_TASKS_TABLE};
+    DROP TABLE ${CHARACTER_TASKS_TABLE};
+    ALTER TABLE ${CHARACTER_TASKS_V8_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
+    CREATE INDEX IF NOT EXISTS idx_tasks_character
+      ON ${CHARACTER_TASKS_TABLE}(character_id, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency
+      ON ${CHARACTER_TASKS_TABLE}(idempotency_key) WHERE idempotency_key IS NOT NULL;
   `);
 }
 
@@ -611,7 +721,10 @@ export function ensureCharacterTasksTable(db: SqliteDatabaseLike): void {
   ensureProgramIdColumn(db);
   // task-214 契约增补列（kind / approved_at / cancelled_at / rejected_at）：纯加列，排在重建之后。
   ensureCoreContractColumns(db);
-}
++  // 七态 CHECK 重建（S3 T4，task_1798476695694_22）：排在链尾 —— 全列兜底已完成，重建搬运
++  //   才搬得全（缺列的 INSERT SELECT 会炸）。对六态（镜像老 DDL 建出的表）与本文件七态 DDL 都幂等。
++  migrateTaskStatusCheckToSeven(db);
+ }
 
 /**
  * task-214 契约增补列兑底（kind / approved_at / cancelled_at / rejected_at）：纯加列，可空、无 DEFAULT，
@@ -1139,6 +1252,7 @@ const TASK_META_KEYS = [
   'pipeline',
   'resubmissionCount',
   'dependsOn',
+  'hold',
 ] as const;
 
 type TaskMetaRecord = Pick<PersistedTaskRecord, (typeof TASK_META_KEYS)[number]>;
@@ -1159,7 +1273,7 @@ function serializeTaskMeta(record: PersistedTaskRecord): string | null {
 }
 
 /** `task_meta` 里的对象键 / 数组键 / 有限词表键（读口按形状粗筛，坏形状的键丢弃而不是抛）。 */
-const TASK_META_OBJECT_KEYS = ['workspace', 'spec', 'labels', 'claim', 'pipeline'] as const;
+const TASK_META_OBJECT_KEYS = ['workspace', 'spec', 'labels', 'claim', 'pipeline', 'hold'] as const;
 const TASK_META_ARRAY_KEYS = ['needs', 'poolHint', 'dependsOn'] as const;
 const TASK_META_NUMBER_KEYS = ['resubmissionCount'] as const;
 const TASK_META_ENUM_KEYS = { family: TASK_FAMILIES, difficulty: TASK_DIFFICULTIES, risk: TASK_RISKS } as const;

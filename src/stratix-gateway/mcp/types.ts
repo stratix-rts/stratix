@@ -49,6 +49,9 @@ import type { CapabilityStore } from '../../app/services/persistence/capability-
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import type { MemoStore } from '../../app/services/persistence/memo-store';
 import type { PersistedTaskRecord, PersistedTaskRunReceipt } from '../../app/services/persistence/task-record-dao';
+// 挂起 / 恢复写面端口（@since task_1798476695694_22 · S3 T4）：实现面在 mcp/hold-writer.ts
+//（类型与工厂同文件 —— 端口形状与实现单一出处，工具层与组合根都只认这里）。
+import type { MissionLifecycleWriter, TaskLifecycleWriter } from './hold-writer';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { ProgramService } from '../../app/services/program-service';
 import type { ProjectRegistryService } from '../../app/services/project-registry';
@@ -1716,6 +1719,26 @@ export interface McpHost {
    */
   readonly missionPipelines?: MissionPipelineMcpPort;
   /**
+   * 编组挂起 / 恢复写面（@since task_1798476695694_22 · S3 T4 §6 组 5）——
+   *   `stratix_mission` 域路由 `resume` / `events` 与 halt 增强挂起语义的唯一落点：
+   *   suspendMission（可逆挂起 + 级联 hold 名下在办任务）/ resumeMission（回 haltedFrom 原相位 +
+   *   级联解冻）/ sweepHaltTimeouts（haltPolicy 到点自动恢复的一拍扫描）。
+   *
+   * why 是窄口端口：suspend / resume 不在总线命令对等账本（新增命令要动 core 契约文件，
+   *   不在本单写范围）—— 与 missionPipelines 同款纪律（判据单源在 @stratix-rts/task-engine
+   *   的相位机，实现见 mcp/hold-writer.ts 的 createMissionLifecycleWriter）。
+   * 缺省 = 宿主没挂写面（stdio 等夹具）⇒ 工具如实报 internal_error，绝不假装挂起过。
+   */
+  readonly missionLifecycle?: MissionLifecycleWriter;
+  /**
+   * 角色任务挂起 / 恢复写面（@since task_1798476695694_22 · S3 T4 §6 组 7）——
+   *   `stratix_task` 域路由 `hold` / `resume` 的唯一落点：holdTask（status 原值不动 + hold 留痕）/
+   *   resumeTask（清账回原态）。裁决单源在 task-engine 相位机（applyTaskAction 的 hold /
+   *   hold-resume），实现见 mcp/hold-writer.ts 的 createTaskLifecycleWriter。
+   * 缺省 = 宿主没挂写面 ⇒ 工具如实报 internal_error。
+   */
+  readonly taskLifecycle?: TaskLifecycleWriter;
+  /**
    * 副驾事件档案的追加口（SAC D11 管线；W1 扇出闸用）—— 拦下的入队发一份 `fanout_blocked`
    * 事件包，落 `<dataDir>/copilot-events.jsonl`（`GET /api/copilot-events` 读同一份）。
    *
@@ -1829,9 +1852,13 @@ export interface McpHost {
 
 /**
  * goal 服务暴露给 MCP 层的最小面（SAC E15）：结构上就是 app 层 GoalService 的只读子集
- * （describeGoal / proposeGoal / advanceGoal）—— 用 Pick 保持单一事实源，工具层拿不到多余口。
+ * （describeGoal / proposeGoal / advanceGoal）+ closeGoal（@since task_1798476695694_22 ·
+ * S3 T4 §6 组 6 goal.close）—— 用 Pick 保持单一事实源，工具层拿不到多余口。
  */
-export type GoalMcpPort = Pick<GoalService, 'describeGoal' | 'proposeGoal' | 'advanceGoal'>;
+export type GoalMcpPort = Pick<
+  GoalService,
+  'describeGoal' | 'proposeGoal' | 'advanceGoal' | 'closeGoal'
+>;
 
 /**
  * program 编组服务暴露给 MCP 层的最小面（SAC W4）：结构上就是 app 层 ProgramService 的三口

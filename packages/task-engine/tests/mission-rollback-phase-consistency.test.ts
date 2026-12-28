@@ -72,13 +72,16 @@ describe('编组相位机契约（hold 档 vs abort 档）· 失联探测 timeou
     expect(zeroNote).toContain('零改动交付');
   });
 
-  it('④ 相位词表没多一格：hold 不是新相位（编组留在原相位）', () => {
-    // 相位词表恰是既有七格 —— 本单不发明新相位（hold = 不动相位，不是落到一个新相位）。
+  it('④ 相位词表：hold 处置档仍不是相位；halted 是 S3 T4 新增的挂起相位（八格）', () => {
+    // 相位词表八格 —— `halted` 是本单（task_1798476695694_22 · §6 组 5）新增的**可逆挂起**相位
+    //   （confirmed/running/awaiting_review ⇄ halted(resume)），与既有 `hold` **处置档**（任务
+    //   failed 但编组留在原相位、不迁移）是两回事：hold 至今不是相位，词表里没有它的字。
     expect([...MISSION_PHASES]).toEqual([
       'draft',
       'pending',
       'confirmed',
       'running',
+      'halted',
       'awaiting_review',
       'done',
       'cancelled',

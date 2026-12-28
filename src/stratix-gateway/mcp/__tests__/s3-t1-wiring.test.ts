@@ -426,9 +426,9 @@ describe('S3 T1 组 2 · 说明面：状态机表 / 枚举表 / runbook 落在 t
 
   it('枚举口径：done≙completed 唯一不可逆终态、failed / cancelled 可 reopen → queued 落在枚举表里，且与 core 状态机的真实行为一致', async () => {
     const { applyTaskAction, isTerminalTaskStatus } = await import('@stratix-rts/task-engine');
-    // 词表 = core 实况：任务六态 / 编组七相（顺序 = 联合的书写序）。
+    // 词表 = core 实况：任务六态 / 编组八相（S3 T4 起 + halted；顺序 = 联合的书写序）。
     expect(TASK_STATES).toEqual(['queued', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled']);
-    expect(MISSION_PHASES).toEqual(['draft', 'pending', 'confirmed', 'running', 'awaiting_review', 'done', 'cancelled']);
+    expect(MISSION_PHASES).toEqual(['draft', 'pending', 'confirmed', 'running', 'halted', 'awaiting_review', 'done', 'cancelled']);
     expect(TASK_STATES.filter((status) => isTerminalTaskStatus(status))).toEqual(['completed', 'failed', 'cancelled']);
     const enumLine = ENUM_TABLE_LINES.find((line) => line.startsWith('task.state：'));
     expect(enumLine).toContain('done≙completed 唯一不可逆终态');
