@@ -8,8 +8,10 @@
  *
  * 术语（本文件内一律这么读，勿与别处混用）：
  *   - **单位（unit）** = 一个角色（world state 里的 character）；一个单位同时只跑一条活 ⇒ 活天然串行。
- *   - **通道池（pool）** = 共用同一条 CLI 通道的一组单位（池键 = 该单位绑定的 agent kind；
- *     未绑定的单位不进任何池）。池 = 「这条通道上有哪些可替换的执行位」。
+ *   - **通道池（pool）** = 一组可替换的执行位（池归属由**能力画像逐角色**给出：
+ *     角色绑了模型 ⇒ 取「<通道>+<模型>」那条记录的池；没绑模型 ⇒ 回退「同通道取池序
+ *     最靠前那条记录」的既有折叠；两者皆无 ⇒ 没标注 ⇒ 选路时按 pool ?? kind 回退读
+ *     —— kind 当池键的兼容口径逐字保留）。未绑定的单位不进任何池。
  *   - **在办深度（backlog）** = 该单位名下**未终态**（queued / running / awaiting_approval）的活数。
  *
  * 口径（三条，与车道容量限流分层）：
@@ -78,11 +80,14 @@ export interface UnitBalanceFact {
   /** 通道池键 = 绑定的 CLI 通道（kind）；未绑定 = null（不进任何池）。 */
   readonly kind: AgentKind | null;
   /**
-   * 该单位所在的**策略池**（@since task_1797954818655_45）—— 出自能力画像记录上的
-   * `pool` 标注（池归属由画像逐字决定，A2-4 口径；画像记录以 runtime = agentKind
-   * 对上号 —— 同 kind 的角色共享同一个池标注）。没有标注 = undefined（不在任何
-   * 已登记的池里；选路时按 `pool ?? kind` 回退读 —— kind 当池键的兼容口径逐字保留，
-   * 没挂画像的宿主行为不变）。
+   * 该单位所在的**策略池**（@since task_1797954818655_45；@since task_1798447289537_53
+   * 改为**按角色**解析）—— 出自能力画像记录上的 `pool` 标注（池归属由画像逐字决定，
+   * A2-4 口径）：角色**绑了模型** ⇒ 取「<通道>+<模型>」那条记录的池（**按记录绑池**）；
+   * 没绑模型 ⇒ 回退「同通道取池序最靠前那条记录」的既有折叠。
+   * 两条口径由 **core/capability 的共享解析器**（resolveCharacterPools）算 —— 泵面
+   * 与改道面同源（同一个角色在两处解析出同一个池）。
+   * 没有标注 = undefined（不在任何已登记的池里；选路时按 `pool ?? kind` 回退读 ——
+   * kind 当池键的兼容口径逐字保留，没挂画像的宿主行为不变）。
    */
   readonly pool?: string | null;
   /** 在办深度 = 未终态活数。 */
@@ -138,6 +143,9 @@ export function unitBacklog(tasks: readonly CharacterTask[] | undefined, charact
  *   - 可接活 = 绑定了通道 + 该通道在检出清单里且已装 + 它的战场单位没离线
  *     （判据与 tools/common.ts 的 guardCharacter 同一把尺：未绑定 / 未装 / 离线都算不可接）；
  *   - 没有战场单位的角色：按**在线**处理（guardCharacter 那一档只在「有单位且离线」时报离线）。
+ *   - 池标注：按**角色 id** 从传入的映射里查（characterPools = 角色 id ⇒ 池，由
+ *     core/capability 的共享解析器 resolveCharacterPools 算 —— 泵面与改道面同源）；
+ *     没传映射 / 没标注 ⇒ undefined（选路时回退 kind 兼容口径）。
  */
 export function unitBalanceFacts(
   state: WorldState,
@@ -157,10 +165,11 @@ export function unitBalanceFacts(
       id: character.id,
       name: character.name,
       kind,
-      // 池标注按键查映射 —— 调用方给**kind → 池**映射（画像记录的 runtime = agentKind
-      //   对上号；同 kind 的所有角色共享同一个池标注）。键位统一为 kind，
+      // 池标注按键查映射 —— 调用方给**角色 id → 池**映射（core/capability 的共享解析器
+      //   resolveCharacterPools：按记录绑池 + 同通道回退折叠）。键位统一为**角色 id**
+      //   （@since task_1798447289537_53 —— 按通道折叠会让同通道的两个角色挤进同一个池），
       //   名字保留 characterPools（param 名不进类型面，改动面最小）。
-      pool: kind !== null ? characterPools?.get(kind) : undefined,
+      pool: kind !== null ? characterPools?.get(character.id) : undefined,
       backlog: unitBacklog(state.tasks, character.id),
       runnable:
         kind !== null &&

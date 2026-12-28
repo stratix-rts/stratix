@@ -402,7 +402,7 @@ import {
   TASK_PLAN_WAIT_MARKER,
   taskTimelineDay,
 } from '../../core/types';
-import type { CapabilityRecord } from '../../core/capability/types';
+import { resolveCharacterPool, type CapabilityRecord } from '../../core/capability';
 import type { DispatchPolicy } from '../../core/dispatch-policy/types';
 // 模型切换事实的**纯模型**（@since task_1797910368377_15）—— 判定 / 合并 / 面板投影都在那边；
 //   本文件只做「派单侧接线」：什么时候算一次切换、事件怎么落台账、面板读数从哪读。
@@ -3039,8 +3039,10 @@ export interface TaskServiceDeps {
    */
   readonly dispatchPolicy?: { readonly get: () => { readonly policy: DispatchPolicy } };
   /**
-   * 能力画像只读窄口（可选，@since task_1797989290139_1）—— 改道候选「runtime → 池」
-   *   归属来源。读口抛错按**没挂**处理（fail-open：宁可同车道重试，不猜池序）。
+   * 能力画像只读窄口（可选，@since task_1797989290139_1）—— 改道候选「角色 ⇒ 池」
+   *   归属来源（@since task_1798447289537_53：按**记录**绑池 —— 同通道的两个角色可以
+   *   落在不同的池里；判据见 core/capability 的共享解析器 resolveCharacterPool）。
+   *   读口抛错按**没挂**处理（fail-open：宁可同车道重试，不猜池序）。
    */
   readonly capabilityStore?: {
     readonly load: () => { readonly records: readonly CapabilityRecord[] };
@@ -6012,6 +6014,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   （@since task_1798430768293_14 抽出来共用：池序 / 熔断窗 / 凭据门 / 可接判据只此一份）。
    *   惰性：策略 / 画像窄口任一没挂 ⇒ 恒空（**不改道**，不是「猜一个改」）。读口抛错 fail-open
    *   （同车道重试兜底，不猜池序）。
+   *   池归属按**角色**解（core/capability 的共享解析器 resolveCharacterPool —— 与泵面同源）：
+   *   角色绑了模型 ⇒ 取「<通道>+<模型>」那条记录的池；没绑模型 ⇒ 回退「同通道取池序最靠前
+   *   那条记录」的既有折叠。
    * @param excludePinnedOnlyPools true = 跳过 `pinned-only` 池（只接钉死单与看图评审的池不接改道来的活；
    *   启动崩溃改道传 false 保持既有行为逐字不变）。
    */
@@ -6035,15 +6040,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const index = poolOrder.indexOf(pool);
       return index === -1 ? Number.MAX_SAFE_INTEGER : index;
     };
-    // runtime → 池（来源：gateway `capabilityPoolsByRuntime`）：同 runtime 取池序最靠前者。
-    const poolByRuntime = new Map<string, string>();
-    for (const record of capabilityNarrow.records) {
-      if (record.pool === undefined) continue;
-      const known = poolByRuntime.get(record.runtime);
-      if (known === undefined || rankOf(record.pool) < rankOf(known)) {
-        poolByRuntime.set(record.runtime, record.pool);
-      }
-    }
+    // 角色 ⇒ 池：**core/capability 的共享解析器**（resolveCharacterPool）—— 与泵面同源。
+    //   口径两条：角色绑了模型 ⇒ 取「<通道>+<模型>」那条记录的池（**按记录绑池**）；
+    //   没绑模型 ⇒ 回退「同通道取池序最靠前那条记录」的既有折叠。
+    //   why 不再按通道折叠（@since task_1798447289537_53）：折叠会把同通道的所有角色
+    //   塞进同一个池 —— openclaw 通道被 glm 池占住时，千问池在改道侧根本表达不出来。
     const state = deps.getState();
     const candidates: Array<{
       readonly characterId: string;
@@ -6058,7 +6059,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       if (!isCharacterAvailable(profile.id)) continue;
       if (bootCrashBreakerBlock(rateLimitSnapshot(), kind) !== null) continue;
       if (bootCrashRequiredEnv(kind).length > 0) continue;
-      const pool = poolByRuntime.get(kind);
+      // 池归属按**角色**解（不是按通道折叠）：同通道的两个角色可以落在不同的池里。
+      const pool = resolveCharacterPool({
+        records: capabilityNarrow.records,
+        character: { id: profile.id, agentKind: kind, model: profile.model ?? null },
+        poolOrder,
+      });
       if (pool === undefined) continue;
       if (excludePinnedOnlyPools && poolUsageClassOf(pool, policy) === 'pinned-only') continue;
       candidates.push({ characterId: profile.id, kind, pool, rank: rankOf(pool) });
