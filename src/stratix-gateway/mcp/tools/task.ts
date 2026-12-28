@@ -184,7 +184,7 @@ import {
   type TaskRateLimitSnapshot,
 } from '../../../app/services/task-service';
 import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
-import { deriveDefaultWiringScopePaths } from '../../../core/dispatch';
+import { deriveDefaultWiringScopePaths, defaultBaseRefForTargetRepo } from '../../../core/dispatch';
 import {
   normalizeExtraRepoScopeDeclarations,
   type ExtraRepoScopeDeclaration,
@@ -2653,7 +2653,7 @@ const taskAssignToolBase: ToolSpec = {
       workspace: {
         type: 'object',
         properties: {
-          base_ref: { type: 'string', description: '基点 ref，缺省 HEAD；派发时固定为 commit。' },
+          base_ref: { type: 'string', description: '基点 ref，缺省 HEAD；派发时固定为 commit。target_repo=docs 且未给本键 ⇒ 受理面钉 docs/product-atlas（文档线分支 tip）；给了以调用方为准。' },
           branch: { type: 'string', description: '新分支名，缺省 stratix/<task_id>。' },
           retain: {
             type: 'boolean',
@@ -2694,7 +2694,7 @@ const taskAssignToolBase: ToolSpec = {
             type: 'string',
             enum: [...TARGET_REPO_VALUES],
             description:
-              '目标仓（可选，@since task_1798354347777_3）：这条单的 worktree 物化在哪**一份**仓。缺省（不给这个键）= server（Stratix 主仓），受理与派发行为逐字不变；world = Stratix World 仓（拆仓规划的 UI / HUD / Electron / 画布份），projectRegistry 里按 projectId 直登的 world 项目给出检出路径。显式声明 target_repo 时受理面按拆仓归属清单（scripts/repo-split/manifest.json）交叉校验写范围：清单判定了写范围属于另一份仓 ⇒ invalid_arguments 零副作用拒收（报错含仓归属与改派建议）；清单判不了（缺文件 / 坏 JSON / 词表外归属）⇒ 放行留痕（派单链照走）。续 WIP（continue_from_task_id）不能与 target_repo 同给 —— 基点只有 repo 相对；世界侧基线采集不在此单的受理面内。',
+              '目标仓（可选，@since task_1798354347777_3）：这条单的 worktree 物化在哪**一份**仓。缺省（不给这个键）= server（Stratix 主仓），受理与派发行为逐字不变；world = Stratix World 仓（拆仓规划的 UI / HUD / Electron / 画布份），projectRegistry 里按 projectId 直登的 world 项目给出检出路径；docs = 文档线（@since task_1798415991026_31）：stratix **同仓**的长期分支 docs/product-atlas（文档单的 worktree 从该分支 tip 拉起 stratix/task_<id>，物化位置与 world 同机制、在仓 .git/worktrees/ 注册；没给 base_ref 时基点自动钉该分支，给了 base_ref 以调用方为准）。显式声明 target_repo 时受理面按拆仓归属清单（scripts/repo-split/manifest.json）交叉校验写范围：清单判定了写范围属于另一份仓 ⇒ invalid_arguments 零副作用拒收（报错含仓归属与改派建议）；docs 单的判据是否定式 —— 清单列到的路径全是代码面，一条不受理（文档分支上的代码改动永不并回主仓），清单外的文档面放行；清单判不了（缺文件 / 坏 JSON / 词表外归属）⇒ 放行留痕（派单链照走）。续 WIP（continue_from_task_id）不能与 target_repo 同给 —— 基点只有 repo 相对；世界侧基线采集不在此单的受理面内。',
           },
         },
         additionalProperties: false,
@@ -2973,6 +2973,15 @@ const taskAssignToolBase: ToolSpec = {
         continueFailure = outcome.error;
       }
     }
+    // ── docs 线缺省基点（@since task_1798415991026_31）──
+    //   target_repo=docs 且调用方没给 base_ref（也没续 WIP）⇒ 基点钉 docs/product-atlas tip：
+    //   缺省 HEAD 是 master 系的，不钉就把文档单切在代码基线上（交付永远并不回文档线）。
+    //   显式 base_ref / 续 WIP 基点都优先（基点只有一个说法）；缺省 server / world 单不进这段
+    //   （解析结果 undefined ⇒ 一字不动）。必须落在基线预检**之前**：预检要按这个基点建临时 worktree。
+    const resolvedLineBaseRef = defaultBaseRefForTargetRepo(workspaceParsed.targetRepo, workspace.baseRef);
+    if (resolvedLineBaseRef !== undefined) {
+      workspace = { ...workspace, baseRef: resolvedLineBaseRef };
+    }
     // ── 派单合同一致性预检（@since task_1797528857056_6 · mission_1797528823832_9）──
     //   合同面读两样东西：验收命令原文 + 生效的 allowedPaths（已归一，含组合根缺省写域）。
     //   判据（详见 contract-consistency.ts 文件头）：验收命令里 jest（含 npx jest）的
@@ -3194,7 +3203,7 @@ const taskAssignToolBase: ToolSpec = {
       if (!verdict.ok) {
         throw new McpToolError('invalid_arguments', verdict.reason, {
           retryable: false,
-          hint: '按拆仓归属清单改派 target_repo（server / world），或把冲突路径移出 allowedPaths 再派。',
+          hint: '按拆仓归属清单改派 target_repo（server / world / docs），或把冲突路径移出 allowedPaths 再派。',
           details: {
             reason: 'write_scope_outside_target_repo',
             path: verdict.path,

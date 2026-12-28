@@ -11,7 +11,11 @@
  *      探针判不了（提交不可达 / git 不可用）⇒ null（⇒ unknown，不猜）。
  *   3. **正结论缓存**：已并回的结论单调有效（当前基线只往前走）⇒ 缓存命中不重复跑 git；
  *      「未并回」不缓存（父会话合并之后结论会翻）⇒ 每次重判。
+ *   4. **docs 线血统**（@since task_1798415991026_31）：基线从单条变基线表 —— 主基线 origin/master
+ *      上不是祖先时再问 origin/docs/product-atlas；文档交付并回那条线 ⇒ true（旧探针恒判未并回，
+ *      m15 实证）；这台机器没有那条线（引用解不出）⇒ 不参与、不告警、只问一次；次基线判不了 ⇒ null。
  * 禁止事项：不打桩 git —— 判据（祖先关系）必须真跑一遍；只在临时仓里造数据，不碰本仓。
+ *      （只有「调用次数 / 判不了分档」这类钉子用替身 runner 数调用。）
  */
 
 import { execFile } from 'child_process';
@@ -24,6 +28,7 @@ import {
   DELIVERY_LINEAGE_BASELINE_REF,
   DELIVERY_LINEAGE_GIT_TIMEOUT_MS,
 } from '../delivery-lineage-node';
+import { DOCS_LINE_BRANCH, DOCS_LINE_LINEAGE_REF } from '../../../core/dispatch/target-repo';
 
 function git(cwd: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -152,11 +157,72 @@ describe('交付血统探针（Node 实现）：判据方向 + 三态', () => {
     });
     expect(probe('head-1', 'base-1')).toBe(false);
     expect(probe('head-1', 'base-1')).toBe(false);
-    expect(calls).toHaveLength(2); // 未并回不缓存
+    // 未并回不缓存：两次 merge-base 各一问；外加**一次** rev-parse（探 docs 线基线在不在 —— 替身答
+    //   「解不出」⇒ 记为这台机器没有那条线，之后不再问）。@since task_1798415991026_31。
+    expect(calls).toHaveLength(3);
+    expect(calls.filter((args) => args[0] === 'rev-parse')).toHaveLength(1);
     // 父会话合并之后 ⇒ 同一个 head 翻成已并回（正结论此时才进缓存）。
     status = 0;
     expect(probe('head-1', 'base-1')).toBe(true);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
+  });
+
+  // ── docs 线血统（@since task_1798415991026_31）──────────────────────────────────
+
+  test('docs 线交付并回 docs/product-atlas ⇒ true（不在 origin/master 血统上也算已并回；旧探针恒判未并回）', async () => {
+    // 临时仓布局：master（A）── docs/product-atlas（C）── 交付分支（D）
+    //   A 是 origin/master；C 是 origin/docs/product-atlas（D 未并回时）。
+    await git(repo.dir, ['checkout', '-q', '-b', DOCS_LINE_BRANCH, 'master']);
+    await writeFile(path.join(repo.dir, 'c.md'), 'c\n', 'utf8');
+    await git(repo.dir, ['add', '-A']);
+    await git(repo.dir, ['commit', '-q', '-m', 'C on docs line']);
+    const docsBase = (await git(repo.dir, ['rev-parse', 'HEAD'])).trim();
+    await git(repo.dir, ['checkout', '-q', '-b', 'stratix/task_docs_1']);
+    await writeFile(path.join(repo.dir, 'd.md'), 'd\n', 'utf8');
+    await git(repo.dir, ['add', '-A']);
+    await git(repo.dir, ['commit', '-q', '-m', 'D docs delivery']);
+    const docsHead = (await git(repo.dir, ['rev-parse', 'HEAD'])).trim();
+    await git(repo.dir, ['update-ref', `refs/remotes/${DOCS_LINE_LINEAGE_REF}`, docsBase]);
+
+    const probe = createGitDeliveryLineageProbeNode({ cwd: () => repo.dir });
+    // 未并回 docs 线 ⇒ false（两条基线都不是祖先）。
+    expect(probe(docsHead, docsBase)).toBe(false);
+    // 单基线口径（extraBaselineRefs: []）下它恒为 false —— 这正是旧探针对文档交付的误报形态。
+    expect(createGitDeliveryLineageProbeNode({ cwd: () => repo.dir, extraBaselineRefs: [] })(docsHead, docsBase)).toBe(false);
+
+    // 并回 docs 线（父会话在 docs 检出里 merge）并推上远端基线 ⇒ true。
+    await git(repo.dir, ['checkout', '-q', DOCS_LINE_BRANCH]);
+    await git(repo.dir, ['merge', '-q', '--no-ff', 'stratix/task_docs_1', '-m', 'merge docs delivery']);
+    await git(repo.dir, ['update-ref', `refs/remotes/${DOCS_LINE_LINEAGE_REF}`, DOCS_LINE_BRANCH]);
+    // 事实核对：D 仍不在 origin/master 血统上（文档线按设计不并回 master）。
+    expect(await gitExitCode(repo.dir, ['merge-base', '--is-ancestor', docsHead, DELIVERY_LINEAGE_BASELINE_REF])).toBe(1);
+    expect(probe(docsHead, docsBase)).toBe(true);
+  });
+
+  test('主基线命中即返回：第一次 merge-base 就命中 ⇒ 不问 docs 线（调用形状钉，master 系交付零额外开销）', () => {
+    const calls: string[][] = [];
+    const probe = createGitDeliveryLineageProbeNode({
+      cwd: () => repo.dir,
+      runGit: (args, cwd) => {
+        calls.push([...args]);
+        return { status: 0, stderr: '' };
+      },
+    });
+    expect(probe('head-m', 'base-m')).toBe(true);
+    expect(calls).toEqual([['merge-base', '--is-ancestor', 'head-m', DELIVERY_LINEAGE_BASELINE_REF]]);
+  });
+
+  test('次基线探针判不了（超时 / git 不可用）⇒ null（判不了不猜，不当成「两条线都不是」）', () => {
+    const probe = createGitDeliveryLineageProbeNode({
+      cwd: () => '/repo',
+      runGit: (args) => {
+        if (args[0] === 'rev-parse') return { status: 0, stderr: '' };
+        if (args[3] === DOCS_LINE_LINEAGE_REF) return { status: null, stderr: 'spawn ETIMEDOUT' };
+        return { status: 1, stderr: '' };
+      },
+      logger: () => {},
+    });
+    expect(probe('head-x', 'base-x')).toBeNull();
   });
 
   test('git 命令形如 merge-base --is-ancestor <head> origin/master（判据对着当前基线，不对着信封分叉点）', async () => {

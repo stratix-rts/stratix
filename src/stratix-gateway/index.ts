@@ -28,6 +28,7 @@ import type { ChatTransportPort } from '../app/services/chat-service';
 import { createGitDeliveryLineageProbeNode } from '../app/services/delivery-lineage-node';
 import { createPendingContractQuestionReader } from '../app/services/dispatch-contract-question-node';
 import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
+import { resolveDocsLinePath } from '../app/services/docs-line-path';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
 import { createGoalService } from '../app/services/goal-service';
 import {
@@ -1247,6 +1248,11 @@ export async function startGatewayService(
   const mergeDeliveryNode = createDeliveryMergeNode({
     cwd: () => booted.resolveDispatchRoot(),
     fallbackCwd: () => booted.resolveDeliveryMergeDevCheckout(),
+    // docs 线检出（@since task_1798415991026_31）：文档线交付（分叉点在 docs/product-atlas 血统上）
+    //   并回那条线而不是 master —— 检出路径按 docs-line-path 三梯解析（env STRATIX_DOCS_PATH →
+    //   主仓兄弟目录 stratix-docs → 主仓下子目录），每次调用现探（不缓存，目录 / env 可在两次调用之间变）。
+    //   解析不中 ⇒ null ⇒ 文档线交付不并回 master（幂等识别 / 明确拒收，见 delivery-merge-node 文件头 10）。
+    docsCwd: () => resolveDocsLinePath({ repoRoots: [booted.resolveDispatchRoot()] }),
   });
   // 端口窄口：host.mergeDelivery 只要「给分支与基线 → 回执」，node 的 isMerged 读口不进 host
   //   （那是 stratix_unmerged_deliveries 既有探针的职责 —— 血统判定只有一份）。

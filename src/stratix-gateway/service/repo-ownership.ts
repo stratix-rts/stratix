@@ -34,6 +34,13 @@
  *   - 不在本模块里按目录前缀**推断**归属（只把前缀当作「圈出哪些清单文件」的过滤器，
  *     归属结论永远来自 manifest 的逐文件事实）。
  *
+ * docs 线（@since task_1798415991026_31）：第三种承接形态 = **同仓分支线**（`docs/product-atlas`，
+ *   git 事实单源在 core/dispatch/target-repo.ts）。清单只有 src/ 代码面、没有 docs 归属词 ⇒ docs 线的
+ *   归属判据是**否定式**：清单列到的路径（精确命中 / 前缀盖住，不分纯与混合）全是代码面，一条不受理
+ *   —— 文档分支上改代码永不并回主仓，正是本模块要拦的「落错仓」事故面；清单外的（docs/** 、reports/**
+ *   等文档面）放行。world 线「混合前缀不判死」的宽口径**不**套到 docs 线：迁移期两仓都要承接的是代码，
+ *   文档线不承接任何代码。
+ *
  * 禁止事项：
  *   1. 不把 unlisted / 混合前缀判死（见上「判定口径」—— 两类误杀都有实证成本）；
  *   2. 不在判定函数里做 IO（loader 与判定分离，测试可注入清单）；
@@ -42,6 +49,17 @@
 
 import { existsSync, readFileSync } from 'fs';
 
+import {
+  DOCS_LINE_BRANCH,
+  TARGET_REPO_VALUES,
+  type TargetRepo,
+} from '../../core/dispatch';
+
+// 词表与类型改由 core/dispatch/target-repo.ts 单源持有（@since task_1798415991026_31：
+//   血统探针 / 合并落盘侧（app 层）也要同一组名字，app 不能反向依赖 gateway）；这里再导出，
+//   既有 import（mcp/tools/task.ts 等）零改动。
+export { TARGET_REPO_VALUES, type TargetRepo };
+
 /** manifest 的 ownership 词表（scripts/repo-split/manifest.json 顶部 ownershipValues 的镜像常量）。 */
 export const REPO_OWNERSHIP_VALUES = ['server', 'stratix-world', 'contracts'] as const;
 export type RepoOwnership = (typeof REPO_OWNERSHIP_VALUES)[number];
@@ -49,20 +67,28 @@ export type RepoOwnership = (typeof REPO_OWNERSHIP_VALUES)[number];
 /** 拆仓规划里 stratix-world 承接的那份归属（manifest ownership 词）。 */
 export const WORLD_OWNERSHIP: RepoOwnership = 'stratix-world';
 
-/** 派单合同的 target_repo 词表（线上键 workspace.target_repo 的两个值）。 */
-export const TARGET_REPO_VALUES = ['server', 'world'] as const;
-export type TargetRepo = (typeof TARGET_REPO_VALUES)[number];
+/**
+ * docs 线的承接归属词（@since task_1798415991026_31）—— **不在** manifest 词表里：
+ * 清单只列 src/ 代码面，docs 线承接的是清单外的文档面。这个词只用于 target_repo 侧的
+ * 「本仓归属」表达（TARGET_REPO_OWNERSHIP.docs），不参与 manifest 加载校验。
+ */
+export const DOCS_LINE_OWNERSHIP = 'docs' as const;
 
-/** target_repo → 承接仓归属（manifest ownership 词）。world ⇒ stratix-world。 */
-export const TARGET_REPO_OWNERSHIP: Readonly<Record<TargetRepo, RepoOwnership>> = Object.freeze({
+/** target_repo 侧的归属词：manifest 词 ∪ docs 线词。 */
+export type TargetRepoOwnership = RepoOwnership | typeof DOCS_LINE_OWNERSHIP;
+
+/** target_repo → 承接仓归属。world ⇒ stratix-world；docs ⇒ docs 线（同仓分支 `docs/product-atlas`）。 */
+export const TARGET_REPO_OWNERSHIP: Readonly<Record<TargetRepo, TargetRepoOwnership>> = Object.freeze({
   server: 'server',
   world: WORLD_OWNERSHIP,
+  docs: DOCS_LINE_OWNERSHIP,
 });
 
 /** target_repo → human 可读仓名（报错文案用）。 */
 export const TARGET_REPO_LABELS: Readonly<Record<TargetRepo, string>> = Object.freeze({
   server: 'Stratix 主仓（stratix）',
   world: 'Stratix World 仓（stratix-world）',
+  docs: `Stratix 文档线（stratix 同仓分支 ${DOCS_LINE_BRANCH}）`,
 });
 
 /** ownership → 建议去向的 target_repo（给「建议改派」文案用）。 */
@@ -267,9 +293,11 @@ export type OwnershipValidation =
  * 交叉校验：合同写范围 vs target_repo 承接仓（判据见文件头「判定口径」）。
  *
  * 每条 allowedPath：
- *   - 精确命中清单 ⇒ 按那一词判：非本仓归属（world 单）或 world 归属（server 单）⇒ 违规；
+ *   - 精确命中清单 ⇒ 按那一词判：非本仓归属（world 单 / docs 单）或 world 归属（server 单）⇒ 违规；
  *   - 前缀覆盖到清单文件 ⇒ **纯其它归属**才违规（纯本仓 / 混合 / 全 unlisted ⇒ 放行）；
- *   - 全 unlisted ⇒ 放行（新文件面）。
+ *     **docs 单例外**（@since task_1798415991026_31）：清单盖住的任何归属都是代码面 ⇒ 纯与混合一律违规
+ *     （文档线不承接任何代码，见文件头「docs 线」段）；
+ *   - 全 unlisted ⇒ 放行（新文件面 / 文档面）。
  * 清单判不了 ⇒ fail-open（checked:false + reason）。
  */
 export function validateOwnershipAgainstTarget(input: OwnershipValidationInput): OwnershipValidation {
@@ -283,7 +311,7 @@ export function validateOwnershipAgainstTarget(input: OwnershipValidationInput):
   }
   const expectedOwnership = TARGET_REPO_OWNERSHIP[targetRepo];
   for (const entry of classified.results) {
-    // 精确命中：那一词就是这条的归属事实。
+    // 精确命中：那一词就是这条的归属事实（docs 单：清单里没有 docs 词 ⇒ 命中即违规）。
     if (entry.exactOwnership !== null) {
       const ownership = entry.exactOwnership;
       if (ownership === expectedOwnership) continue;
@@ -302,7 +330,12 @@ export function validateOwnershipAgainstTarget(input: OwnershipValidationInput):
     const owns = (REPO_OWNERSHIP_VALUES as readonly RepoOwnership[]).filter(
       (ownership) => ownership === expectedOwnership && entry.underCounts[ownership] > 0
     );
-    if (owns.length === 0 && others.length === 1) {
+    // docs 单（@since task_1798415991026_31）：清单盖住的**任何**归属都是代码面 ⇒ 纯与混合一律违规
+    //   —— 「迁移期两仓都要承接」的宽口径只给代码线；文档分支上的代码改动永不并回主仓。
+    const rejectsCovered = targetRepo === 'docs'
+      ? others.length > 0
+      : owns.length === 0 && others.length === 1;
+    if (rejectsCovered) {
       const ownership = others[0];
       return {
         ok: false,
@@ -329,6 +362,14 @@ function formatOwnershipViolation(
 ): string {
   const samples = exampleFiles.length > 0 ? `（如 ${exampleFiles.map((f) => `"${f}"`).join('、')}）` : '';
   const suggested = OWNERSHIP_TO_TARGET_REPO[ownership];
+  if (targetRepo === 'docs') {
+    return (
+      `写范围「${entry}」按拆仓清单归属 ${ownership} 仓${samples}，是代码面；`
+      + `这条单声明 target_repo=docs（${TARGET_REPO_LABELS.docs}）——`
+      + '文档线只承接拆仓清单之外的文档面（如 docs/**），文档分支上的代码改动永不并回主仓。改派 '
+      + `target_repo=${suggested}，或把该路径（含其子路径）移出写范围。`
+    );
+  }
   if (targetRepo === 'world') {
     return (
       `写范围「${entry}」按拆仓清单归属 ${ownership} 仓${samples}，不是 ${WORLD_OWNERSHIP}；`

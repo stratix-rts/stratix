@@ -46,13 +46,31 @@
  *      幂等门走不到 ⇒ 收割死锁，父会话被迫做三步引用手术）。真未并回才拒 —— 此时门零
  *      拒收信封写明「回落根未配置（STRATIX_DELIVERY_MERGE_DEV_CHECKOUT）」与一行修复
  *      指引（设变量后重启走回落正门，或人工并回），不再只甩一句 detached at <sha>。
+ *  10. **docs 线交付路由**（@since task_1798415991026_31）—— 文档线的交付分支从 `docs/product-atlas`
+ *      长出，并回目标是**那条线**而不是 master。识别靠 **git 事实**（不看声明、不猜）：
+ *      信封 `baseCommit`（交付分叉点）是 `origin/docs/product-atlas` 的祖先 **且不是** `origin/master`
+ *      的祖先 ⇒ 这条交付只能来自 docs 线 worktree（两条线自分叉点 c2ae86bd 后互不包含）。识别成立 ⇒
+ *      **绝不在主根里 merge**（把文档线的整条分叉并进 master 就是落错仓的事故本身）：
+ *      ① 配了 docs 检出（`docsCwd`，组合根经 docs-line-path 解析）且其 HEAD 在 `docs/product-atlas` 上
+ *         ⇒ 在该检出里跑**同一套**守卫 + no-ff 合并流（mergeIn，不存在第二把尺子），回执 scene 写实际合并根；
+ *      ② 没配 docs 检出 / 检出不在那条分支上 ⇒ 先问幂等（交付头已在 docs/product-atlas 血统上 ⇒
+ *         `already_merged`），真未并回才 failed，死因写明 STRATIX_DOCS_PATH 与人工并回指引。
+ *      识别的任一探针判不了（基线引用缺失 / git 不可用）⇒ 按「不是 docs 线」落回既有路径（与引入前逐字同行为）。
  *
  * @since task_1797327504494_37
  * @since task_1797523891956_9 · detached HEAD 守卫 + 同树 already_merged 幂等
  * @since task_1798154863587_1 · 幂等门先走 + 拒收信封带回落根变量名与修复线索
+ * @since task_1798415991026_31 · docs 线交付路由（git 事实识别 + docs 检出同套合并流 / 幂等识别 / 明确拒收）
  */
 
 import { spawnSync } from 'child_process';
+
+import {
+  DELIVERY_LINEAGE_MASTER_REF,
+  DOCS_LINE_BRANCH,
+  DOCS_LINE_CHECKOUT_ENV,
+  DOCS_LINE_LINEAGE_REF,
+} from '../../core/dispatch/target-repo';
 
 /** 一次 git 探测 / 动作的落法：没跑成 = status null（不猜）。 */
 export interface GitProbeResult {
@@ -104,6 +122,14 @@ export interface MergeDeliveryNodeOptions {
    * ⇒ 不回落，照 failed 落（不猜）。getter 形态（组合根接线）允许返回 null = 此刻没配。
    */
   readonly fallbackCwd?: string | null | (() => string | null);
+  /**
+   * **docs 线检出根**（可选；@since task_1798415991026_31）—— 文档线交付（分叉点在 docs/product-atlas
+   * 血统上）的并回目标检出（通常是主仓的 linked worktree `stratix-docs`，HEAD 在 docs/product-atlas 上）。
+   * 没配（undefined / null / 空白）⇒ docs 线交付**不并回 master**：先问幂等（已在 docs/product-atlas 血统上
+   * ⇒ already_merged），真未并回才 failed 并写明 STRATIX_DOCS_PATH。getter 形态允许返回 null = 此刻没配。
+   * 组合根用 app/services/docs-line-path 的 resolveDocsLinePath 解析（env → 兄弟目录回退链）。
+   */
+  readonly docsCwd?: string | null | (() => string | null);
   /** 子进程超时毫秒；缺省 15000。 */
   readonly timeoutMs?: number;
   /** 测试注入口；缺省 child_process.spawnSync。 */
@@ -144,6 +170,50 @@ function mergeBaseIsAncestor(
   timeoutMs: number,
 ): boolean {
   return run(runner, cwd, ['merge-base', '--is-ancestor', head, base], timeoutMs).status === 0;
+}
+
+/**
+ * merge-base --is-ancestor 的**三态**读数（@since task_1798415991026_31）：0 = 是祖先 / 1 = 不是 /
+ * 其它（含探针崩了）= 判不了。识别 docs 线交付要区分「不是」与「判不了」（判不了不猜，落回既有路径）。
+ */
+function ancestryVerdict(
+  runner: typeof spawnSync,
+  cwd: string,
+  head: string,
+  base: string,
+  timeoutMs: number,
+): 'ancestor' | 'not-ancestor' | 'unknown' {
+  const status = run(runner, cwd, ['merge-base', '--is-ancestor', head, base], timeoutMs).status;
+  if (status === 0) return 'ancestor';
+  if (status === 1) return 'not-ancestor';
+  return 'unknown';
+}
+
+/**
+ * docs 线交付识别（git 事实，不猜 · @since task_1798415991026_31）：
+ *   交付分叉点（信封 baseCommit）在 `origin/docs/product-atlas` 血统上 **且不在** `origin/master` 血统上
+ *   ⇒ 'docs'；两条探针任一「不是」⇒ 'main'（普通交付）；任一判不了（基线引用缺失 / git 不可用）⇒ 'unknown'
+ *   （调用方按「不是 docs 线」落回既有路径 —— 与引入前逐字同行为，绝不因为探针判不了就把一条普通交付
+ *   误路由到 docs 检出）。
+ *
+ * why 看分叉点不看交付头：交付头是 worker 新写的提交，并回前两条线上都找不到；分叉点是 worktree 拉起时
+ *   就在文档线上的提交，是「这条交付从哪条线长出来」的唯一可靠事实。两条线自分叉点 c2ae86bd 后互不包含
+ *   ⇒ 「在 docs 血统上且不在 master 血统上」只能来自 docs 线 worktree；master 系的分叉点在 origin/master
+ *   祖先链上 ⇒ 第二条探针就把它挡回 'main'。
+ */
+function probeDeliveryLine(
+  runner: typeof spawnSync,
+  cwd: string,
+  baseCommit: string,
+  timeoutMs: number,
+): 'docs' | 'main' | 'unknown' {
+  const onDocs = ancestryVerdict(runner, cwd, baseCommit, DOCS_LINE_LINEAGE_REF, timeoutMs);
+  if (onDocs === 'not-ancestor') return 'main';
+  if (onDocs === 'unknown') return 'unknown';
+  const onMain = ancestryVerdict(runner, cwd, baseCommit, DELIVERY_LINEAGE_MASTER_REF, timeoutMs);
+  if (onMain === 'ancestor') return 'main';
+  if (onMain === 'unknown') return 'unknown';
+  return 'docs';
 }
 
 /* ══════════════ 分支态守卫 + 同树幂等（@since task_1797523891956_9） ══════════════ */
@@ -345,6 +415,14 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : null;
   };
+  /** docs 线检出根（@since task_1798415991026_31）：显式配置才有；undefined / null / 空白 = 没配（null）。 */
+  const docsCwdOf = (): string | null => {
+    if (options.docsCwd === undefined || options.docsCwd === null) return null;
+    const value = typeof options.docsCwd === 'function' ? options.docsCwd() : options.docsCwd;
+    if (value === null) return null;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
 
   /**
    * **同一套**守卫 + 合并流（门一 dirty / 门二 merge-base 幂等 / 门三 同树幂等 / no-ff 合并），
@@ -429,6 +507,84 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
     };
   };
 
+  /**
+   * docs 线交付的路由（@since task_1798415991026_31 · 文件头禁止事项 10）：
+   *   配了 docs 检出且其 HEAD 在 docs/product-atlas 上 ⇒ 该检出里跑同一套合并流（mergeIn）；
+   *   否则 ⇒ 幂等识别（交付头已在 docs/product-atlas 血统上 ⇒ already_merged）→ 真未并回才 failed。
+   *   任何一条路都**不**在主根里 merge（文档线分叉并进 master = 落错仓）。
+   */
+  const routeDocsLineDelivery = (input: MergeDeliveryInput, whyDocs: string): DeliveryMergeReceipt => {
+    const base: Pick<DeliveryMergeReceipt, 'branch' | 'baseCommit'> = {
+      branch: input.branch,
+      baseCommit: input.baseCommit,
+    };
+    const docsRoot = docsCwdOf();
+    if (docsRoot !== null) {
+      // docs 检出也要过**同一道**分支态守卫：游离头 / 判不了 ⇒ 不并（与回落检出同口径）。
+      const docsHead = probeHeadState(runner, docsRoot, timeoutMs);
+      if (docsHead.onBranch === null) {
+        return {
+          ...base,
+          outcome: 'failed',
+          mergeCommit: null,
+          detail: `${whyDocs}；docs 检出判不了分支态（${docsRoot}）：${docsHead.detail ?? '不猜'}`,
+          scene: null,
+        };
+      }
+      if (docsHead.onBranch === false) {
+        return {
+          ...base,
+          outcome: 'failed',
+          mergeCommit: null,
+          detail: `${whyDocs}；docs 检出不在分支上（detached at ${docsHead.sha ?? 'unknown'}，${docsRoot}），不并`,
+          scene: docsRoot,
+        };
+      }
+      // 分支名逐字核对：并回目标只有 docs/product-atlas 这一条线（检出门在别的分支上 ⇒ 不猜意图）。
+      if (docsHead.ref !== `refs/heads/${DOCS_LINE_BRANCH}`) {
+        return {
+          ...base,
+          outcome: 'failed',
+          mergeCommit: null,
+          detail: `${whyDocs}；docs 检出（${docsRoot}）当前在 ${docsHead.ref ?? '未知分支'} 上，不在 ${DOCS_LINE_BRANCH} 上，不并`,
+          scene: docsRoot,
+        };
+      }
+      const receipt = mergeIn(docsRoot, input);
+      const via = `${whyDocs} → 并回 docs 检出 ${docsRoot}`;
+      return {
+        ...receipt,
+        // 成功 / 幂等也写实际合并根（docs 检出）；失败路 receipt.scene 已是 docs 根或 null，原样保留。
+        scene: receipt.scene ?? docsRoot,
+        detail: receipt.detail === null ? via : `${via}：${receipt.detail}`,
+      };
+    }
+    // 没配 docs 检出：幂等门先走（零副作用）—— 交付头 / 分支已在 docs/product-atlas 血统上 ⇒ already_merged。
+    const subject = input.headCommit?.trim() || input.branch;
+    if (
+      mergeBaseIsAncestor(runner, cwdOf(), subject, DOCS_LINE_LINEAGE_REF, timeoutMs)
+      || mergeBaseIsAncestor(runner, cwdOf(), subject, DOCS_LINE_BRANCH, timeoutMs)
+    ) {
+      return {
+        ...base,
+        outcome: 'already_merged',
+        mergeCommit: null,
+        detail: `${whyDocs}；交付已在 ${DOCS_LINE_BRANCH} 血统上（docs 检出未配置，未重跑 git merge）`,
+        scene: null,
+      };
+    }
+    return {
+      ...base,
+      outcome: 'failed',
+      mergeCommit: null,
+      detail:
+        `${whyDocs}，不并回 master；docs 检出未配置（${DOCS_LINE_CHECKOUT_ENV}）—— `
+        + `把它设为 ${DOCS_LINE_BRANCH} 的检出路径并重启服务（在 docs 检出里并回），`
+        + `或在 docs 检出里人工 git merge --no-ff ${input.branch}`,
+      scene: null,
+    };
+  };
+
   return {
     /**
      * 合并一条已交付的分支回它的基线（git merge --no-ff）。
@@ -440,6 +596,17 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
         branch: input.branch,
         baseCommit: input.baseCommit,
       };
+
+      // 门零之前：**docs 线交付识别 + 路由**（@since task_1798415991026_31）—— 识别靠 git 事实（分叉点
+      //   在哪条线的血统上），成立就绝不进主根的合并流（见 routeDocsLineDelivery）；
+      //   'main' / 'unknown' 都落回下面的既有路径（unknown = 探针判不了 ⇒ 不猜、不误路由）。
+      const deliveryLine = probeDeliveryLine(runner, cwd, input.baseCommit, timeoutMs);
+      if (deliveryLine === 'docs') {
+        return routeDocsLineDelivery(
+          input,
+          `docs 线交付（分叉点 ${input.baseCommit.slice(0, 12)} 在 ${DOCS_LINE_BRANCH} 血统上）`,
+        );
+      }
 
       // 门零：**分支态守卫**（@since task_1797523891956_9）—— HEAD 不在任何分支上（游离头）时
       //   合并会产出一个没有引用指向的提交（发版部署把项目根置于 detached HEAD 是有意行为；

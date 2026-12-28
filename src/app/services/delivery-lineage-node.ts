@@ -25,6 +25,15 @@
  *   - **判不了不猜**：git 不在 / 不在仓里 / 基线或提交不可达（退出码 128 等）⇒ null，
  *     由 core 的纯函数落成 unknown。
  *
+ * docs 线血统（@since task_1798415991026_31）：判据从「单基线」变「基线表」（单源 core/dispatch/target-repo.ts
+ *   的 DELIVERY_LINEAGE_BASELINE_REFS）：主基线 origin/master 上不是祖先 ⇒ 再问 docs 线基线
+ *   origin/docs/product-atlas —— 成立就是「已并回它那条线」（true）。文档交付按设计永不并回 master，
+ *   只拿 master 判它会把每条文档交付都误报成「未并回」（m15 实证：task_1798415779431_24 的文档提交
+ *   7bde9743 已在 docs/product-atlas 血统上，旧探针恒判未并回）。这台机器上没有那条线（引用解不出来）
+ *   ⇒ 该基线不参与、不告警（是「没有这条线」，不是「判不了」），结论与引入前逐字相同。
+ *   why 本探针只回布尔：core/needs-you 的 `DeliveryLineageProbe` 契约是 `(head, base) => boolean | null`，
+ *   「并回到哪条线」的点名由 mission 侧探针（task-service 的 createGitDeliveryLineageProbe）承担。
+ *
  * 禁止事项：只读判定 —— 不 checkout、不 merge、不 push、不改引用；本文件是 **Node 侧模块**
  * （与 task-delivery-node / integration-pipeline-node 同族，静态 import child_process），
  * 不进渲染 bundle；渲染等没有 child_process 的宿主不引它 —— 探针缺省恒判不了，不抛。
@@ -32,6 +41,10 @@
 
 import { spawnSync } from 'child_process';
 
+import {
+  DELIVERY_LINEAGE_BASELINE_REFS,
+  DELIVERY_LINEAGE_MASTER_REF,
+} from '../../core/dispatch/target-repo';
 import type { DeliveryLineageProbe } from '../../core/needs-you';
 
 /** 单次 git 调用的超时（毫秒）—— 与 task-service 的 DELIVERY_LINEAGE_GIT_TIMEOUT_MS 同值。 */
@@ -41,8 +54,9 @@ export const DELIVERY_LINEAGE_GIT_TIMEOUT_MS = 5_000;
  * 判「已并回」对照的**当前基线**引用（服务侧口径）—— 与 task-service 的 createGitDeliveryLineageProbe
  * 同款（那边也钉 `origin/master`）。为什么不用信封 `workspace.baseCommit`（每条交付自己的分叉点）：
  * 交付分支从分叉点长出，head 恒是它的后代，拿分叉点当基线 ⇒ 判据恒假（见文件头口径修正段）。
+ * 值来自 core/dispatch/target-repo.ts 的基线表（单源）；这里保留原名供既有调用方 / 测试引用。
  */
-export const DELIVERY_LINEAGE_BASELINE_REF = 'origin/master';
+export const DELIVERY_LINEAGE_BASELINE_REF = DELIVERY_LINEAGE_MASTER_REF;
 
 /** git 探针的一次运行结果（只要状态码与 stderr；状态 null = 没跑成）。 */
 export interface GitLineageRunResult {
@@ -69,6 +83,12 @@ export interface DeliveryLineageNodeOptions {
    * 生产走缺省（与 task-service 同款）；测试替身可指向临时仓的 `master`。
    */
   readonly baselineRef?: string;
+  /**
+   * **次基线表**（@since task_1798415991026_31 · docs 线血统）：主基线上不是祖先时逐条再问，
+   * 任一条成立 ⇒ 已并回它那条线。缺省 = 基线表去掉主基线那条（生产：`origin/docs/product-atlas`）；
+   * 传 `[]` 关掉（只问主基线，与引入前逐字同行为 —— 只给只想钉单基线的测试用）。
+   */
+  readonly extraBaselineRefs?: readonly string[];
 }
 
 /** 进程 cwd（渲染层没有 ⇒ undefined）。 */
@@ -94,9 +114,10 @@ function defaultGitRunner(args: readonly string[], cwd: string): GitLineageRunRe
 /**
  * 创建交付血统探针（Node 实现）：`(head, base) => true | false | null`。
  *
- * 判据：**head 是否当前基线（`origin/master`）的祖先** —— true = 已并回 / false = 未并回 /
- * null = 判不了（不猜）。第二个入参 `base` 是 core 的 `DeliveryLineageProbe` 契约带来的
- * （信封里的交付时分叉点），**不参与判定**：拿它当基线会让判据恒假（见文件头口径修正段）。
+ * 判据：**head 是否当前基线（`origin/master`）的祖先**；不是时再问次基线表（docs 线
+ * `origin/docs/product-atlas`，@since task_1798415991026_31）—— 任一基线的祖先 ⇒ true = 已并回 /
+ * 都不是 ⇒ false = 未并回 / 判不了 ⇒ null（不猜）。第二个入参 `base` 是 core 的 `DeliveryLineageProbe`
+ * 契约带来的（信封里的交付时分叉点），**不参与判定**：拿它当基线会让判据恒假（见文件头口径修正段）。
  *
  * @example
  * ```ts
@@ -108,8 +129,14 @@ export function createGitDeliveryLineageProbeNode(options: DeliveryLineageNodeOp
   const logger = options.logger ?? ((): void => { /* 缺省静默 */ });
   const runGit = options.runGit ?? defaultGitRunner;
   const baselineRef = (options.baselineRef ?? DELIVERY_LINEAGE_BASELINE_REF).trim();
+  const extraBaselineRefs = (options.extraBaselineRefs ?? DELIVERY_LINEAGE_BASELINE_REFS)
+    .map((ref) => ref.trim())
+    .filter((ref) => ref.length > 0 && ref !== baselineRef);
   // 正结论（已并回）单调有效 —— 当前基线只往前走；键 = `${head}→${baselineRef}`。
   const ancestors = new Set<string>();
+  // 这台机器上**没有**的次基线（引用解不出来）按引用记一次：不反复问、也不刷告警 ——
+  //   没配 docs 线的部署是常态，不是故障。
+  const absentBaselines = new Set<string>();
   return (head: string, _deliveryBase: string): boolean | null => {
     const headKey = head.trim();
     if (headKey.length === 0 || baselineRef.length === 0) return null;
@@ -125,7 +152,30 @@ export function createGitDeliveryLineageProbeNode(options: DeliveryLineageNodeOp
       ancestors.add(key);
       return true;
     }
-    if (result.status === 1) return false;
+    if (result.status === 1) {
+      // 主基线上不是祖先 ⇒ 逐条问次基线（docs 线）：成立 ⇒ 已并回它那条线。
+      //   这台机器上没有那条线（rev-parse 解不出引用）⇒ 不参与、不告警（没有这条线 ≠ 判不了）。
+      for (const ref of extraBaselineRefs) {
+        if (absentBaselines.has(ref)) continue;
+        if (runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd).status !== 0) {
+          absentBaselines.add(ref);
+          continue;
+        }
+        const extra = runGit(['merge-base', '--is-ancestor', headKey, ref], cwd);
+        if (extra.status === 0) {
+          ancestors.add(key);
+          return true;
+        }
+        if (extra.status !== 1) {
+          logger(
+            `[delivery-lineage] 血统探针判不了（head ${headKey}）：次基线 ${ref} git merge-base 判不了`
+              + `（${extra.stderr.trim() || '未知原因'}）—— 不猜`
+          );
+          return null;
+        }
+      }
+      return false;
+    }
     logger(
       `[delivery-lineage] 血统探针判不了（head ${headKey}）：git merge-base 判不了` +
         `（${result.stderr.trim() || '未知原因'}）—— 当前基线 ${baselineRef} 或提交不可达 / git 不可用 / 超时，不猜`

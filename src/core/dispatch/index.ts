@@ -18,3 +18,4 @@ export * from './fanout-gate';
 export * from './match';
 export * from './pump';
 export * from './session-reuse';
+export * from './target-repo';
