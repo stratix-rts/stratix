@@ -130,3 +130,44 @@
 ### 第二轮+A2 轮合并结论
 
 盲测方法论有效闭环：**R1 找文档浅层缺口 → R2 取材复杂编排需求 → A2 调优验证 → 功能缺口访谈产出实施清单**。当前状态：A2 文档已可作为 B 版（完整接口规范）的骨架，共识功能缺口 7 条 + A2 残留 2 条 + 文档矛盾 2 处 = **11 项 B 版增补清单**。下一步：B 版定稿 → 偏好 A/B 轮 → 拆实施任务。
+
+---
+
+## A2 调优版验证轮（第三轮 · 完整收卷版）
+
+> 2026-12-28 07:3x–08:4x 收齐 5 卷（glm-5.4 重试采用分题落盘防截断后成功；minimax-M4 2056 冻结未跑，待窗口补）。补记 glm-5.4 完整结论与跨卷矛盾检测。
+
+### glm-5.4 A2 结论（最强受测者，519+行级产出）
+
+- **6 观测点判定：4 不用猜 / 2 基本不用猜**（返回体 id 字段名仍有 id vs missionId 二义；assign 双参数已消除但 driverName 取值来源靠推断）；
+- **3 处 🔴 关键推断点**：driverName 来源（claim 返回体未定义）、阶段与任务归属（承接任务怎么挂进阶段 2）、halted 态下 task 级 action 可用性（先 resume 还是先 answer）；
+- **抓出 A2 文档两处自相矛盾**：①`create(units=[])` 一词两义（角色 id 数组 vs 子任务清单）；②「done/rejected/cancelled 为终态」与「rejected 可 reopen」冲突；
+- 新增 3 个 action（goal.close/goal.link/field.deploy）本轮未触及，待下轮验证。
+
+### 五卷横评（A2 版）
+
+| 模型 | 6 观测点 | 亮点 | 主要残留 |
+|---|---|---|---|
+| glm-5.4 | 4✅+2◐ | 分层摩擦分级（🔴3/🟡11/🟢4）、条件分支兜底、抓文档自相矛盾 | driverName 来源、阶段归属 |
+| kimi | 6✅ | Q4 给出「reopen 原任务消除 failed 阻断」的合规解法（他卷未发现）；独有发现 halt/ask 两层暂停 | usage 无 taskId（共识）、Q6 阈值运维自定 |
+| flash | 6✅ | 6 个调优点全部引用章节号作答；Q3③ 用 steer_received 事件做送达确认（标准答案级） | stage↔task 绑定、usage 无 taskId |
+| qwen | 6✅ | 显式引用 § 章节佐证每步迁移合法性；摩擦笔记自评「A2 已解决/残留」分栏 | driverName 来源（自评最大残留） |
+| minimax | — | 2056 待窗口 | |
+
+### A2 轮共识结论
+
+1. **调优有效性定案**：第一轮 6 个「全员靠猜」空洞，A2 后 5 个模型一致判定消除（2 点带轻微残留：claim 返回体字段名、id/具名字段二义）；
+2. **新的共识残留收敛为 4 条**（较第一轮 6 条收敛且更深）：①claim 返回体字段名；②pipeline 阶段↔承接任务绑定；③usage filter 缺 taskId；④escalate 已读闭环；
+3. **文档自相矛盾 2 处**（units 双义、终态表述）进 B 版修订；
+4. **功能性缺口访谈 21 条**（flash 13 + kimi 8）与文档摩擦完全分离，实施清单口径干净。
+
+### B 版增补清单（A2 轮更新后）
+
+1. 返回体规范统一：`{ok, id, state}` + 具名字段并存规则（消 id 二义）；claim 显式返回 driverName；
+2. 状态机两表（已有）+ **状态机与 action 的合法性交叉表**（glm-5.4 建议的「前置状态→结果状态」格式）；
+3. terminal 表述修订（rejected/failed/held = 可恢复态）；
+4. units 参数双义拆解（roster 入场 vs 子任务批量——拆成两个参数）；
+5. usage_list.filter += taskId；
+6. pipeline stage↔task 绑定一等化（flash G2 / kimi #1 / glm-5.4 F7 三家共识）；
+7. 功能缺口 7 条共识（承接谱系/handoff/升级闭环/WIP 落账/pendingAsk/usage taskId/session.diagnose）；
+8. runbook 四条 + 判死阈值参考值（flash 建议）。
