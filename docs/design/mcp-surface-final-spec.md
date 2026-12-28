@@ -193,13 +193,25 @@ stratix serve start|stop|status|logs
 
 | 安装面 | 消费者 | 顶层 help 内容 |
 |---|---|---|
-| 运维面（完整版，人类安装即得） | 人类 / 运维脚本 | **中文 Quick Start 三步**（serve start → team roster_create → mission create+enqueue）+ 三段命令树 + 「看板 board / 排障 doctor」指路 |
+| 运维面（完整版，人类安装即得） | 人类 / 运维脚本 | **中文 Quick Start 四步**（serve start → team roster_create → mission create+enqueue → **connect 让 Agent 接入**）+ 三段命令树 + 「看板 board / 排障 doctor」指路 |
 | worker 面（§4.4 拆分） | worker 进程 | 五动词 + version + 能力边界声明（§3.1/§4.4）；参数级用 `stratix pull --help` |
 | MCP instructions + tools/list | 编排 copilot | 心智模型四段（§2.5）+ 19 工具 schema |
 
 - **人类面中文**纪律延伸到 help：说明文字中文，命令/参数保持英文；
 - Quick Start 是运维面 help 的**固定首段**（人类装完工具第一眼看到的就是它，不是 19 个域的命令墙）；
 - help 文案同样从 schema 单一源派生，接口变更自动反映，零手工同步。
+
+### 4.6 connect：MCP 接线一条命令（owner 09:46 之问）
+
+**冷启动副驾不需要知道去哪连 MCP**——连接信息属于配置层，不属于 Agent 上下文层：
+
+- `stratix connect [--global]`：读取服务注册的连接信息（端口/传输方式），写入当前项目 `.mcp.json`（`--global` 写用户级客户端配置）——生态同型：`gh auth setup-git` / `claude mcp add`；
+- 之后所有冷启动 Agent：客户端按配置自动握手 → initialize 收 instructions（§2.5）+ tools/list——**Agent 全程不知端口**，只知道「我有这些工具」；
+- 裸 Agent（没接线）兜底：CLI 面完整可用；`--help` Quick Start 指路 connect；
+- `serve start` 时检测未 connect 过则输出一行提示（不强制，omakase 不打断）；
+- connect 写入的 server 声明自带 apiVersion 协商（版本门同构）。
+
+**分层归位**：人类/安装时刻跑一次 connect；Agent 冷启动零配置零知识即可用；端口/传输细节永远不进 Agent 上下文（进上下文的就是漂移源，同 §3.1 抄书禁令同理）。
 
 **version 与 --help：Node 生态默认命令一等公民**：
 
