@@ -12,6 +12,9 @@
  *   ⑥ 受控停止在跑的任务（task_252）—— 脚本化 transport 挂起 → stopTask → AbortSignal 触发
  *      → 传输层收尾（aborted）→ 终态 failed（既有六态）→ 角色占位释放 → 队列下一条接着跑；
  *      失败现场（worktree diff / 会话 log）落盘保留。
+ *   ⑦ steer 不拉第二个写者（task_1798483731413_34 · 双写者防损）—— 首轮 spawn 不回报会话
+ *      事件（模拟 openclaw 网关形态）但经 `onLaunchSessionId` 回执拉起会话 ⇒ steer 判定
+ *      验到活写者 ⇒ 续轮 resume 接手同一会话（sessionId 相同）；回执缺席 ⇒ 仍 restart。
  * 输入：无（自足单测；store 用 createStore() 隔离世界态，总线用 resetBus() 隔离订阅）。
  * 输出：断言失败即红。
  * 禁止事项：
@@ -1160,5 +1163,150 @@ describe('HUD task.steer 接线（mission_1797017966689_24 · R1）：组合根�
     expect(unhandled).toContainEqual({ channel: 'command', type: 'task.steer' });
     // 状态纹丝不动：仍是 queued（没有执行环 ⇒ 也不会有人把它跑起来）。
     expect(store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('queued');
+  });
+});
+
+describe('steer 不拉第二个写者（task_1798483731413_34 · 双写者防损）：拉起会话台账是 steer 判定的第②级证据', () => {
+  let stops: Array<() => void> = [];
+
+  beforeEach(() => {
+    resetBus();
+    stops = [];
+  });
+
+  afterEach(() => {
+    stops.forEach((stop) => stop());
+    resetBus();
+  });
+
+  /** 建一个在档角色 + 「已装 claude-code」检出记录（照上方 HUD describe 的同名夹具）。 */
+  function registerCharacter(store: CoreStore, service: StratixService, name: string): string {
+    const created = service.character.createCharacter({
+      name,
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      persona: '冷静的战术分析师。',
+    });
+    if (!created.ok) throw new Error(`建档失败：${created.code}`);
+    store.setDetectedAgents([
+      { kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null },
+    ]);
+    return created.character.id;
+  }
+
+  /** 一次 spawn 的记账：sessionId = 该轮 spawn options 里的续接会话 id（resume 与否的直接证据）。 */
+  type SpawnCall = { prompt: string; sessionId: string | null | undefined; aborted: boolean };
+
+  /**
+   * 脚本化 transport（照上方 task.steer 用例的同款骨架）：首轮钉在半路等 AbortSignal
+   * （steer 会中止它），续轮钉在半路等外部 release。返回续轮的释放函数（收尾用）。
+   * `launchSessionId` 非空 ⇒ 首轮 spawn 开头就调 `options.onLaunchSessionId(id)`（模拟
+   *   runtime 在 prepare 之后回执「生效的独占会话」）；**全程不 yield session 事件**
+   *   （模拟 openclaw 网关形态：运行中不回报会话 id —— 事故里的实证边界）。
+   */
+  function scriptedTwoRoundTransport(
+    calls: SpawnCall[],
+    launchSessionId: string | null
+  ): { factory: TaskTransportFactory; releaseContinuation: () => void } {
+    let releaseContinuation: () => void = () => { /* 占位（构造时立刻被替换，照既有 gatedScript 惯例） */ };
+    const continuationGate = new Promise<void>((resolve) => {
+      releaseContinuation = resolve;
+    });
+    const factory: TaskTransportFactory = () => ({
+      spawn: (prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => {
+        const record: SpawnCall = { prompt, sessionId: options?.sessionId, aborted: false };
+        calls.push(record);
+        return {
+          [Symbol.asyncIterator]: () =>
+            (async function* run(): AsyncGenerator<TransportEvent> {
+              if (calls.length === 1) {
+                // 首轮：runtime prepare 后的回执（模拟）—— 有 id 才喂，null = 无独占会话不挂。
+                if (launchSessionId !== null) options?.onLaunchSessionId?.(launchSessionId);
+                const signal = options?.signal;
+                await new Promise<void>((resolve) => {
+                  if (!signal || signal.aborted) {
+                    resolve();
+                    return;
+                  }
+                  signal.addEventListener('abort', () => resolve(), { once: true });
+                });
+                record.aborted = true;
+                yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+                return;
+              }
+              await continuationGate;
+              yield { type: 'done', exitCode: 0, text: '续轮干完了', sessionId: null };
+            })(),
+        };
+      },
+    });
+    return { factory, releaseContinuation };
+  }
+
+  it('首轮不回报会话事件但 onLaunchSessionId 回执了活写者 ⇒ steer 判 resume，续轮带同一 sessionId（不拉第二个写者）', async () => {
+    const store = createStore();
+    const calls: SpawnCall[] = [];
+    const { factory: createTransport, releaseContinuation } = scriptedTwoRoundTransport(calls, 'sess-live-1');
+
+    const service = createStratixService({ store, taskExecution: { createTransport } });
+    stops.push(() => service.stop());
+    const characterId = registerCharacter(store, service, '双写者防损甲');
+
+    const task = service.task.assignTask({ characterId, prompt: '原始合同' });
+    if (!task) throw new Error('派发失败');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'running',
+      '首轮进入 running'
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.sessionId).toBeNull(); // 首轮本就无续接 id
+
+    // 事故口径（task_1798466215231_11）：service 重启 / 网关形态运行中 ⇒ 会话事件从不回报，
+    //   旧判定只看回报侧台账 ⇒ 误判 restart 重发原合同 ⇒ 同一 worktree 第二个写者。
+    emitCommand({ type: 'task.steer', taskId: task.id, instruction: '改成往东', by: 'xunji' });
+    await waitFor(() => calls.length === 2, '续轮被拉起');
+
+    expect(calls[0]?.aborted).toBe(true); // 当前轮照旧被中止（resume 语义 = 中止后接手）
+    // 判定翻案的关键一行：续轮 resume **同一**会话 —— 接手，不是双写。
+    expect(calls[1]?.sessionId).toBe('sess-live-1');
+    expect(calls[1]?.prompt).toContain('改成往东');
+
+    // 续轮收尾 ⇒ completed（追加指令不算失败相位 —— 状态机没有新增状态词）。
+    releaseContinuation();
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'completed',
+      '续轮收尾'
+    );
+  });
+
+  it('回执缺席（null/不挂）⇒ steer 仍 restart：续轮 sessionId 为 null（既有行为逐字不变）', async () => {
+    const store = createStore();
+    const calls: SpawnCall[] = [];
+    const { factory: createTransport, releaseContinuation } = scriptedTwoRoundTransport(calls, null);
+
+    const service = createStratixService({ store, taskExecution: { createTransport } });
+    stops.push(() => service.stop());
+    const characterId = registerCharacter(store, service, '双写者防损乙');
+
+    const task = service.task.assignTask({ characterId, prompt: '原始合同' });
+    if (!task) throw new Error('派发失败');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'running',
+      '首轮进入 running'
+    );
+    expect(calls).toHaveLength(1);
+
+    emitCommand({ type: 'task.steer', taskId: task.id, instruction: '改成往西', by: 'xunji' });
+    await waitFor(() => calls.length === 2, '续轮被拉起');
+
+    // 两级台账都验不出活写者 ⇒ 维持 restart 既有行为：重发原合同、不带会话 id。
+    expect(calls[1]?.sessionId).toBeNull();
+    expect(calls[1]?.prompt).toContain('改成往西');
+
+    releaseContinuation();
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'completed',
+      '续轮收尾'
+    );
   });
 });

@@ -3615,7 +3615,7 @@ export type TaskSteerOutcome =
       readonly taskId: string;
       /** 受理追加指令那一刻的相位（仍是 running：当前轮正在退，续轮尚未开始）。 */
       readonly status: TaskStatus;
-      /** resume = 中止当前轮后同会话续一轮；restart = 没有会话 id，重发原合同并带追加指令；
+      /** resume = 中止当前轮后同会话续一轮；restart = 没有验到任何活写者证据，重发原合同并带追加指令；
        *  answered = 没有执行现场的阻塞提问任务：这条指令就是回答，清标记后 worker 继续原 run（不续轮）。 */
       readonly mode: 'resume' | 'restart' | 'answered';
     }
@@ -7006,6 +7006,32 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   不带这一列（core 零 IO，会话 id 是 app 层与 adapter 之间的事）。任务到终态后清掉，不积历史。
    */
   const taskSessionIds = new Map<string, string>();
+  /**
+   * 本进程**拉起**的生效独占会话台账（taskId → sessionId；@since task_1798483731413_34 · 双写者防损）。
+   *
+   * 与 `taskSessionIds` 的分工：那边记 CLI **回报**的会话 id（事件流 / done；openclaw 网关形态
+   *   运行中不回报 ⇒ 重启续跑的任务那边恒空）；这边记**本进程每轮 spawn 拉起的生效独占会话**
+   *   —— runtime 在 prepare 之后经 `SpawnOptions.onLaunchSessionId` 回执（`null` = 该形态
+   *   没有独占会话，不记）。service 重启后续跑轮的回执在这里 ⇒ steer 判定（steerTask）
+   *   两级台账任一验到都走 resume，接手同一会话（事故 task_1798466215231_11：只看回报侧
+   *   ⇒ 活写者被误判 restart ⇒ 同一 worktree 拉进第二个写者）。
+   *   首轮常规跑两边通常同值（openclaw 的 `--session-id` 回报与拉起同一 id）⇒ 零语义差；
+   *   重启续跑（resume via restartResume / steer）只有这边有值 —— 这正是要补的证据。
+   * 有界：终态两处清理（settle / task.failed）对齐 `taskSessionIds` 的既有口径；
+   *   受理重派 = set 覆盖，台账不会长。
+   */
+  const taskLaunchSessionIds = new Map<string, string>();
+  /**
+   * 每轮 spawn 的 `onLaunchSessionId` 回执喂账（@since task_1798483731413_34）：钩子抛错
+   *   吞掉只记日志 —— 回执坏了不许把 spawn 链带崩（与 runtime 侧同一条纪律）。
+   */
+  const noteTaskLaunchSessionId = (taskId: string, sessionId: string | null): void => {
+    try {
+      if (sessionId !== null) taskLaunchSessionIds.set(taskId, sessionId);
+    } catch (error) {
+      logger(`[task-service] 拉起会话回执记账失败（${taskId}）：${describe(error)}`);
+    }
+  };
 
   /**
    * steer 受理表（steer S2）：taskId → 已受理、尚未被续轮接手的追加指令。
@@ -8854,6 +8880,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const pullRun = beginRun(task, kind, pullRunId);
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
+        // 拉起会话回执喂台账（@since task_1798483731413_34 · 双写者防损）： steer 判定的
+        //   第②级证据源（runtime 在 prepare 之后回执；null = 无独占会话，不记）。
+        onLaunchSessionId: (sessionId) => noteTaskLaunchSessionId(taskId, sessionId),
         ...executionOptionsFor(task, pullLane),
         runId: pullRunId,
         // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
@@ -10539,6 +10568,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const settle = (record: TaskPersistRecord, source: ExpSource): void => {
     // steer S1：终态快照已带着会话 id 落库 ⇒ 台账清掉，不积历史。
     taskSessionIds.delete(record.id);
+    // 拉起会话台账同口径（@since task_1798483731413_34 · 双写者防损）：任务终态 ⇒
+    //   本进程不会再有这一条的续跑，活写者台账随之清掉（有界；对齐上行既有口径）。
+    taskLaunchSessionIds.delete(record.id);
     // steer S2：任务已终态 ⇒ 没被接手的追加指令作废（否则这条任务永远回 already-steering）。
     steerRequests.delete(record.id);
     // steer 投递结局（task_1797364262794_1）：任务终态 ⇒ 未被读走的结局按 null 结案
@@ -11008,6 +11040,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         persist(taskEventToRecord(event.task));
         taskSessionIds.delete(event.task.id); // steer S1：终态快照已落库，台账清掉
+        taskLaunchSessionIds.delete(event.task.id); // 拉起会话台账同口径清掉（本单，双写者防损）
         steerRequests.delete(event.task.id); // steer S2：没被接手的追加指令作废
         dropSteerDeliveryOutcome(event.task.id); // steer 投递结局：终态 ⇒ 未读走的按 null 结案
         dequeue(event.task);
@@ -11941,7 +11974,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             syntheticEvent !== null
               ? singleEventStream(syntheticEvent)
               : transport.spawn(roundPrompt, {
-                  sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
+                  // resume 续接会话 id（@since task_1798483731413_34 · 双写者防损）：受理判定
+                  //   已按两级台账验活；这里再回退一发拉起台账（受理 → 续轮之间被清理的窄窗兜住）。
+                  sessionId:
+                    steer.mode === 'resume'
+                      ? (taskSessionIds.get(task.id) ?? taskLaunchSessionIds.get(task.id) ?? null)
+                      : null,
                   signal: round.controller.signal,
                   ...executionOptionsFor(task, steerLane),
                   runId: steerRunId,
@@ -11955,6 +11993,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                     ? { thinkingGraceMs: steerLane.thinkingGraceMs }
                     : {}),
                   onIdleCheck,
+                  // 拉起会话回执喂台账（@since task_1798483731413_34 · 双写者防损）：
+                  //   steer 判定的第②级证据源（每轮都喂 —— steer 续轮若又被 steer，判定靠它）。
+                  onLaunchSessionId: (sessionId) => noteTaskLaunchSessionId(task.id, sessionId),
                   // 墙钟续期句柄登记（steer 延时模式）：延长受理后，在飞轮次的计时器跟着新期限重排。
                   onWallClockArmed: wallClockRegistrarFor(task),
                   cwd,
@@ -12382,6 +12423,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   ? { idleTimeoutMs: taskLane.idleTimeoutMs }
                   : {}),
                 onIdleCheck,
+                // 拉起会话回执喂台账（@since task_1798483731413_34 · 双写者防损）：
+                //   steer 判定的第②级证据源（重启续跑轮：重启后 taskSessionIds 恒空，
+                //   活写者证据只有这一条路）。
+                onLaunchSessionId: (sessionId) => noteTaskLaunchSessionId(task.id, sessionId),
                 // 墙钟续期句柄登记（steer 延时模式）：延长受理后，在飞轮次的计时器跟着新期限重排。
                 onWallClockArmed: wallClockRegistrarFor(task),
                 cwd,
@@ -12796,6 +12841,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   ? { idleTimeoutMs: continuationLane.idleTimeoutMs }
                   : {}),
                 onIdleCheck,
+                // 拉起会话回执喂台账（@since task_1798483731413_34 · 双写者防损）：
+                //   steer 判定的第②级证据源（审批续段轮同样可能被 steer）。
+                onLaunchSessionId: (sessionId) => noteTaskLaunchSessionId(task.id, sessionId),
                 // 墙钟续期句柄登记（steer 延时模式）：延长受理后，在飞轮次的计时器跟着新期限重排。
                 onWallClockArmed: wallClockRegistrarFor(task),
                 // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
@@ -13526,7 +13574,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         message: `任务「${taskId}」在本进程没有执行现场，无法追加指令`,
       };
     }
-    const mode = taskSessionIds.has(taskId) ? 'resume' : 'restart';
+    // —— resume / restart 判定（@since task_1798483731413_34 · 双写者防损）——
+    //   事故（task_1798466215231_11 / mission_1798469685127_3）：判定原来只看内存台账
+    //   `taskSessionIds`（CLI **回报**的会话 id）—— openclaw 网关形态运行中不回报会话
+    //   事件（id 要等 CLI 返回才有）⇒ service 重启后续跑任务的活写者（explicit 会话）
+    //   在场却验不出 ⇒ 误判 restart 重发原合同，同一 worktree 拉进第二个写者。
+    //   fix：补第②级证据 —— 「本进程**拉起**的生效独占会话台账」（`taskLaunchSessionIds`，
+    //   见台账定义处注释）：两级台账任一验到都走 resume（attach 同一会话，接手不双写）；
+    //   两处都验不出 ⇒ 维持 restart 既有行为（重发原合同；MCP 工具回执形状逐字不变，
+    //   无需扩合同）。
+    const rememberedSessionId =
+      taskSessionIds.get(taskId) ?? taskLaunchSessionIds.get(taskId) ?? null;
+    const mode: 'resume' | 'restart' = rememberedSessionId !== null ? 'resume' : 'restart';
     const request: SteerRequest = { instruction, by, at: Date.now(), mode };
     steerRequests.set(taskId, request);
     // 投递结局登记（task_1797364262794_1）：受理即登记 deferred，结局由续轮投递现场异步
