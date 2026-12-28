@@ -12,6 +12,10 @@
  *      对照段（人话）与结构化行（机器）带**同一个数值**：source=activity_feed、at=泵侧读数。
  *   3. 时差钉 —— 判据停在 startedAt（③级）、泵侧晚于判据（仍在产出）⇒
  *      留痕里 `at < pump_last_output_at` 方向可对（正是误杀场景的形状）。
+ *      去墙钟悬摆（@since task_1798456908341_1 R2）：判据锚读开工定格的会话
+ *      `lastEventAt` 当固定基线，泵侧经 markWorkspaceProgress 显式时刻直填（基线+偏移）
+ *      —— 两侧数值由构造钉死，不再依赖两次真实时钟取值的间隔
+ *      （上轮两次 `Date.now()` 同毫秒 ⇒ `toBeLessThan` 悬摆，全量并发复跑挂过 1 次）。
  *
  * 夹具：真 bootStratixService（dataDir = 临时目录）+ 假 transport（吐一条有信息量的消息后
  *   挂在 abort 上）+ 手动 sweep（sweepIntervalMs 0：不起定时器，判定拍由用例拨）。
@@ -282,16 +286,24 @@ describe('组合根：失联判死留痕 —— 结构化 lastActivity（source 
 
     try {
       const taskId = await assignAndWaitRunning(store, booted, () => spawnCount);
+      // 判据锚（去墙钟悬摆 · task_1798456908341_1 R2）：task_run 会话的 `lastEventAt`
+      //   在开工事件后定格（本用例窗口内不再追加会话事件）⇒ 开工读一次当**固定基线**
+      //   —— 判死判定读的就是同一份定格账面（②级），与真实时钟取值间隔解耦。
+      const sessionAnchor = store
+        .getState()
+        .sessions?.find((record) => record.kind === 'task_run' && record.refId === taskId);
+      expect(sessionAnchor).toBeDefined();
+      const judgedAt = sessionAnchor!.lastEventAt;
       // 判死前只喂影子账（不喂①级埋点）：执行环仍在产出 ⇒ 泵侧读数晚于判据锚。
       //   真机实证场景：判据 16:50:39（startedAt 基线）vs 泵侧 16:53:59 仍在产出，差 3'20"
-      //   —— 夹具跑得快，时差是毫秒级，但「泵侧 > 判据」这个方向就是误杀形状本身。
-      booted.outputActivityShadow!.observe({
-        id: taskId,
-        status: 'running',
-        output: '仍在持续产出的一段有信息量的交付文本',
-      });
-      const pumpAt = booted.outputActivityShadow!.read(taskId)!.lastOutputAt;
-      // 泵侧读数晚于开工锚（会话 lastEventAt ≈ startedAt ⇒ 一定早于「此刻」的影子账读数）。
+      //   泵侧走**显式时刻直填**（markWorkspaceProgress 带时刻参数 —— 既有注入口，
+      //   task-output-activity.ts:125）：固定基线 + 3'20"（=200s，实证时差形状的复刻）。
+      //   两侧数值由构造钉死，「泵侧 > 判据」方向不再吃两次真实时钟取值的间隔
+      //   （时差幅度本就不在钉面上，偏移取大以免疫负载抖动）。
+      const pumpAt = judgedAt + 200_000;
+      booted.outputActivityShadow!.markWorkspaceProgress!(taskId, pumpAt);
+      expect(booted.outputActivityShadow!.read(taskId)!.lastOutputAt).toBe(pumpAt);
+      // 泵侧读数晚于开工锚（startedAt ≤ 会话锚 < 泵侧读数 —— 构造保证的方向）。
       expect(pumpAt).toBeGreaterThan(
         store.getState().tasks!.find((item) => item.id === taskId)!.startedAt!
       );
@@ -300,8 +312,9 @@ describe('组合根：失联判死留痕 —— 结构化 lastActivity（source 
       expect(await booted.lostContactProbe!.sweep()).toBe(1);
       expect(delivered.map((event) => event.type)).toEqual(['timeout']);
       expect(delivered[0]!.last_activity_source).toBe('session_last_event_at');
-      const judgedAt = delivered[0]!.last_activity_at!;
-      expect(judgedAt).toBeLessThan(pumpAt);
+      // 判据吃的正是上面定格的会话锚（防串台：旁路事件若动了 lastEventAt，此处先红）。
+      expect(delivered[0]!.last_activity_at).toBe(judgedAt);
+      expect(delivered[0]!.last_activity_at!).toBeLessThan(pumpAt);
 
       const task = store.getState().tasks!.find((item) => item.id === taskId)!;
       expect(task.status).toBe('failed');
