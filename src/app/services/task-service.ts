@@ -289,7 +289,9 @@ import {
 import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
 import { CHARACTER_UNIT_ID_PREFIX } from '../../core/character/unit-projection';
+import { poolHintIsHard } from '../../core/dispatch/match';
 import { DELIVERY_LINEAGE_BASELINE_REFS, DELIVERY_LINEAGE_MASTER_REF } from '../../core/dispatch/target-repo';
+import { poolUsageClassOf } from '../../core/dispatch-policy/usage-class';
 import {
   evaluateMissionDeliveryLineage,
   setMissionDeliveryLineageGuard,
@@ -449,10 +451,17 @@ import {
   type ChannelObservationStatus,
 } from './channel-heartbeat';
 import {
+  LANE_FAILOVER_MAX,
+  LANE_FAILOVER_STEP_LABEL,
   decideLaneWarmupDisposition,
+  laneFailoverExhaustedReason,
+  laneFailoverStepText,
   laneOf,
   laneWarmupRejectReason,
   runLaneWarmup,
+  type LaneFailoverDeath,
+  type LaneFailoverStop,
+  type LaneFailoverTarget,
   type LaneRule,
   type LaneWarmupDegradeOptIn,
   type LaneWarmupDisposition,
@@ -5999,13 +6008,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 改道候选（按池序升序；判据全过才入选）—— 惰性：策略 / 画像窄口任一没挂 ⇒ 恒空
-   *   （**不改道**，不是「猜一个改」）。读口抛错 fail-open（同车道重试兜底，不猜池序）。
+   * 改道候选枚举（按池序升序；判据全过才入选）—— **启动崩溃改道与车道预热改道共用的那一把尺子**
+   *   （@since task_1798430768293_14 抽出来共用：池序 / 熔断窗 / 凭据门 / 可接判据只此一份）。
+   *   惰性：策略 / 画像窄口任一没挂 ⇒ 恒空（**不改道**，不是「猜一个改」）。读口抛错 fail-open
+   *   （同车道重试兜底，不猜池序）。
+   * @param excludePinnedOnlyPools true = 跳过 `pinned-only` 池（只接钉死单与看图评审的池不接改道来的活；
+   *   启动崩溃改道传 false 保持既有行为逐字不变）。
    */
-  const bootCrashRerouteCandidates = (
-    failedKind: AgentKind,
-    task: CharacterTask
-  ): readonly string[] => {
+  const rerouteCandidatesByPool = (
+    task: CharacterTask,
+    excludePinnedOnlyPools: boolean
+  ): readonly { readonly characterId: string; readonly kind: AgentKind; readonly pool: string }[] => {
     let policyNarrow: { readonly policy: DispatchPolicy } | undefined;
     let capabilityNarrow: { readonly records: readonly CapabilityRecord[] } | undefined;
     try {
@@ -6032,7 +6045,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
     }
     const state = deps.getState();
-    const candidates: Array<{ readonly characterId: string; readonly rank: number }> = [];
+    const candidates: Array<{
+      readonly characterId: string;
+      readonly kind: AgentKind;
+      readonly pool: string;
+      readonly rank: number;
+    }> = [];
     for (const profile of state.characters) {
       if (profile.id === task.characterId) continue; // 自己不改道给自己
       const kind = profile.agentKind ?? null;
@@ -6042,10 +6060,78 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       if (bootCrashRequiredEnv(kind).length > 0) continue;
       const pool = poolByRuntime.get(kind);
       if (pool === undefined) continue;
-      candidates.push({ characterId: profile.id, rank: rankOf(pool) });
+      if (excludePinnedOnlyPools && poolUsageClassOf(pool, policy) === 'pinned-only') continue;
+      candidates.push({ characterId: profile.id, kind, pool, rank: rankOf(pool) });
     }
     candidates.sort((a, b) => a.rank - b.rank); // Array.prototype.sort 稳定（ES2019+）⇒ 同 rank 保快照序
-    return candidates.map((candidate) => candidate.characterId);
+    return candidates.map(({ characterId, kind, pool }) => ({ characterId, kind, pool }));
+  };
+
+  /** 启动崩溃改道的候选角色 id（按池序升序；行为与本单之前逐字一致）。 */
+  const bootCrashRerouteCandidates = (
+    _failedKind: AgentKind,
+    task: CharacterTask
+  ): readonly string[] => rerouteCandidatesByPool(task, false).map((candidate) => candidate.characterId);
+
+  /**
+   * 任务是否**钉死**（@since task_1798430768293_14）—— 判据 = 任务带**硬池约束**：`poolHint` 非空且
+   *   策略视为硬约束（`poolHintIsHard`：respectPoolHint / manual 平衡 / 点名 pinned-only 池 ——
+   *   与 core/dispatch/match.ts 的池门**同一判据**，那边的原话就是「显式点到 pinned-only 池时也视为钉死」）。
+   *   派单方显式点名了池，改道就是违背它的硬约束 ⇒ 预热失败**不改道**、照常 failed（SPEC §3.5「千问钉死单」）。
+   *
+   * why 不按「编组 unitIds 含本角色」判（合同修订回执 task_1798430768293_14 只批了路径、未改判 ⇒
+   *   按本判据）：① 术语表（docs/UBIQUITOUS-LANGUAGE.md §2a）定死「编组单位名单 = 记名，是派单**偏好**
+   *   与改道候选，**不是派单闸**」；② 活数据里 100/100 条编组的 unitIds 都非空（= 承接角色自己的
+   *   `unit_<角色id>`，事故单 task_1798418730415_43 挂的 mission_1798418697928_60 亦然）⇒ 那样判等于
+   *   「带编组的单全部不改道」，SPEC §1 要救的事故形态反而落空。读口抛错 / 策略没挂 ⇒ 按「没钉死」
+   *   处理（候选同样恒空 ⇒ 照旧第一池就 failed，不猜）。
+   *
+   * 现状备注：派单式（push）路径的 `core.assignTask` 不把 poolHint 落进任务快照（只有拉取式入队落），
+   *   而拉取式任务由外部 worker 认领执行、不经预热环 ⇒ 生产上这条判据目前**休眠**（钉死单尚无
+   *   机器可读的落点）；要让「千问仅限钉死单」成为硬规则，正解是部署件把 qwen 池标 `pinned-only`
+   *   （枚举器已按用途口径跳过该池），不是在改道环里写死车道名。
+   */
+  const laneFailoverPinned = (task: CharacterTask): boolean => {
+    if ((task.poolHint ?? []).length === 0) return false;
+    try {
+      const policyNarrow = deps.dispatchPolicy?.get();
+      return policyNarrow !== undefined && poolHintIsHard(task, policyNarrow.policy);
+    } catch (error) {
+      logger(`[task-service] 车道预热改道钉死判据读口抛错（按没挂处理 ⇒ 不因钉死拦改道）：${describe(error)}`);
+      return false;
+    }
+  };
+
+  /**
+   * **车道预热失败的池级改道目标**（@since task_1798430768293_14 · mission_1798419025184_65）。
+   *
+   * 口径：预热 ping 不通 = **池级故障**（端点死了，不是这条任务的错）⇒ 同一任务按**现行熔断优先级**
+   *   改派下一可用池。池序 / 熔断窗 / 凭据门 / 可接判据**全部复用** {@link rerouteCandidatesByPool}
+   *   （与启动崩溃改道同一把尺子 —— 不发明第二把尺子）；改道这边只多两条过滤：
+   *   ① **死池不回**：候选所在车道已在死因链上 ⇒ 跳过（池级故障 ⇒ 同车道共用同一份死端点）；
+   *   ② **试过的不重试**：原角色 + 已改道过的目标不再入选。
+   *   `pinned-only` 池由枚举器按用途口径跳过（只接钉死单与看图评审，usage-class.ts）。
+   *
+   * @returns 按池序的第一个可接目标；null = 没有可改道的目标（⇒ 调用方落 failed）。
+   */
+  const laneFailoverTarget = (
+    task: CharacterTask,
+    deaths: readonly LaneFailoverDeath[],
+    triedCharacterIds: ReadonlySet<string>
+  ): LaneFailoverTarget | null => {
+    const deadLanes = new Set(deaths.map((death) => death.lane));
+    for (const candidate of rerouteCandidatesByPool(task, true)) {
+      if (triedCharacterIds.has(candidate.characterId)) continue;
+      const lane = laneOfCharacter(candidate.characterId, candidate.kind);
+      if (lane !== null && deadLanes.has(lane.lane)) continue;
+      return {
+        characterId: candidate.characterId,
+        kind: candidate.kind,
+        pool: candidate.pool,
+        lane: lane?.lane ?? null,
+      };
+    }
+    return null;
   };
 
   /**
@@ -6333,9 +6419,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         detail: '预热探针抛错：' + (error instanceof Error ? error.message : String(error)),
       };
     }
-    laneLastUsedAt.set(lane.lane, Date.now());
     // 处置口径（纯函数）：探针成功 ⇒ 放行；失败 ⇒ 看两层 opt-in（缺省 = 拒派）。
     const disposition = decideLaneWarmupDisposition(outcome, preheatDegradeOptIn());
+    // 「最近使用时刻」按结果落账（@since task_1798430768293_14）：
+    //   - 拒派 ⇒ **回滚**到 ping 之前的那一刻（ping 没把端点叫醒，车道不算「用过」）—— 此前无条件
+    //     刷新成现在，会让之后 1h 内的同车道任务**跳过预热直接撞死端点**（既不预热也就不走改道链
+    //     ⇒ 池级故障只有第一条任务看得见，后面的任务一条条盲撞）；
+    //   - 成功 / 降级放行 ⇒ 照旧刷新（端点被 ping 过 / 任务照样上这条车道）。
+    if (disposition === 'reject') {
+      if (lastUsed === undefined) laneLastUsedAt.delete(lane.lane);
+      else laneLastUsedAt.set(lane.lane, lastUsed);
+    } else {
+      laneLastUsedAt.set(lane.lane, Date.now());
+    }
     logger(
       outcome.ok
         ? `[task-service] 车道 ${lane.lane} 预热完成（${outcome.elapsedMs}ms）：${outcome.detail}`
@@ -11660,17 +11756,32 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     //   与分支，租约没准备好之前拼不出来；上面两个租约失败分支 failTask 后直接 return，不拼 prompt。
     // task_1797477892077_1：上下文头 = 战场现状块 + 备忘录块（两块并列、各自独立开关；
     //   备忘录块的可见性矩阵在渲染层裁定：系统级不进块、项目级只进 audience=worker、任务级进块）。
-    const prompt = buildTaskPrompt(
-      character,
-      task.prompt,
-      buildDispatchContextBlock(character.id, task.id, task.instanceId),
-      references.block.length > 0 ? references.block : undefined,
-      {
-        askTitle: titlePending,
-        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
-        workspaceBlock: workspacePromptBlockOf(task.id, workspaceLease, kind === 'dsh'),
-      }
-    );
+    // 本轮执行身份（@since task_1798430768293_14）：车道预热改道会**换车道 / 换承接角色**（换池重拉）；
+    //   声明在 steer 续轮之前 ⇒ 续轮跟着**实际在跑的那条车道**走（此前续轮闭包只认首发 kind：改道后
+    //   一追加重启指令就回到死掉的池 —— 与改道的初衷背道而驰）。
+    let roundKind = kind;
+    let roundCharacter = character;
+    /**
+     * 拼本轮派单信封（@since task_1798430768293_14）—— 人设 / 引用块 / 项目块 / 战场块**只算一次**，
+     *   只有【任务工作区】块按**执行中的 CLI 种类**展开（dsh = 仅快照交付，提示词不同）⇒ 改道换了
+     *   CLI 种类时重拼一次，正文其余部分逐字不变。
+     */
+    const dispatchContextBlock = buildDispatchContextBlock(character.id, task.id, task.instanceId);
+    const projectBlock =
+      resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined;
+    const promptFor = (execKind: AgentKind): string =>
+      buildTaskPrompt(
+        character,
+        task.prompt,
+        dispatchContextBlock,
+        references.block.length > 0 ? references.block : undefined,
+        {
+          askTitle: titlePending,
+          projectBlock,
+          workspaceBlock: workspacePromptBlockOf(task.id, workspaceLease, execKind === 'dsh'),
+        }
+      );
+    let prompt = promptFor(roundKind);
 
     /**
      * 记一条「输出活动」会话埋点（@since task_1797232279463_33）——
@@ -11789,14 +11900,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
        */
       let syntheticEvent: TransportEvent | null = null;
       try {
-        const transport = transportFor(kind, task.id);
+        // 续轮跟着**执行中的车道**走（@since task_1798430768293_14）：首发改道后 kind / 模型 / 车道画像
+        //   都按 roundKind / roundCharacter 取（此前闭包只认首发 kind ⇒ 改道后一追加重启指令就回死池）。
+        const transport = transportFor(roundKind, task.id);
         // 车道画像（@since task_1797493732943_7）：续轮与首发同一车道口径（idle 窗口展开见 spawn 参数）。
-        const steerLane = laneOfCharacter(task.characterId, kind);
+        const steerLane = laneOfCharacter(roundCharacter.id, roundKind);
         // 续轮换新进程（@since task_1797371362163_5）：续轮是**新的 spawn** ⇒ idle / wall-clock
         //   都按轮计时、随本轮 spawn 重新武装（mission-governance 口径）。沿用首轮的
         //   「执行开始」事件名留痕，会话面读「执行开始 → … → 执行开始」即知换轮边界 ——
         //   否则换轮进程毫无开工痕迹（6258 缺口）。
-        recorder.step(task.id, '执行开始', `agent=${kind}；追加指令续轮 mode=${steer.mode}`);
+        recorder.step(task.id, '执行开始', `agent=${roundKind}；追加指令续轮 mode=${steer.mode}`);
         recorder.step(task.id, '追加指令后续一轮', `mode=${steer.mode}`);
         // 重投环（有界）：busy 判定命中或已在排队现场 ⇒ 按模块节奏退避后重投；窗口耗尽或
         // 等待中被 abort ⇒ 跳出（耗尽退回受理表 / abort 走既有收尾）。其余路径全部 return。
@@ -11812,7 +11925,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // run 上下文（@since S4）：**每次派发**一个 runId（重拉 = 新的一次派发 ⇒ 新 runId；
           //   每个 runId 内的 seq 从 1 连续递增 —— 见本文件「run 上下文」小节口径 ②）。
           const steerRunId = nextRunId();
-          const steerRun = beginRun(task, kind, steerRunId);
+          const steerRun = beginRun(task, roundKind, steerRunId);
           // —— 活性锚清零（@since task_1798219214484_41）：换轮 = 换进程 ⇒ 上一轮出过声不算这一轮。
           resetRunOutputActivity(task);
           const source =
@@ -11839,7 +11952,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   executionEnvironment: workspaceLease?.executionEnvironment ?? {},
                   // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
                   workspace: workspaceSegmentOf(workspaceLease),
-                  model: character.model ?? null,
+                  model: roundCharacter.model ?? null,
                   referenceFiles: task.referenceFiles,
                 });
           for await (const event of source) {
@@ -11871,12 +11984,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               roundSawSessionEvent = true;
               // 投递结局（task_1797364262794_1）：CLI 真接了（回报会话 id）⇒ delivered。
               settleSteerDeliveryOutcome(task.id, 'delivered');
-              rememberTaskSessionId(task.id, kind, event.sessionId);
+              rememberTaskSessionId(task.id, roundKind, event.sessionId);
               continue;
             }
             if (event.type === 'done') {
               if (event.silentExit && !roundSawSessionEvent) {
-                reportTransportError(kind, 'cli_error');
+                reportTransportError(roundKind, 'cli_error');
                 recorder.outputTail(task.id, roundOutput);
                 await failTaskWithRescue(
                   task,
@@ -11888,7 +12001,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 );
                 return 'settled';
               }
-              if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId);
+              if (event.sessionId !== null) rememberTaskSessionId(task.id, roundKind, event.sessionId);
               applyGeneratedTitle(roundOutput, true); // 收尾前把生成标题落上去（终态不再改写）
               let fullText = roundOutput.length > 0 ? roundOutput : '（任务完成，无文本输出）';
               recorder.outputTail(task.id, roundOutput);
@@ -11933,7 +12046,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   // 没有就按 aborted 收尾（stop 原因进失败文案，既有口径逐字）。
                   const nextAfterWake = takeSteerRequest(task.id, { code: 'aborted' }, task.characterId);
                   if (nextAfterWake) return runSteerRound(nextAfterWake, roundOutput);
-                  reportTransportError(kind, 'aborted');
+                  reportTransportError(roundKind, 'aborted');
                   recorder.outputTail(task.id, roundOutput);
                   await failTaskWithRescue(
                     task,
@@ -11959,7 +12072,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 redeliverRequested = true;
                 break; // 跳出 for-await ⇒ 重投同一条指令（同 prompt / 同 sessionId 语义）
               }
-              reportTransportError(kind, event.code);
+              reportTransportError(roundKind, event.code);
               // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step ——
               //   与 task_268 限流留证同型：独立通道、失败原因正文逐字不变；
               //   链文本在传输层已收口 ≤ 200 码点（core step detail 上限），这里原样落盘。
@@ -11985,7 +12098,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           if (transientFailure !== null) {
             const decision = await decideTransientOverloadRetry(
               task,
-              kind,
+              roundKind,
               steerRetryState,
               transientFailure,
               transientOverloadBudgetDeadlineAt(task),
@@ -12067,30 +12180,108 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   冷却期内的快速失败、pull / 续段路径的既有语义**逐字不动**。
         waitForProbeSlot: true,
       });
-      let transport = transportFor(kind, task.id, transportHooksFor(kind));
-      // —— 车道预热探针（@since task_1797483518554_3）——
+      let transport = transportFor(roundKind, task.id, transportHooksFor(roundKind));
+      // —— 车道预热探针 + 池级改道环（@since task_1797483518554_3 · task_1798430768293_14）——
       //   车道闲置超过阈值 ⇒ **首单派前**先发 1-token ping 等端点挂载完成，**再**放正式 spawn。
-      //   预热失败 / 超时 ⇒ **缺省拒派**（@since task_1797807603173_21）：探针已经如实报败
-      //   （端点挂载没成）⇒ 这次派单注定空转 ⇒ 当场失败，注明车道名与失败原因；
-      //   **降级放行改显式 opt-in**（派单参数 / dispatch-policy 配置任一层为 true 才放行）。
-      const taskLane = laneOfCharacter(task.characterId, kind);
-      const warmup = await warmupLaneIfIdle({
-        lane: taskLane,
-        kind,
-        model: character.model ?? null,
-        signal: activeRuns.get(task.characterId)?.controller.signal,
-        note: (label, detail) => recorder.step(task.id, label, detail),
-      });
-      if (warmup !== null && warmup.disposition === 'reject') {
-        // 拒派（fail-fast，不是 fail-silent）：任务落 failed，原因**指名道姓**
-        //   （车道名 + 探针给的失败原因）—— 值班的人要一眼看出是哪条车道坏了。
-        //   编组照常走既有失败收尾（通道病改道 / 人工复核）：单据不丢。
-        await failTaskWithRescue(
-          task,
-          laneWarmupRejectReason(taskLane?.lane ?? '未知车道', warmup.outcome),
-          cwd,
-          workspaceLease,
+      //   预热失败 / 超时 ⇒ **池级故障**（@since task_1798430768293_14 · mission_1798419025184_65）：端点死了，
+      //   不是这条任务的错 ⇒ 同一任务按**现行熔断优先级**改派下一可用池（池序 / 熔断窗 / 凭据门全部
+      //   复用启动崩溃改道那一套，见 laneFailoverTarget），每次改道留一条 `lane_failover` 事件；
+      //   同任务最多改道 LANE_FAILOVER_MAX 次，连续 3 池全死才 failed（原因聚合全部死因）。
+      //   · 钉死单（显式硬池约束）不改道；没有可改道的目标 ⇒ 第一池就死也照旧 failed（既有口径）；
+      //   · **降级放行改显式 opt-in**（@since task_1797807603173_21：派单参数 / dispatch-policy 配置
+      //     任一层为 true 才放行）—— 运维显式说「预热失败也放行」⇒ 照旧在本车道放行，不进改道链。
+      let taskLane = laneOfCharacter(roundCharacter.id, roundKind);
+      /** 改道链上已死的池（车道键 → 死因）；顺序 = 死亡顺序。 */
+      const laneDeaths: LaneFailoverDeath[] = [];
+      /** 已试过的承接角色（原角色 + 改道过的目标）—— 试过的不重试。 */
+      const laneTriedCharacterIds = new Set<string>([task.characterId]);
+      /** 改道链停止的原因（终态 failed 的原因里点名；放行路径不用）。 */
+      let laneFailoverStop: LaneFailoverStop | null = null;
+      /** 本车道预热结果（null = 本车道不预热 / 不闲置）。 */
+      let warmup: LaneWarmupRun | null = null;
+      for (;;) {
+        warmup = await warmupLaneIfIdle({
+          lane: taskLane,
+          kind: roundKind,
+          model: roundCharacter.model ?? null,
+          signal: activeRuns.get(task.characterId)?.controller.signal,
+          note: (label, detail) => recorder.step(task.id, label, detail),
+        });
+        if (warmup === null || warmup.disposition !== 'reject') break;
+        // —— 这一池死了：记死因，找下一池 ——
+        laneDeaths.push({
+          lane: taskLane?.lane ?? '未知车道',
+          detail: warmup.outcome.detail,
+          ...(warmup.outcome.failureCode !== undefined ? { failureCode: warmup.outcome.failureCode } : {}),
+        });
+        // 上限判在钉死 / 候选之前：改道次数到顶就是到顶（原因里点名「limit」，不混成「没人可改」）。
+        if (laneDeaths.length > LANE_FAILOVER_MAX) {
+          laneFailoverStop = 'limit';
+          break;
+        }
+        if (laneFailoverPinned(task)) {
+          laneFailoverStop = 'pinned';
+          logger(
+            `[task-service] 任务 ${task.id} 带硬池约束（poolHint=${JSON.stringify(task.poolHint ?? [])}）⇒ 车道 ${taskLane?.lane ?? '未知车道'} 预热失败**不改道**（钉死单），照常 failed`
+          );
+          break;
+        }
+        const target = laneFailoverTarget(task, laneDeaths, laneTriedCharacterIds);
+        if (target === null) {
+          laneFailoverStop = 'no-candidate';
+          break;
+        }
+        const targetProfile = deps.getState().characters.find((item) => item.id === target.characterId);
+        if (targetProfile === undefined || targetProfile.agentKind == null) {
+          // 候选判据刚过就找不到档案（快照换了）⇒ 如实停：不猜一个车道硬派。
+          laneFailoverStop = 'no-candidate';
+          break;
+        }
+        const attempt = laneDeaths.length; // 第几次改道（第 1 池死 ⇒ 第 1 次改道）
+        recorder.step(
+          task.id,
+          LANE_FAILOVER_STEP_LABEL,
+          laneFailoverStepText({ from: laneDeaths[laneDeaths.length - 1]!, to: target, attempt })
         );
+        logger(
+          `[task-service] 车道 ${taskLane?.lane ?? '未知车道'} 预热失败（池级故障）⇒ 改道角色 ${target.characterId}` +
+            `（${target.kind}，${target.pool !== undefined ? `池 ${target.pool}` : '池未登记'}）；` +
+            `第 ${attempt}/${LANE_FAILOVER_MAX} 次改道（死因=${warmup.outcome.failureCode ?? 'unknown'}）`
+        );
+        // 路由换了 ⇒ 模型切换事件**不可静默**（与降级放行 / 熔断改道同一口径；实跑以回执为准）。
+        const switched = resolveModelSwitch({
+          taskId: task.id,
+          at: Date.now(),
+          source: 'breaker_reroute',
+          nominalModel: character.model ?? null,
+          actualModel: targetProfile.model ?? null,
+          kind: target.kind,
+          detail: `车道 ${taskLane?.lane ?? '未知车道'} 预热失败（池级故障），按熔断优先级改道角色 ${target.characterId}`,
+        });
+        if (switched !== null) recordModelSwitch(task.id, switched);
+        // 换车道：车位从死池挪到新池（死池的位要腾出来给同池其它角色 —— 它们也该走各自的改道链）；
+        //   transport 按新 CLI 种类重包（熔断闸与钩子文案都跟车道走）；信封的工作区块按新 CLI 种类重拼。
+        releaseLaneSlot(task.characterId);
+        laneTriedCharacterIds.add(target.characterId);
+        roundKind = target.kind;
+        roundCharacter = targetProfile;
+        taskLane = laneOfCharacter(roundCharacter.id, roundKind);
+        occupyLaneSlot(task.characterId, taskLane);
+        transport = transportFor(roundKind, task.id, transportHooksFor(roundKind));
+        prompt = promptFor(roundKind);
+      }
+      if (warmup !== null && warmup.disposition === 'reject') {
+        // 拒派（fail-fast，不是 fail-silent）：改道链耗尽 / 钉死不改道 / 没有可改道的目标 ⇒ 任务落 failed，
+        //   原因**指名道姓**（每一池的车道名 + 探针给的失败原因，按死亡顺序聚合）—— 值班的人一眼看出
+        //   是「第一池就死」还是「改到最后一池才死」。编组照常走既有失败收尾（通道病改道 / 人工复核）：单据不丢。
+        const reason =
+          laneDeaths.length === 1
+            ? laneWarmupRejectReason(laneDeaths[0]!.lane, warmup.outcome)
+            : laneFailoverExhaustedReason(laneDeaths, {
+                reroutes: laneDeaths.length - 1,
+                stop: laneFailoverStop ?? 'limit',
+              });
+        await failTaskWithRescue(task, reason, cwd, workspaceLease);
         return 'settled';
       }
       // —— 通道降级放行（@since task_1797910368377_15）——
@@ -12103,7 +12294,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           source: 'channel_fallback',
           nominalModel: character.model ?? null,
           actualModel: null,
-          kind,
+          kind: roundKind,
           detail: `车道 ${taskLane?.lane ?? '未知车道'} 预热探针报败，按显式 opt-in 降级放行`,
         });
         if (degraded !== null) recordModelSwitch(task.id, degraded);
@@ -12127,9 +12318,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       let bootRerouted = false;
       let bootCrashContinue = false;
       let bootExhausted = false;
-      // 本轮的车道与角色（改道时换新 ⇒ 环内 beginRun / spawn 模型 / 失败上报都跟着走）。
-      let roundKind = kind;
-      let roundCharacter = character;
+      // 本轮的车道与角色（改道时换新 ⇒ 环内 beginRun / spawn 模型 / 失败上报都跟着走）：
+      //   roundKind / roundCharacter 已在 steer 续轮之前声明（预热改道环可能已经换过一次）。
       /** 本轮是否已产出过 message（启动崩溃判据的一半：首个输出事件**前**死掉才算）。 */
       let roundProducedOutput = false;
       /** 本轮执行的超时预算到期时刻（退避等待计入这份预算）。 */
