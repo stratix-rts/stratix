@@ -73,6 +73,7 @@ import {
 import type { ChatTransportPort } from '../../app/services/chat-service';
 import { createTransportFor } from '../../app/services/cli-transport';
 import { openclawStateDbPath } from '../../app/services/cli-transport/openclaw-session-events';
+import { createWorkspaceProgressTracker } from '../../app/services/cli-transport/workspace-progress';
 import { createNodeCopilotCredentialStore } from '../../app/services/copilot-credential-store';
 import {
   createCopilotModelService,
@@ -1746,13 +1747,58 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     const schedule = options.lostContactProbe;
     if (!schedule || schedule.enabled === false || !options.dataDir) return null;
     const activityFeed = createProbeActivityFeed();
+    // —— 判死后进程真停（@since task_1798415958456_27 · R2 返修 · 需求②）——
+    //   事故：宣判 idle_timeout 后 worker 进程没被停（又跑了 2.5 分钟完成提交）
+    //   ⇒ 宣判时快照 ≠ 最终工作区，且「判死」与「进程还在跑」并存的假象。
+    //   根因：处置节点只落终态（core 写面），执行体进程在 transport 手里 —— 没人去停。
+    //   修法：failTask 包装层在终态落地**之后**受理一次中止（terminateExecutionAfterVerdict：
+    //   只动执行现场的 AbortController ⇒ runtime 杀整棵树，不落终态、不改分类码），
+    //   再按 proc 事实（waitForProcessExitAfterVerdict：kill(pid,0) 轮询）确认退出。
+    //   停不掉 ⇒ 如实留痕「宣判后仍有写入」，并按最终工作区留 WIP（失败收尾链的 settle
+    //   本就按 abort 后的最终工作区落）—— **不伪造已停**。
+    //   异步执行不挡直投路径；异常只记日志（判死终态已落地，收尾失败不改裁决）。
+    const stopExecutionAfterVerdict = (taskId: string, reason: string): void => {
+      void (async (): Promise<void> => {
+        const verdictStop = service.taskService ?? null;
+        if (!verdictStop?.terminateExecutionAfterVerdict) return;
+        const aborted = await verdictStop.terminateExecutionAfterVerdict(
+          taskId,
+          `失联判死收尾：${reason}`
+        );
+        if (!aborted.ok) {
+          // 没有执行现场（已收尾 / 本进程没接过这单）⇒ 如实留痕，不假装停了。
+          logger(`[lost-contact-verdict] 任务 ${taskId}：${aborted.detail}`);
+          return;
+        }
+        if (!verdictStop.waitForProcessExitAfterVerdict) return;
+        const wait = await verdictStop.waitForProcessExitAfterVerdict(taskId, {
+          timeoutMs: 10_000,
+          pollIntervalMs: 200,
+        });
+        logger(
+          `[lost-contact-verdict] 任务 ${taskId}：判死停执行体（pid=${String(aborted.pid)}）—— ${wait.detail}` +
+            (wait.exited
+              ? ''
+              : '；宣判后仍有写入，按最终工作区留 WIP（失败收尾链照常跑，不伪造已停）')
+        );
+      })().catch((error: unknown) => {
+        logger(
+          `[lost-contact-verdict] 任务 ${taskId}：判死收尾异常（判死终态已落地，不影响裁决）：${describe(error)}`
+        );
+      });
+    };
     // timeout 处置节点（@since task_1798378584096_10）：探测判定 timeout ⇒ 自动落 failed
     //   （检查点留痕 + idle_timeout 分类码；改派由既有改道链承接，节点不碰 mission 相位）。
     //   挂在 deliver 直投路径上：通知面（缺省 logger / 部署方的 sink）与处置面互不替代 ——
     //   事件先过通知面再过处置面；事件类型非 timeout 时节点自会跳过（只认 timeout）。
     const timeoutDisposition = createLostContactTimeoutDispositionNode({
       getState: () => store.getState(),
-      failTask: (taskId, reason) => orphanTaskWriter.failTask(taskId, reason),
+      // 终态先落（判死的语义不改）；随后受理停执行体（需求② —— 判死后进程真停）。
+      failTask: (taskId, reason) => {
+        const settled = orphanTaskWriter.failTask(taskId, reason);
+        stopExecutionAfterVerdict(taskId, reason);
+        return settled;
+      },
       // 检查点留痕走编组写面的既有静默口（service 构造先于本块 ⇒ 闭包直接可用；
       //   留痕失败只在节点内部 warn，不挡处置）。
       checkpoint: (missionId, note) => service.mission.checkpointMission(missionId, note),
@@ -1799,20 +1845,42 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // —— 会话事件标记泵（@since task_1798397883456_16）——
     //   每拍两件事：① 台账清理（只留此刻 running 的任务行，防无界）；② 对台账内每个任务查
     //   openclaw 会话流最近一条活动事件（只读、不抛、有界扫描窗，复用既有②级读口），
-    //   查到 ⇒ activityFeed.mark(taskId, lastEventAt) —— 这是①级台账的**唯一喂食口**。
+    //   查到 ⇒ activityFeed.mark(taskId, lastEventAt) —— 这是①级台账的喂食口之一。
     //   fail closed：驱动缺失 / 无事件 ⇒ 不 mark（绝不编造活性；判死好过假活）。
     //   周期与 probe 同拍（schedule.sweepIntervalMs，缺省同常量）；`<=0` = probe 手动拍，
     //   这里同样不起泵（不给手动 sweep 旁边偷偷挂一条自动喂食路径）。
+    //   ③ 工作区进展标记（@since task_1798415958456_27 · R2 返修 · 需求①）——
+    //   与 ② **共用这一拍**（不另起定时器）：每拍对每条 running 任务问一次工作区
+    //   「有没有真进展」（HEAD 前移 / 脏状态变化 / 活的子进程 ⇒ 工具调用阶段不再隐身），
+    //   有 ⇒ activityFeed.mark(taskId, now)（①级判死口径吃的就是这本台账；输出活动台账
+    //   的喂食口 markWorkspaceProgress 已在台账侧备好，本轮接线点在 index.ts —— 不在本单写面）。
+    //   节流口径：探针无自有定时器（被问才答），代价封顶在「每拍 × 每任务」一次
+    //   git 只读探针（spawnSync 5s 超时、有界缓冲、mtime 采样 ≤64 文件）+ 一次 /proc 表读。
+    //   失败即跳过不抛；无进展 ⇒ 一个字不 mark（仍按既有 idle 窗口判死）。
     const markSweepIntervalMs = schedule.sweepIntervalMs ?? PROBE_SWEEP_INTERVAL_DEFAULT_MS;
+    const workspaceProgress = createWorkspaceProgressTracker();
     let markTimer: ReturnType<typeof setInterval> | null = null;
     const markSweep = (): void => {
-      const runningIds = new Set(
-        (store.getState().tasks ?? [])
-          .filter((task) => task.status === 'running')
-          .map((task) => task.id),
-      );
+      const running = (store.getState().tasks ?? []).filter((task) => task.status === 'running');
+      const runningIds = new Set(running.map((task) => task.id));
       for (const taskId of launchSessions.keys()) {
         if (!runningIds.has(taskId)) launchSessions.delete(taskId);
+      }
+      // —— ③ 工作区进展标记（需求①）—— 每 running 任务问一次；有真进展才喂食。
+      //   事实读口缺席（无执行环 / 端口未接）⇒ 整面跳过（不猜路径、不编 pid）。
+      const factsOf = service.taskService?.taskWorkspaceActivityFacts?.bind(service.taskService);
+      if (factsOf !== undefined) {
+        for (const task of running) {
+          const facts = factsOf(task.id);
+          if (facts === null) continue;
+          const reading = workspaceProgress.probe(task.id, facts.workspacePath, facts.pid);
+          if (!reading.progressed) continue;
+          const at = Date.now();
+          activityFeed.mark(task.id, at);
+          logger(
+            `[workspace-progress] 任务 ${task.id}：工作区有进展（${reading.detail}）—— 活动台账推进`
+          );
+        }
       }
       if (launchSessions.size === 0) return;
       const nowMs = Date.now();
@@ -1842,6 +1910,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
           clearInterval(markTimer);
           markTimer = null;
         }
+        // 工作区进展基线清账（防泄漏：停机不再需要跨拍基线）。
+        workspaceProgress.clear();
         probe.stop();
       },
     };

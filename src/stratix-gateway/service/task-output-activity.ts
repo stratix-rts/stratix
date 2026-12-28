@@ -63,6 +63,23 @@ export interface TaskOutputActivityLedger {
   observe: (record: TaskOutputActivityObservation) => void;
   /** 读一条任务的输出活动读数（没观测过 ⇒ null = 未知）。 */
   read: (taskId: string) => TaskOutputActivityReading | null;
+  /**
+   * **工作区进展喂食口**（@since task_1798415958456_27 · R2 返修 · 需求①）——
+   *   由失联探测的标记泵在「工作区探针判定有真进展」时调用：
+   *   把该时刻记进本台账（与输出活动同一台账、同一读面）。
+   *
+   * ============ 与输出活动的关系（单一台账，两种喂食点）============
+   *   - 喂食点 A（既有）：gateway 组合根的落库观测点 —— 「执行体吐了字」；
+   *   - 喂食点 B（本单新增）：boot 标记泵 × cli-transport/workspace-progress.ts ——
+   *     「工具调用阶段」的 HEAD 前移 / 脏状态变化 / 活子进程。
+   *   why 同一台账：MCP 读面（`stratix_task_status` 的 `output_activity`）只有一个
+   *   读口，判死口径吃的就是它 —— 分台账会让读面漏掉 B 路喂的饭；
+   *   why 观测点仍是单一事实源：本函数只是把「工作区证据」换算成同一张表里的时刻。
+   *
+   * 口径：taskId 空串不记（键缺失）；其余不判内容 —— 「有没有进展」由探针裁决，
+   *   本函数只管落时刻（与 observe 不判 git 事实对偶：各喂食点自证资格）。
+   */
+  markWorkspaceProgress: (taskId: string, at?: number) => void;
 }
 
 /**
@@ -104,6 +121,17 @@ export function createTaskOutputActivityLedger(options?: {
       const lastOutputAt = lastActivityByTask.get(taskId);
       if (lastOutputAt === undefined) return null;
       return { taskId, lastOutputAt };
+    },
+    markWorkspaceProgress: (taskId: string, at?: number): void => {
+      // 键缺失不记（与 observe 同口径）；时刻缺省 = 此刻。
+      if (typeof taskId !== 'string' || taskId.length === 0) return;
+      lastActivityByTask.delete(taskId);
+      lastActivityByTask.set(taskId, at ?? now());
+      while (lastActivityByTask.size > maxEntries) {
+        const oldest = lastActivityByTask.keys().next();
+        if (oldest.done === true) break;
+        lastActivityByTask.delete(oldest.value);
+      }
     },
   };
 }

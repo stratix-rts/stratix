@@ -226,6 +226,8 @@
  *   transport 一结束（done / error / 流结束 / 抛错）就调 endPullTaskRound —— 回合结束规则从此有调用方。
  */
 
+import path from 'path';
+
 import {
   CLI_CRASH_BUT_GATES_GREEN,
   cliCrashReviewReason,
@@ -473,6 +475,11 @@ import {
   type RateLimitProbeOutcome,
 } from './cli-transport/rate-limit-probe';
 import { TASK_TIMEOUT_REAP_REASON } from './cli-transport/timeout-reason';
+import type {
+  TaskExecutionAbortOutcome,
+  TaskExecutionVerdictOutcome,
+  TaskWorkspaceActivityFacts,
+} from './cli-transport/workspace-activity-contract';
 import type {
   IdleCheckInfo,
   RateLimitKind,
@@ -4298,6 +4305,39 @@ export interface TaskService {
    */
   taskExecutionSite?(taskId: string): ExecutionSiteState;
   /**
+   * **工作区活动事实读口**（@since task_1798415958456_27 · R2 返修 · 需求①）——
+   *   「这条运行中任务此刻的工作区在哪、主进程 pid 是多少」。
+   *
+   * 口径：纯读（不改状态、不发事件、不杀进程）；契约面在
+   *   `cli-transport/workspace-activity-contract.ts`（零 import ⇒ 客户端静态图干净）；
+   *   任务不在 / 不是 running / 本进程没有执行现场 / 无 dataDir ⇒ null（判不了就是判不了）；
+   *   pid 可能缺席（还没观测到 ⇒ null）—— 缺席就是缺席，不编造。
+   */
+  taskWorkspaceActivityFacts?(taskId: string): TaskWorkspaceActivityFacts | null;
+  /**
+   * **判死后停执行体**（@since task_1798415958456_27 · R2 返修 · 需求②）——
+   *   受理一次中止（abort ⇒ transport 杀整棵进程树），并把主进程 pid 交回给调用方，
+   *   由调用方按 proc 事实确认进程「真的退出」。
+   *
+   * why 不走 `stopTask`：判死收尾的时序是先落 idle_timeout 终态、后停进程 ——
+   *   那时任务已终态，`stopTask` 会走幂等 / not-running 分支返回，进程根本没被杀。
+   *   本端口只动执行现场的 AbortController：不落终态、不改失败分类码、不记 stopRequest
+   *   —— abort 后的收尾由既有失败链接管（对已终态任务 `manager.failTask` 返回 null，
+   *   历史不改写；`settleTaskWorkspace` 照常按最终工作区落 WIP）。
+   *
+   * 口径：只对「本进程确有执行现场」的任务受理（没有现场 ⇒ 如实回 `ok:false`，不假装停了）。
+   */
+  terminateExecutionAfterVerdict?(taskId: string, reason: string): Promise<TaskExecutionAbortOutcome>;
+  /**
+   * **等判死后的进程真正退出**（@since task_1798415958456_27 · R2 返修 · 需求②）——
+   *   按主进程 pid 轮询 `/proc`（proc 事实，不靠状态机臆断），等它退出或到预算。
+   *   到界仍活着 ⇒ 回执 `exited:false` + 「宣判后仍有写入」措辞（留痕用，不伪造已停）。
+   */
+  waitForProcessExitAfterVerdict?(
+    taskId: string,
+    options?: { readonly timeoutMs?: number; readonly pollIntervalMs?: number }
+  ): Promise<TaskExecutionVerdictOutcome>;
+  /**
    * **run 回执读口**（@since task_1797896411455_20 · Agent 兼容 S4）——
    *   该任务**当前这一轮**的受理事实：runId + 受理 / 完成两态 + 观测到的 seq 跨度。
    *
@@ -6039,6 +6079,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
      *   0 = 本轮还没有过有信息量的输出（活性锚也为 null）。
      */
     lastInformativeChars: number;
+    /**
+     * 本轮 CLI 主进程的 pid（@since task_1798415958456_27 · R2 返修 · 需求①②）——
+     *   来源 = {@link SpawnOptions.onIdleCheck} 的回执（`IdleCheckInfo.pid`，runtime
+     *   拿到真实 handle 后才会武装看门狗 ⇒ 观测到的 pid 就是本轮主进程）。
+     *   null = 还没观测到（拉起即失败 / 桩 transport 没带）⇒ 工作区进展探针的
+     *   「活跃子进程」信号按「没证据」处理，判死路径的等待口径按「没 pid 可等」如实报告。
+     */
+    pid: number | null;
+    /**
+     * 本轮挂载的**工作区路径**（@since task_1798415958456_27）——
+     *   来自本轮 spawn 现场的租约（`TaskWorkspaceLease.cwd`，trackActiveRun 调用点手边
+     *   就有）⇒ 不在服务里另存租约账本。null = 普通聊天 / 租约缺席（git 类信号无证据）。
+     *   换轮（steer 续轮 / 审批续段）随各自现场重记（与 pid 同生命周期）。
+     */
+    workspacePath: string | null;
   }
   /** characterId → 实际 transport 轮次；stopForAssignmentMove 等待它完整收尾后才返回。 */
   const activeRuns = new Map<string, ActiveTaskRun>();
@@ -8640,6 +8695,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       let lastOutputActivityAt = Date.now();
       const roundStartedAt = lastOutputActivityAt;
       const onIdleCheck = (info: IdleCheckInfo): void => {
+        noteRunPid(task, info.pid);
         recorder.step(
           taskId,
           '空闲看门狗检查',
@@ -8787,6 +8843,34 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (informativeChars <= 0) return;
     run.lastOutputAt = at;
     run.lastInformativeChars = informativeChars;
+  };
+
+  /**
+   * **记下本轮主进程的 pid**（@since task_1798415958456_27 · R2 返修）——
+   *   来源 = {@link IdleCheckInfo.pid}（空闲看门狗武装后逐拍回执；观测到的就是本轮主进程）。
+   *   两个消费面：① 工作区进展探针的「活跃子进程」信号（需求①）；
+   *   ② 判死收尾的「等进程退出」等待对象（需求②）。
+   *   口径：换轮（新 spawn）后看门狗重新武装 ⇒ 新 pid 覆盖旧值（与活性锚清零同一拍发生）；
+   *   只写**观测到**的 pid（undefined ⇒ 不动，绝不编造）。
+   */
+  const noteRunPid = (task: CharacterTask, pid: number | undefined): void => {
+    const run = activeRuns.get(task.characterId);
+    if (!run || run.taskId !== task.id) return;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return;
+    run.pid = pid;
+  };
+
+  /**
+   * **记下本轮挂载的工作区路径**（@since task_1798415958456_27 · R2 返修 · 需求①）——
+   *   租约准备好（恢复 / 创建 / 续段找回）后由各轮现场回填。
+   *   why 回填而不是 trackActiveRun 传参：首发路径租约在 track **之后**才成形（先有现场
+   *   才 prepare 租约），传参拿不到；回填点与「工作区已创建/已恢复」留痕同一拍。
+   *   口径：只写**本任务**的现场（taskId 相符）；null = 撤掉（换轮没挂载）。
+   */
+  const noteRunWorkspacePath = (task: CharacterTask, workspacePath: string | null): void => {
+    const run = activeRuns.get(task.characterId);
+    if (!run || run.taskId !== task.id) return;
+    run.workspacePath = workspacePath;
   };
 
   /**
@@ -11183,7 +11267,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const requeueOnBoot = (): { readonly requeuedTaskIds: readonly string[] } =>
     requeueTasks(deps.getState().tasks ?? []);
 
-  const trackActiveRun = (task: CharacterTask): ActiveTaskRun => {
+  const trackActiveRun = (task: CharacterTask, workspacePath: string | null = null): ActiveTaskRun => {
     let finish = (): void => { /* 构造时替换 */ };
     const done = new Promise<void>((resolve) => { finish = resolve; });
     const entry: ActiveTaskRun = {
@@ -11195,6 +11279,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       lastOutputAt: null,
       // —— 信息量计数初值 = 0（还没有过有信息量的输出）—— @since task_1798406627999_3。
       lastInformativeChars: 0,
+      // —— pid / 工作区路径初值 = null（还没观测到 / 没挂载）—— @since task_1798415958456_27。
+      pid: null,
+      workspacePath,
     };
     activeRuns.set(task.characterId, entry);
     // 硬超时兜底巡检是**随执行现场起停**的：第一条现场挂上、最后一条撤下（task_1797213020364_51）。
@@ -11521,6 +11608,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
     }
     const cwd = workspaceLease?.cwd ?? sourceCwd;
+    // —— 工作区活动事实回填（@since task_1798415958456_27 · 需求①）——
+    //   租约已定形（恢复了 / 新建了 / 声明了但托管器缺席已提前 return ⇒ 这里必非 null 路径的定形点）。
+    noteRunWorkspacePath(task, workspaceLease?.cwd ?? null);
     // persona 每次内嵌（开机续接也沿用同一信封）；plan-first 追加计划指令（见文件头）。
     // task_053：同样附战场现状块（每任务一次；快照取件异常吞掉不绑架任务）。
     // task_107：@会话引用块插在 persona 之后、战场现状块之前（上下文头部）。
@@ -11595,6 +11685,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
      *   裁决本身仍归传输层（这里不改、不放宽容忍）。
      */
     const onIdleCheck = (info: IdleCheckInfo): void => {
+      noteRunPid(task, info.pid);
       recorder.step(
         task.id,
         '空闲看门狗检查',
@@ -12364,6 +12455,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return;
     }
     const lease = resolution.lease;
+    // —— 工作区活动事实回填（@since task_1798415958456_27 · 需求①）：续段租约找回的定形点。
+    noteRunWorkspacePath(task, lease?.cwd ?? null);
     // steer S1：首轮记下的会话 id 先进台账（续段收尾的快照要带着它）；只记台账，不多落快照。
     if (sessionId !== null) noteTaskSessionId(task.id, kind, sessionId);
     // 计划全文与原指令都取**持久记录**里的那份（重启后不靠 core 快照拼凑）。
@@ -12409,6 +12502,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
      *   —— 传输层一直按 null 回执口径工作）。口径与 6205 完全一致：只报事实，裁决归传输层。
      */
     const onIdleCheck = (info: IdleCheckInfo): void => {
+      noteRunPid(task, info.pid);
       recorder.step(
         task.id,
         '空闲看门狗检查',
@@ -12902,6 +12996,119 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const active = activeRuns.get(task.characterId);
     if (active && active.taskId === taskId) return 'alive';
     return 'gone';
+  };
+
+  /**
+   * **工作区活动事实读口**（@since task_1798415958456_27 · R2 返修 · 需求①）——
+   *   「这条运行中任务此刻的工作区在哪、主进程 pid 是多少」。
+   *
+   * why 在服务侧：失联探测的①级活动台账此前只认执行体输出 ⇒ 工具调用阶段的真进展
+   *   不可见。要判「工作区有进展」就得知道工作区在哪——**只有本服务握着那把租约**。
+   *   两字段都来自执行现场（{@link ActiveTaskRun.workspacePath} 各轮 spawn 现场回填 /
+   *   {@link ActiveTaskRun.pid} onIdleCheck 回执记录）⇒ 不在服务里另存一份租约账本。
+   *
+   * 口径：纯读（不改状态、不发事件、不杀进程）；
+   *   任务不在 / 不是 running / 本进程没有执行现场 ⇒ null
+   *   （判不了就是判不了，不猜）；pid 没观测到 ⇒ 该字段 null（缺席就是缺席）。
+   */
+  const taskWorkspaceActivityFacts = (taskId: string): TaskWorkspaceActivityFacts | null => {
+    const task = coreTaskById(taskId);
+    if (!task) return null;
+    if (task.status !== 'running') return null;
+    const active = activeRuns.get(task.characterId);
+    if (!active || active.taskId !== taskId) return null;
+    return { workspacePath: active.workspacePath, pid: active.pid };
+  };
+
+  /**
+   * **判死后停执行体**（@since task_1798415958456_27 · R2 返修 · 需求②）——
+   *   受理一次中止（abort ⇒ transport 杀整棵进程树），并把主进程 pid 交回给调用方，
+   *   由调用方按 proc 事实确认进程「真的退出」。
+   *
+   * ============ 为什么不走 stopTask============
+   *   `stopTask` 对 running 任务会先走失败收尾落 **aborted** 终态——而失联判死的时序是
+   *   **先**落 idle_timeout 终态（boot 的 failTask 回调）、**后**停进程 ⇒ 那时任务已终态，
+   *   `stopTask` 会走幂等 / not-running 分支直接返回，**进程根本没被杀**。
+   *   本方法绕开状态机：只动 {@link ActiveTaskRun.controller}（abort ⇒ runtime 杀树），
+   *   **不落终态、不改失败分类码、不记 stopRequest**——abort 后的事件流收尾（error 事件）
+   *   由既有失败链接管，而那条链对已终态任务 `manager.failTask` 返回 null（历史不改写），
+   *   `settleTaskWorkspace` 照常执行 ⇒ WIP 快照按**最终工作区**落（正是需求②要的口径）。
+   *
+   * 口径：只对「本进程确有执行现场」的任务受理；没有现场 ⇒ 如实回 `ok:false`（不假装停了）。
+   */
+  const terminateExecutionAfterVerdict = async (
+    taskId: string,
+    reason: string
+  ): Promise<TaskExecutionAbortOutcome> => {
+    const task = coreTaskById(taskId);
+    if (!task) {
+      return { ok: false, pid: null, detail: `任务「${taskId}」不存在，无执行体可停` };
+    }
+    const active = activeRuns.get(task.characterId);
+    if (!active || active.taskId !== taskId) {
+      return {
+        ok: false,
+        pid: null,
+        detail: `任务「${taskId}」在本进程没有执行现场（可能已收尾）——不假装停了`,
+      };
+    }
+    const pid = active.pid;
+    active.controller.abort(new Error(reason));
+    return {
+      ok: true,
+      pid,
+      detail: `已受理中止（abort ⇒ 杀整棵进程树）；主进程 pid=${pid ?? '未观测到'}；等待收尾由既有失败链接管`,
+    };
+  };
+
+  /**
+   * **等判死后的进程真正退出**（@since task_1798415958456_27 · R2 返修 · 需求②）——
+   *   按主进程 pid 轮询 `/proc/<pid>/stat`（proc 事实，不靠状态机臆断），等它退出或到预算。
+   *
+   * why 独立成口：需求②的红线是「停不掉时如实留痕，不伪造已停」—— 调用方（boot 的
+   *   判死收尾）拿这份回执决定留痕措辞：等到了 ⇒ 常规收尾；到界仍活着 ⇒ 留痕
+   *   「宣判后仍有写入」并按最终工作区留 WIP（既有 settle 链本就按最终工作区落）。
+   * pid 没观测到 ⇒ 不等（`exited:false`、waitedMs=0——不是「等了没退」，是「没对象可等」）。
+   */
+  const waitForProcessExitAfterVerdict = async (
+    taskId: string,
+    options?: { readonly timeoutMs?: number; readonly pollIntervalMs?: number }
+  ): Promise<TaskExecutionVerdictOutcome> => {
+    const task = coreTaskById(taskId);
+    const active = task ? activeRuns.get(task.characterId) : undefined;
+    const pid = active && active.taskId === taskId ? active.pid : null;
+    if (pid === null) {
+      return { exited: false, pid: null, waitedMs: 0, detail: '未观测到本轮主进程 pid，无从等待' };
+    }
+    const budgetMs = Math.max(0, options?.timeoutMs ?? 10_000);
+    const intervalMs = Math.max(20, options?.pollIntervalMs ?? 200);
+    const startedAt = Date.now();
+    // 进程死活按 proc 事实判：`kill(pid, 0)`（EPERM = 活着但没权限探，也算活）——
+    //   why 不 import proc-fs：本模块在浏览器 client 静态 import 图上（client 图守卫红线），
+    //   proc-fs 拖 fs 进来；`kill(pid,0)` 是进程内建能力，零依赖、语义与 isProcessAlive 同源。
+    const alive = (): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        return code === 'EPERM';
+      }
+    };
+    while (Date.now() - startedAt < budgetMs) {
+      if (!alive()) {
+        const waitedMs = Date.now() - startedAt;
+        return { exited: true, pid, waitedMs, detail: `进程 ${pid} 已退出（等了 ${waitedMs}ms）` };
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, intervalMs));
+    }
+    const waitedMs = Date.now() - startedAt;
+    return {
+      exited: false,
+      pid,
+      waitedMs,
+      detail: `进程 ${pid} 到界（${budgetMs}ms）仍存活 —— 宣判后仍有写入`,
+    };
   };
 
   /**
@@ -13531,6 +13738,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     stopTask,
     // 执行体在场只读探针（@since task_1797792082052_2 · mission_103 P1）：孤儿任务的受控出口靠它。
     taskExecutionSite,
+    // 工作区活动事实读口 + 判死停口（@since task_1798415958456_27 · R2 返修）：失联判死路径的两个新端口。
+    taskWorkspaceActivityFacts,
+    terminateExecutionAfterVerdict,
+    waitForProcessExitAfterVerdict,
     // run 回执读口（@since task_1797896411455_20 · Agent 兼容 S4）：受理 ≠ 完成两态 + 幂等键回查。
     runReceipt,
     runReceiptByIdempotencyKey,

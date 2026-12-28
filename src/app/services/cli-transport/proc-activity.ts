@@ -499,3 +499,65 @@ function readNspid(root: string, pid: number): readonly number[] | null {
   if (parts.length === 0 || parts.some((part) => !Number.isInteger(part))) return null;
   return parts;
 }
+
+/**
+ * 数一数**主进程名下此刻有多少只活的直接子进程**（@since task_1798415958456_27）——
+ *   「工具调用在场」的廉价口径（失联探测的工作区进展信号之一）。
+ *
+ * why 与 {@link createProcChildProcessActivityProbe} 的**证据集口径一致**：
+ *   ① 非沙箱形态 ⇒ 数主进程的活直接子进程；
+ *   ② 沙箱形态（bwrap + 独立 PID namespace）⇒ 包装器的直接子进程是**命名空间里的 worker 本人**
+ *      （ns 内 PID 1），它恒在 ⇒ 「有活子进程」会恒真 ⇒ 证据集改成**worker 名下的活直接子进程**
+ *      （= 真的子代理 / 工具调用）。
+ *   ③ 僵尸（state 'Z'）不算（只剩一条退出登记，不是「有人在干活」）。
+ *
+ * 与既有探测口的差别（**只加事实，不加动作**）：
+ *   - 不做 CPU 两拍采样 ⇒ **不阻塞**（既有探测口要 `sleepSync(120ms)`）；
+ *   - 不产生活性分级（productive / suspended / busy）—— 本函数只回答「有没有活着的直接子进程」。
+ *   用它的地方：工作区进展探针（网关侧每拍问一次）—— 那条路**绝不能**阻塞主线程。
+ *
+ * 判不了（pid 不合法）⇒ null（**不编造 0** —— 0 与「数到了但为零」不是一回事）。
+ */
+export function countActiveChildProcesses(
+  pid: number,
+  options: ProcActivityProbeOptions = {}
+): number | null {
+  const root = options.procRoot ?? PROC_ROOT;
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  // 真 /proc 下：根已经不在 ⇒ 整棵树没了 ⇒ 0 只活子进程（0 是**数出来的**，不是编造）。
+  if (root === PROC_ROOT && !isProcessAlive(root, pid)) return 0;
+
+  const table = readProcTable(root);
+  const ppidOf = new Map<number, number>();
+  const stateOf = new Map<number, string>();
+  const directChildren: number[] = [];
+  for (const entry of table.values()) {
+    if (entry.pid === pid) continue;
+    ppidOf.set(entry.pid, entry.ppid);
+    stateOf.set(entry.pid, entry.state);
+    if (entry.ppid === pid && entry.state !== 'Z') directChildren.push(entry.pid);
+  }
+  // 伪 /proc 根（单测夹具）：没有宿主 pid 可 kill ⇒ 按 stat 目录在不在判根的存活。
+  if (root !== PROC_ROOT) {
+    const own = readProcStat(root, pid);
+    if (own === null || own.state === 'Z') return 0;
+  }
+
+  // —— 沙箱形态：认出「命名空间 init」= 真正的 worker（证据集挂在它名下）——
+  let workerPid: number | null = null;
+  for (const child of directChildren) {
+    const nspid = readNspid(root, child);
+    if (nspid === null || nspid.length < 2) continue;
+    if (nspid[nspid.length - 1] !== 1) continue;
+    workerPid = child;
+    break;
+  }
+  const evidenceRoot = workerPid ?? pid;
+  let count = 0;
+  for (const [candidate, parent] of ppidOf) {
+    if (parent !== evidenceRoot) continue;
+    if (stateOf.get(candidate) === 'Z') continue;
+    count += 1;
+  }
+  return count;
+}
