@@ -78,8 +78,20 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
 | escalate 有去无回（G2，P0） | escalate_get / escalate_wait / escalate_report 附 taskId 关联（§2.2 governance 行） |
 | 任务全文读不到（G7） | `task.get`（status 保持轻量） |
 | 失败原因/判死来源不可读（G8） | task.status/failed 返回 `failure:{by:worker\|watchdog\|copilot, code, reason, at}`；events 增 `task_failed{by}` |
-| worker 进度不可见（G9） | worker 视图增 `work.progress{taskId,text}`；copilot 增 `task.log{taskId,tail?,since?}` |
+| worker 进度不可见（G9） | copilot 增 `task.log{taskId,tail?,since?}`；worker 侧进度经 CLI `stratix progress`（§3，无 worker MCP 视图） |
 | 管线阶段归属不可查（G3，P0） | pipeline query 返回 stages[].taskIds + enqueue 可带 stageId + attach + advance blockedBy |
+
+### 2.4 返回值契约：预设计分层（owner 09:37 之问）
+
+**结论：不是「预先设计 vs 事后优化」二选一，分三层**。直接采用「实现完后按实际返回值优化」的风险：实际返回值 = 旧 87 工具遗留形状，照抄即继承盲测中被 5 模型集体骂过的毛病（泛型 id、字段名二义）；且 MCP outputSchema、CLI --json、门禁（S5）、弱模型实测（S6）全部消费返回值契约——后定 = 四处返工。
+
+| 层 | 内容 | 定死时机 |
+|---|---|---|
+| **信封层（锁死）** | 写成功 `{ok:true, 具名主键, state, ...}`；错误 `{ok:false, code, message, ...上下文}`；错误码枚举（lane_busy/precondition/merge_conflict/not_found/invalid_transition…）+ 上下文附件（holder/blockingTasks/blockedBy）；分页游标（--since/--cursor）；时间戳 ISO8601 UTC | 实现前定死，0.2.0 内不变 |
+| **字段层（清单预设计，只增不删）** | 每 action 的具名字段清单（§2.2 已带：claim→driverName、diagnose→{alive,heartbeatAgeSec,…}）；实现期允许**增补**字段，双门：①具名消费者+触发案例（谁程序化读它）②outputSchema/CLI/门禁三处同步改。增字段向后兼容（Agent 对多余字段宽容）；删/改名是破坏性的，0.2.0 后走 deprecation | 清单实现前定；增补实现中随时 |
+| **摩擦层（实测优化）** | 盲测第三轮复测的「返回体观测点」+ 真实使用暴露的「返回了没用/需要没有」→ 0.2.x minor 吸收 | 实现后持续 |
+
+**预设计方法：消费者决策反推字段**（防闭门造车）——每个 action 先答「编排者拿到返回后要做的下一步决策是什么」，返回体必须支撑那个决策；旧实现的真实返回是**素材不是标准**（有什么数据 ≠ 该返回什么）。例：assign 的决策是「派给谁、占哪条车道」→ 返回体必含 characterId+driverName，缺了就是设计缺陷而不是实现细节。
 
 ## 3. Worker 通道：纯 CLI，不接触 MCP（owner 09:33 铁律）
 
