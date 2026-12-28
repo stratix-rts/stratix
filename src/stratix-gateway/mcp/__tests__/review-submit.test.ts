@@ -141,9 +141,10 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
     //   task_1797248612698_26 再追加 eval 确认一件（32）；task_1797332795253_52 再追加编排原语四件
     //   （task_events 3.45 / delivery_merge 3.55 / release_deploy 33 / escalate_report 34）
     //   ⇒ review_submit 不再是清单末位，但「B04 五件的段尾」这一位次合同不变（追加按排序位插，不动既有位次）。
-    //   task_1798423742012_33 再追加 team 域一件（team_wizard 36.6，清单末位）⇒ 段尾再后移一位。
-    expect(names.indexOf('stratix_review_submit')).toBe(names.length - 19);
-    expect(names.slice(-18)).toEqual([
+    //   task_1798423742012_33 再追加 team 域一件（team_wizard 36.6）⇒ 段尾再后移一位；
+    //   task_1798433676158_24 再追加 S2a 四域工具（37 / 37.1 / 37.2 / 37.3，清单末位）⇒ 段尾再后移四位。
+    expect(names.indexOf('stratix_review_submit')).toBe(names.length - 23);
+    expect(names.slice(-22)).toEqual([
       'stratix_goal_get',
       'stratix_goal_propose',
       'stratix_goal_advance',
@@ -161,7 +162,11 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
       'stratix_escalate_report',
       'stratix_team_create', // task_1797772802273_4（team 域：排序位 36）
       'stratix_team_bootstrap', // task_1798260696683_40（team 域：排序位 36.5）
-      'stratix_team_wizard', // task_1798423742012_33（team 域：行业模板入口，排序位 36.6，清单末位）
+      'stratix_team_wizard', // task_1798423742012_33（team 域：行业模板入口，排序位 36.6）
+      'stratix_mission', // task_1798433676158_24（S2a：mission 域工具，排序位 37）
+      'stratix_task', // task_1798433676158_24（S2a：task 域工具，排序位 37.1）
+      'stratix_pipeline', // task_1798433676158_24（S2a：pipeline 域工具，排序位 37.2）
+      'stratix_goal', // task_1798433676158_24（S2a：goal 域工具，排序位 37.3，清单末位）
     ]);
     expect(reviewSubmitTool.order).toBe(29.93);
     expect(reviewSubmitTool.domain).toBe('task');

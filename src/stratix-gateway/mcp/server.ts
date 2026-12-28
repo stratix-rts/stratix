@@ -15,6 +15,7 @@
 import { compactToolResult } from './compact';
 import { DEBUG_ARG_KEY } from './dialect';
 import { McpToolError, toToolResult } from './envelope';
+import { resolveV3DomainAction, wrapToolResultWithV3Envelope } from './envelope-v3';
 import { buildToolRegistry, type ToolRegistry } from './registry';
 import { applyTaskScopeDefaults, resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
 import { taskAskProgressTool } from './tools/ask-progress';
@@ -24,8 +25,8 @@ import { characterCreateTool, characterDeleteTool, characterEditTool } from './t
 import { chatSendTool } from './tools/chat';
 import { contextAppendTool, contextCompactTool, contextGetTool } from './tools/context-file';
 import { dispatchPolicyGetTool, dispatchPolicySetTool } from './tools/dispatch-policy';
+import { DOMAIN_MCP_TOOLS, domainActionOfCall, isDomainTool } from './tools/domain';
 import { driverClaimTool, driverStatusTool } from './tools/driver';
-import { resolveV3DomainAction, wrapToolResultWithV3Envelope } from './envelope-v3';
 import { evalConfirmTool } from './tools/eval';
 import { GOAL_MCP_TOOLS } from './tools/goal';
 import { copilotStatusTool, deliveryDiscardTool, missionReadyTool, unmergedDeliveriesTool } from './tools/governance';
@@ -73,11 +74,13 @@ export const MCP_SERVER_NAME = 'stratix';
  * MCP server 版本（= `package.json` 的 `version`）。
  *
  * why 同值：MCP server 就装在 `stratix` 这个包里，`serverInfo.version` 报的就是这个包的版本；
- * 另立一个会各自漂移的号（历史上此处停在 `0.1.0`，而工具面已从 76 件长到 80 件），
+ * 另立一个会各自漂移的号（历史上此处停在 `0.1.0`，而工具面已从 76 件长到 87 件），
  * 公布面就会撒谎。发版改 `package.json` 的 `version` 时**必须同 PR 改这里**，
  * `scripts/design/compat-matrix-check.mjs` 会把两者钉死（不一致即红）。
+ *   task_1798433676158_24：存量债纠偏 —— 此前停在 0.1.3 而 package.json 已到 0.1.5（发版没同 PR 同改），
+ *   按包版本真值同步。
  */
-export const MCP_SERVER_VERSION = '0.1.3';
+export const MCP_SERVER_VERSION = '0.1.5';
 
 /** JSON-RPC 2.0 标准错误码。 */
 export const JSON_RPC_ERRORS = {
@@ -91,7 +94,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套八十一件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套八十七件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /**
    * v3 信封面（docs/design/mcp-surface-final-spec.md §2.4，@since task_1798426510554_1）：
@@ -116,7 +119,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（八十一件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（八十七件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -199,6 +202,9 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   teamCreateTool, //      §2.74（task_1797772802273_4：team 域新开 —— 一句话建队服务端工具面，排序位 36 排在末段）
   teamBootstrapTool, //   §2.78（task_1798260696683_40：一句话建队向导的一键入口 —— 组合队形 + 自循环护栏 + 建队事件流，排序位 36.5）
   teamWizardTool, //       §2.80（task_1798423742012_33：一句话建队向导的行业模板入口 —— 关键词选行业模板 + 定死 1+2+1 队形 + 硬编码护栏 + 目标层 program，排序位 36.6）
+  ...DOMAIN_MCP_TOOLS, // §2.81–§2.84（task_1798433676158_24 · S2a 域工具化第一批：mission / task / pipeline / goal 四域工具 ——
+  //                        action 参数分发到上列旧面工具，旧工具一个不删、行为逐字不变（新旧并存金丝雀）；
+  //                        排序位 37 / 37.1 / 37.2 / 37.3 追加在清单末位，既有工具位次不动）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
@@ -401,6 +407,20 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     })),
   });
 
+  /**
+   * 这次调用对应的「域.动词」（v3 信封的具名主键桥接用）。
+   * 域工具（stratix_mission 等）的动词是运行期的 `action` 入参（task_1798433676158_24）：
+   * 注册项上的 verb 是整张 action 清单，不能直接当动词用 —— 按本次入参解析；
+   * 其余工具照注册项的 domain + verb。映射表外的动作由信封层原样透传（不加具名主键）。
+   */
+  const v3DomainActionOf = (
+    tool: Pick<ToolSpec, 'name' | 'domain' | 'verb'> | undefined,
+    args: Readonly<Record<string, unknown>>,
+  ): string | null => {
+    if (!tool) return null;
+    return isDomainTool(tool) ? domainActionOfCall(tool, args) : resolveV3DomainAction(tool);
+  };
+
   const handleRequest = async (
     request: JsonRpcRequest,
     context: McpCallContext | undefined,
@@ -471,7 +491,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           // v3 信封面：scope guard 拒绝也是失败回执，同一出口投影（precondition 通道）。
           return respond(
             v3Envelope
-              ? wrapToolResultWithV3Envelope(resolveV3DomainAction(registry.getTool(params.name) ?? {}), rejectionResult)
+              ? wrapToolResultWithV3Envelope(v3DomainActionOf(registry.getTool(params.name), scopedArgs), rejectionResult)
               : rejectionResult
           );
         }
@@ -501,10 +521,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           //   协议层一处投影 ⇒ 所有视图（主面 / 副驾面 / worker 面）拿到的都是同一个形状。
           const projected = debugRequested(scopedArgs) ? result : compactToolResult(result);
           // v3 信封面（§2.4）：默认关闭 —— 金丝雀并存，接线面经 options.v3Envelope 显式开启；
-          // 具名主键按工具注册项的 domain+verb 桥接（resolveV3DomainAction），映射表外原样透传。
+          // 具名主键按工具注册项的 domain+verb 桥接（v3DomainActionOf），映射表外原样透传。
           return respond(
             v3Envelope
-              ? wrapToolResultWithV3Envelope(resolveV3DomainAction(tool), projected)
+              ? wrapToolResultWithV3Envelope(v3DomainActionOf(tool, scopedArgs), projected)
               : projected
           );
         } catch (error) {
@@ -515,7 +535,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
             const failureResult = compactToolResult(toToolResult(error.toEnvelope()));
             return respond(
               v3Envelope
-                ? wrapToolResultWithV3Envelope(resolveV3DomainAction(tool), failureResult)
+                ? wrapToolResultWithV3Envelope(v3DomainActionOf(tool, toolArgs), failureResult)
                 : failureResult
             );
           }
@@ -572,7 +592,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（八十一件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（八十七件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {

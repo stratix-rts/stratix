@@ -1,0 +1,492 @@
+/**
+ * 文件职责：S2a 域工具化第一批 —— mission / task / pipeline / goal 四域工具
+ *   （`stratix_mission` / `stratix_task` / `stratix_pipeline` / `stratix_goal`）：
+ *   一个工具 + `action` 参数分发到旧面逐动作工具（docs/design/mcp-surface-final-spec.md §2.2 / §8 S2）。
+ * 输入：调用方入参 `{ action, ...该 action 的参数 }`（参数名与旧面同一套；广播面同样由方言层驼峰化）。
+ * 输出：**旧面工具的回执原样透传**（与直接调旧工具同形 —— 信封 / 错误码 / next·poll 下一跳都是同一份）。
+ * 禁止事项：
+ *   1. 在这里重写业务逻辑 —— 域工具只做「action → 旧工具」的路由，实现仍是旧工具自己的 handler；
+ *   2. 绕开旧工具的 schema 门 —— 分发前先摘掉 action，再把**其余入参原样**交给旧工具的
+ *      「方言层 + schema 门 + handler」全套包装：必填 / 类型 / 未知字段的拒收文案与旧面同一份；
+ *   3. 删改旧面工具 —— 新旧并存金丝雀：旧工具一个不删、签名与行为逐字不变（本文件只读它们）；
+ *   4. 让域级 schema 比旧面更严 —— 域级 schema 是各 action 入参的**并集**（只锁 action 枚举与未知字段），
+ *      逐 action 的必填 / 边界一律由旧工具的门裁决（否则同一份入参两面结论不同）；
+ *      worker 凭据参数（scopeToken / scope_token）不进域级 schema：域工具不在作用域白名单里，
+ *      带令牌调域工具在 schema 门之前就被 scope guard 拒，把它广播给编排面只会误导；
+ *   5. 收编 worker 运行时动词 —— claim / heartbeat / complete / review_submit 按设计 §5 归 CLI 自举层，
+ *      不进编排面域工具（旧面金丝雀期照常可调）；
+ *   6. 手抄参数表 —— 域级 schema 与逐参数说明一律从旧工具的 inputSchema **派生**（旧工具改参数，
+ *      域工具自动跟随；手抄一份 = 两份漂移）。
+ *
+ * @since task_1798433676158_24（mission_1798423016232_22 · S2a）。
+ */
+
+import { collectSnakeArgKeys, isSnakeCaseKey, toCamelCaseKey, withDialect } from '../dialect';
+import { McpToolError } from '../envelope';
+import type { JsonSchemaProperty, ToolSpec } from '../types';
+import { withSchemaValidationGate } from '../validation';
+
+import { taskAskProgressTool } from './ask-progress';
+import { GOAL_MCP_TOOLS } from './goal';
+import { deliveryDiscardTool, missionReadyTool } from './governance';
+import {
+  dualTrackSynthesizeTool,
+  missionCancelTool,
+  missionCheckpointTool,
+  missionCompleteTool,
+  missionConfirmTool,
+  missionCreateTool,
+  missionDecomposeTool,
+  missionDualTrackTool,
+  missionHaltTool,
+  missionReopenTool,
+  missionStatusTool,
+  missionUpdateTool,
+  missionWithdrawTool,
+} from './mission';
+import { taskEventsTool } from './orchestration';
+import { PIPELINE_MCP_TOOLS } from './pipeline';
+import { taskEnqueueTool, taskFailTool, taskQuestionTool } from './pull';
+import {
+  taskApproveTool,
+  taskAssignTool,
+  taskAttachLinkTool,
+  taskCancelTool,
+  taskListTool,
+  taskRejectTool,
+  taskResultTool,
+  taskStatusTool,
+  taskSteerTool,
+  taskWaitTool,
+} from './task';
+
+/** action 参数键（对外 / 对内同名 —— 它不是下划线键，方言层不改写）。 */
+export const DOMAIN_ACTION_ARG_KEY = 'action';
+
+/** action → 旧面工具（一张表既当路由，也当对账映射：测试与战报的映射表从这里派生）。 */
+export type DomainRoutes = Readonly<Record<string, ToolSpec>>;
+
+interface DomainToolConfig {
+  readonly name: string;
+  readonly domain: string;
+  readonly order: number;
+  /** 工具说明首句：这个域是什么、一个工具怎么用。 */
+  readonly headline: string;
+  readonly routes: DomainRoutes;
+  /** 逐 action 的一句话摘要（缺省 = 旧工具 description 的首行）。 */
+  readonly actionSummaries?: Readonly<Record<string, string>>;
+  /**
+   * 逐 action 的正文行（缺省 = 旧工具 description 逐行）。旧工具描述里有悬空工具名引用
+   * （tool-contract 守卫会红）或与域面口径不符的 action，在这里给一份手写正文顶上。
+   */
+  readonly actionBodies?: Readonly<Record<string, readonly string[]>>;
+  /** 工具说明尾部的域专属约定。 */
+  readonly notes: readonly string[];
+}
+
+const MISSION_ROUTES: DomainRoutes = {
+  create: missionCreateTool,
+  confirm: missionConfirmTool,
+  decompose: missionDecomposeTool,
+  dualtrack: missionDualTrackTool,
+  synthesize: dualTrackSynthesizeTool,
+  status: missionStatusTool,
+  update: missionUpdateTool,
+  checkpoint: missionCheckpointTool,
+  ready: missionReadyTool,
+  complete: missionCompleteTool,
+  halt: missionHaltTool,
+  reopen: missionReopenTool,
+  withdraw: missionWithdrawTool,
+  cancel: missionCancelTool,
+};
+
+const TASK_ROUTES: DomainRoutes = {
+  enqueue: taskEnqueueTool,
+  assign: taskAssignTool,
+  status: taskStatusTool,
+  list: taskListTool,
+  result: taskResultTool,
+  events: taskEventsTool,
+  wait: taskWaitTool,
+  approve: taskApproveTool,
+  reject: taskRejectTool,
+  steer: taskSteerTool,
+  ask_progress: taskAskProgressTool,
+  attach_link: taskAttachLinkTool,
+  discard_delivery: deliveryDiscardTool,
+  cancel: taskCancelTool,
+  fail: taskFailTool,
+  question: taskQuestionTool,
+};
+
+const PIPELINE_ROUTES: DomainRoutes = {
+  create: PIPELINE_MCP_TOOLS[0],
+  query: PIPELINE_MCP_TOOLS[1],
+  advance: PIPELINE_MCP_TOOLS[2],
+};
+
+const GOAL_ROUTES: DomainRoutes = {
+  propose: GOAL_MCP_TOOLS[1],
+  advance: GOAL_MCP_TOOLS[2],
+  get: GOAL_MCP_TOOLS[0],
+};
+
+/* ────────────────────────── schema 派生：各 action 入参的并集 ────────────────────────── */
+
+/** 某一层上、同一个键在各 action 下的变体（action + 该 action 的 schema 节点 + 该层的必填清单）。 */
+interface LevelVariant {
+  readonly action: string;
+  readonly prop: JsonSchemaProperty;
+  readonly required: readonly string[];
+}
+
+function unionInOrder<T>(values: readonly T[]): T[] {
+  const out: T[] = [];
+  for (const value of values) if (!out.includes(value)) out.push(value);
+  return out;
+}
+
+/** 同一键各变体的「最宽」并集：类型取并集、enum 只在全都有时取并集、边界取最宽、嵌套递归。 */
+function mergeVariants(variants: readonly LevelVariant[]): JsonSchemaProperty {
+  const props = variants.map((variant) => variant.prop);
+  const out: Record<string, unknown> = {};
+
+  if (props.every((prop) => prop.type !== undefined)) {
+    const types = unionInOrder(props.flatMap((prop) =>
+      Array.isArray(prop.type) ? [...prop.type] : [prop.type as string],
+    ));
+    out.type = types.length === 1 ? types[0] : types;
+  }
+  if (props.every((prop) => prop.enum !== undefined)) {
+    out.enum = unionInOrder(props.flatMap((prop) => [...(prop.enum ?? [])]));
+  }
+  if (props.some((prop) => prop.additionalProperties === false)) out.additionalProperties = false;
+
+  const widest = (
+    key: 'minLength' | 'minItems' | 'minimum' | 'maxLength' | 'maxItems' | 'maximum',
+    pick: 'min' | 'max',
+  ): void => {
+    const values = props.map((prop) => prop[key]).filter((value): value is number => typeof value === 'number');
+    if (values.length === 0) return;
+    out[key] = pick === 'min' ? Math.min(...values) : Math.max(...values);
+  };
+  // 下限取各变体里最松的（最小），上限取最大的 —— 域级只做粗筛，精确边界由旧工具的门裁决。
+  widest('minLength', 'min');
+  widest('minItems', 'min');
+  widest('minimum', 'min');
+  widest('maxLength', 'max');
+  widest('maxItems', 'max');
+  widest('maximum', 'max');
+
+  if (props.every((prop) => prop.items !== undefined)) {
+    out.items = mergeLevel(variants.map((variant) => ({
+      action: variant.action,
+      prop: variant.prop.items as JsonSchemaProperty,
+      required: variant.prop.items?.required ?? [],
+    })));
+  }
+  if (props.every((prop) => prop.properties !== undefined)) {
+    const subKeys = unionInOrder(props.flatMap((prop) => Object.keys(prop.properties ?? {})));
+    const properties: Record<string, JsonSchemaProperty> = {};
+    for (const subKey of subKeys) {
+      const subVariants = variants
+        .filter((variant) => variant.prop.properties?.[subKey] !== undefined)
+        .map((variant) => ({
+          action: variant.action,
+          prop: variant.prop.properties?.[subKey] as JsonSchemaProperty,
+          required: variant.prop.required ?? [],
+        }));
+      properties[subKey] = mergeLevel(subVariants);
+    }
+    out.properties = properties;
+  }
+  return out as JsonSchemaProperty;
+}
+
+/**
+ * 合并同一层的各变体，并给这一层补「逐 action 说明」。
+ * 必填清单在这一层**不保留**（域级只要求 action）：哪个 action 必填哪个键，写进该键的 description。
+ */
+function mergeLevel(variants: readonly LevelVariant[], key?: string): JsonSchemaProperty {
+  const merged = mergeVariants(variants);
+  if (key === undefined) return merged;
+  const description = composeParamDescription(key, variants);
+  return description === null ? merged : { ...merged, description };
+}
+
+/**
+ * 逐参数说明（描述即文档）：第一行说「哪些 action 用它、哪些必填」，其后按说明文本分组逐 action 写全。
+ * 旧面没写说明的 action 如实标「旧面未写说明」—— 不替它编。
+ */
+function composeParamDescription(key: string, variants: readonly LevelVariant[]): string | null {
+  const required = variants.filter((variant) => variant.required.includes(key));
+  const optional = variants.filter((variant) => !variant.required.includes(key));
+  const list = (group: readonly LevelVariant[]): string => group.map((variant) => variant.action).join('、');
+  const head = [
+    `用于 action：${list(variants)}。`,
+    required.length > 0 ? `必填：${list(required)}。` : '',
+    optional.length > 0 ? `可选：${list(optional)}。` : '',
+  ].filter(Boolean).join('');
+  const lines: string[] = [head];
+  const groups = new Map<string, string[]>();
+  for (const variant of variants) {
+    const text = variant.prop.description ?? '（旧面未写说明）';
+    groups.set(text, [...(groups.get(text) ?? []), variant.action]);
+  }
+  for (const [text, actions] of groups) lines.push(`• ${actions.join(' / ')}：${text}`);
+  return lines.join('\n');
+}
+
+function actionDescription(routes: DomainRoutes, summaries: Readonly<Record<string, string>>): JsonSchemaProperty {
+  return {
+    type: 'string',
+    enum: Object.keys(routes),
+    description: [
+      '要执行的动作（必填）。取值与一句话语义：',
+      ...Object.entries(routes).map(([action, legacy]) =>
+        `- ${action}：${summaries[action] ?? firstLine(legacy.description)}`,
+      ),
+      '只传所选 action 用得到的参数；其余 action 的参数会被按未知字段拒收（与旧面同一道 schema 门）。',
+    ].join('\n'),
+  };
+}
+
+/** 旧工具 description 的首行（逐 action 摘要的缺省来源）。 */
+function firstLine(description: string): string {
+  const line = description.split('\n', 1)[0] ?? '';
+  return line.trim();
+}
+
+/**
+ * 不进域级 schema 的旧面入参键：作用域令牌的第二载体是 **worker 凭据**的参数，
+ * 域工具不在作用域白名单里（带令牌调域工具按越界拒收，且拒收发生在 schema 门之前）——
+ * 把它广播给编排面只会误导调用方。
+ */
+const EXCLUDED_PARAM_KEYS: ReadonlySet<string> = new Set(['scope_token', 'scopeToken']);
+
+/**
+ * 域级 schema 用的键名集合：旧面各工具的入参键并集，**驼峰 / 下划线双拼写归一到驼峰**。
+ *
+ * why：旧面混用两种原始拼写（steer 写 allowed_paths、enqueue 写 allowedPaths），方言层对
+ *   「两个原始键驼峰化后撞名」的兜底是**保留下划线那支不驼峰化** —— 原样并进域级 schema
+ *   就会广播出一个下划线键（dual-view 守卫：广播面一个下划线键都不许剩）。归一到驼峰后
+ *   方案层不再转译这个键，而旧工具的拼写归一层本来两种拼写都收 ⇒ 两面等价不受影响。
+ */
+function domainLevelKeys(routes: DomainRoutes): string[] {
+  const rawKeys = unionInOrder(Object.values(routes).flatMap((legacy) => Object.keys(legacy.inputSchema.properties ?? {})))
+    .filter((key) => !EXCLUDED_PARAM_KEYS.has(key));
+  const camelKeys = new Set(rawKeys.filter((key) => !isSnakeCaseKey(key)));
+  return rawKeys.filter((key) => !isSnakeCaseKey(key) || !camelKeys.has(toCamelCaseKey(key)));
+}
+
+/** 与域级键 K 等价的原始键（K 是驼峰时含它的下划线双拼写）。 */
+function equivalentRawKeys(key: string, rawKeys: readonly string[]): string[] {
+  if (!isSnakeCaseKey(key)) {
+    return rawKeys.filter((raw) => toCamelCaseKey(raw) === key);
+  }
+  return [key];
+}
+
+/** 派生域级 inputSchema：action + 各 action 入参的并集（必填只剩 action）。 */
+function buildDomainInputSchema(
+  routes: DomainRoutes,
+  summaries: Readonly<Record<string, string>>,
+): ToolSpec['inputSchema'] {
+  const rawKeys = unionInOrder(Object.values(routes).flatMap((legacy) => Object.keys(legacy.inputSchema.properties ?? {})))
+    .filter((key) => !EXCLUDED_PARAM_KEYS.has(key));
+  const properties: Record<string, JsonSchemaProperty> = {
+    [DOMAIN_ACTION_ARG_KEY]: actionDescription(routes, summaries),
+  };
+  for (const key of domainLevelKeys(routes)) {
+    const equivalents = equivalentRawKeys(key, rawKeys);
+    const variants: LevelVariant[] = Object.entries(routes)
+      .flatMap(([action, legacy]) => equivalents
+        .filter((raw) => legacy.inputSchema.properties?.[raw] !== undefined)
+        .map((raw) => ({
+          action,
+          prop: legacy.inputSchema.properties?.[raw] as JsonSchemaProperty,
+          required: legacy.inputSchema.required ?? [],
+        })));
+    properties[key] = mergeLevel(variants, key);
+  }
+  return {
+    type: 'object',
+    properties,
+    required: [DOMAIN_ACTION_ARG_KEY],
+    additionalProperties: false,
+  };
+}
+
+/* ────────────────────────── description 派生：逐 action 写全 ────────────────────────── */
+
+function composeToolDescription(config: DomainToolConfig): string {
+  const routes = config.routes;
+  const summaries = config.actionSummaries ?? {};
+  const lines: string[] = [
+    `${config.name}（${config.domain} 域）：${config.headline}`,
+    'S2a 域工具化第一批（docs/design/mcp-surface-final-spec.md §2.2）：旧面逐动作工具并存不动（金丝雀），'
+      + `本工具把 ${Object.keys(routes).length} 个动作收进一个入口，回执与直接调旧面工具同形。`,
+    '',
+    `■ action 清单（${Object.keys(routes).length} 个）`,
+  ];
+  const bodies = config.actionBodies ?? {};
+  for (const [action, legacy] of Object.entries(routes)) {
+    const required = legacy.inputSchema.required ?? [];
+    const keys = Object.keys(legacy.inputSchema.properties ?? {}).filter((key) => !EXCLUDED_PARAM_KEYS.has(key));
+    const optional = keys.filter((key) => !required.includes(key));
+    lines.push(`- action=${action}：${summaries[action] ?? firstLine(legacy.description)}`);
+    lines.push(`  必填：${required.length > 0 ? required.join('、') : '（无）'}`
+      + (optional.length > 0 ? `；可选：${optional.join('、')}` : ''));
+    const body = bodies[action] ?? legacy.description.split('\n');
+    for (const line of body) lines.push(`  ${line}`);
+  }
+  lines.push('', '□ 通用约定');
+  lines.push('- 参数名与旧面逐动作工具相同（tools/list 广播的是同一套驼峰拼写）；每个参数「哪个 action 用、是否必填」见其 description。');
+  lines.push('- 只传所选 action 用得到的参数：其余 action 的参数按未知字段拒收；必填缺失 / 越界同样由旧工具的 schema 门拒收，文案与旧面一致。');
+  lines.push('- 错误：各 action 的错误码见其说明末行；本工具 errors = 各 action 错误码的并集。');
+  lines.push(...config.notes.map((note) => `- ${note}`));
+  return lines.join('\n');
+}
+
+/* ────────────────────────── 装配 ────────────────────────── */
+
+function createDomainTool(config: DomainToolConfig): ToolSpec {
+  const routes = config.routes;
+  const summaries = config.actionSummaries ?? {};
+  const legacyHandlers = new Map<string, ToolSpec>();
+  if (Object.keys(routes).some((action) => routes[action]?.inputSchema.properties?.[DOMAIN_ACTION_ARG_KEY] !== undefined)) {
+    throw new Error(`${config.name}：某个旧面工具已有名为 ${DOMAIN_ACTION_ARG_KEY} 的参数，与域工具分发键相撞`);
+  }
+  return {
+    name: config.name,
+    domain: config.domain,
+    verb: Object.keys(routes).join('/'),
+    order: config.order,
+    description: composeToolDescription(config),
+    inputSchema: buildDomainInputSchema(routes, summaries),
+    errors: unionInOrder(Object.values(routes).flatMap((legacy) => [...legacy.errors])),
+    readOnly: false,
+    handler: async (args, host) => {
+      const action = args[DOMAIN_ACTION_ARG_KEY];
+      // 旧面全套包装（方言层 + schema 门 + handler）按首次用到时装配一次：
+      //   方案里的词表 = 本域全部旧工具的入参键并集（错误文案 / 下一跳参数的驼峰改写与旧面同一口径）。
+      let route = typeof action === 'string' ? legacyHandlers.get(action) : undefined;
+      if (typeof action === 'string' && action in routes && route === undefined) {
+        route = withSchemaValidationGate(
+          withDialect(routes[action], collectSnakeArgKeys(Object.values(routes))),
+        );
+        legacyHandlers.set(action, route);
+      }
+      if (!route) {
+        throw new McpToolError('invalid_arguments', `参数 ${DOMAIN_ACTION_ARG_KEY} 必须是：${Object.keys(routes).join(' / ')}`, {
+          hint: '先看 inputSchema 里 action 的枚举与逐 action 说明，再补该 action 的必填参数',
+        });
+      }
+      const rest: Record<string, unknown> = { ...args };
+      delete rest[DOMAIN_ACTION_ARG_KEY];
+      return route.handler(rest, host);
+    },
+  };
+}
+
+export const stratixMissionTool: ToolSpec = createDomainTool({
+  name: 'stratix_mission',
+  domain: 'mission',
+  order: 37,
+  headline: '编组任务（mission）是委托容器：建单 / 拆解 / 双轨 / 查改 / 确认 / 叫停 / 收尾 / 重开，一个入口按 action 选动作。',
+  routes: MISSION_ROUTES,
+  notes: [
+    '相位流转与连坐语义见 docs/design/mcp-surface-final-spec.md §2.1（状态机）；本批只收旧面已有动作，resume / events 留给新增能力批（§6）。',
+  ],
+});
+
+export const stratixTaskTool: ToolSpec = createDomainTool({
+  name: 'stratix_task',
+  domain: 'task',
+  order: 37.1,
+  headline: '角色任务（task）是执行单元：入队 / 派定 / 查状态·结果·事件 / 等待 / 批准·驳回 / 追加指令 / 问进度 / 回填外链 / 废弃交付 / 撤单 / 报失败 / 提问，一个入口按 action 选动作。',
+  routes: TASK_ROUTES,
+  notes: [
+    'worker 运行时动词（认领 claim / 心跳 heartbeat / 显式交付 complete / 评审提交 review_submit）不在本工具 —— worker 走 CLI 自举层（设计 §3）；带作用域令牌调本工具按越界（task_scope_violation）拒收。',
+    'fail / question 两个 action 是 worker 协议出口的编排面写法（按任务号 + driver 鉴权），与旧面同名工具同一道门。',
+  ],
+});
+
+export const stratixPipelineTool: ToolSpec = createDomainTool({
+  name: 'stratix_pipeline',
+  domain: 'pipeline',
+  order: 37.2,
+  headline: '有序任务管线：把一串编组任务按序排成段，前一段收尾后下一段在下一次推进时走正常 confirm 路径激活。',
+  routes: PIPELINE_ROUTES,
+  actionSummaries: {
+    create: '建一条管线：missionIds 依序成段（每段挂一个编组任务 + 段状态，全 pending 起步）；title 可选。',
+    query: '管线只读：不给 pipelineId 回全量清单；给 pipelineId 回单条详情（段列表逐段 missionId + 状态）。',
+    advance: '推进一条管线（幂等可重入）：done 段收尾 + 下一段激活；全段收尾回 stalled=true。',
+  },
+  // create 的旧面正文写于入队动作落地之前（「直接 stratix_task_create」指的是一个不存在的工具名）——
+  //   这里按现行工具面重写，不把悬空引用带进域面描述（tool-contract 守卫：描述里的工具名必须真实存在）。
+  actionBodies: {
+    create: [
+      '建一条有序任务管线：missionIds 依序成段（每段挂一个编组任务 + 段状态，全 pending 起步）。',
+      '语义：排的是**执行顺序** —— 前一段的编组任务收尾（done）后，下一段在下一次推进时自动走正常 confirm 路径激活；',
+      'WIP 闸、依赖门、超预算停显确认一道不少（管线是编排层，不是旁路）。',
+      '与 dependsOn 的分工：dependsOn 是 DAG 前置语义（解锁只播报不自动确认），管线是「这一串做完自动接下一串」的编排层。',
+      '何时用：一族任务要严格按序执行（先搭骨架再填肉 / 先实现再评审），想自动化「收尾即接续」。',
+      '何时不用：只是并行派一批活（逐条建编组任务即可）；单个依赖关系（用 dependsOn 就够）。',
+      '边界：missionIds 1..16 条且逐条必须在册（缺一整体拒绝）；管线总数上限 32 条；title 可选（给人看的名字）。',
+      '建档只是排计划，第一段等第一次推进（终态扫描或显式 action=advance）才激活。',
+      '错误：invalid_arguments / pipeline_rejected（missionIds 空 / 超长 / 含不在册任务，details.issues 逐条）/ internal_error。',
+    ],
+  },
+  notes: [
+    '管线是编排层不是旁路：激活永远走编组任务 confirm 的正常路径（在制闸 / 依赖门不绕）；段无失败态 —— 段挂的编组任务被叫停时管线停在该段，处置权在人。',
+  ],
+});
+
+export const stratixGoalTool: ToolSpec = createDomainTool({
+  name: 'stratix_goal',
+  domain: 'goal',
+  order: 37.3,
+  headline: 'goal 爬山循环：按任务号读现状 / 提提案（只提案不采纳）/ 推进一轮（交证据、打分、状态机裁决）。',
+  routes: GOAL_ROUTES,
+  notes: [
+    '采纳权在状态机：提案只在下一轮严格更优时被采纳（version + 1）；close / link 留给新增能力批（§6）。',
+  ],
+});
+
+/** 四域工具（按 tools/list 位次：mission → task → pipeline → goal）。 */
+export const DOMAIN_MCP_TOOLS: readonly ToolSpec[] = [
+  stratixMissionTool,
+  stratixTaskTool,
+  stratixPipelineTool,
+  stratixGoalTool,
+];
+
+/** 域工具名 → 旧面路由表（测试对账与战报映射表的唯一来源）。 */
+export const DOMAIN_ROUTES_BY_TOOL: Readonly<Record<string, DomainRoutes>> = Object.freeze({
+  stratix_mission: MISSION_ROUTES,
+  stratix_task: TASK_ROUTES,
+  stratix_pipeline: PIPELINE_ROUTES,
+  stratix_goal: GOAL_ROUTES,
+});
+
+export const DOMAIN_MCP_TOOL_NAMES: readonly string[] = Object.keys(DOMAIN_ROUTES_BY_TOOL);
+
+/** 这件工具是不是域工具（action 分发型）。 */
+export function isDomainTool(tool: Pick<ToolSpec, 'name'>): boolean {
+  return Object.prototype.hasOwnProperty.call(DOMAIN_ROUTES_BY_TOOL, tool.name);
+}
+
+/** 一次域工具调用的「域.动作」（给 v3 信封的具名主键桥接用；action 缺失或不在表内 ⇒ null）。 */
+export function domainActionOfCall(
+  tool: Pick<ToolSpec, 'domain' | 'name'>,
+  args: Readonly<Record<string, unknown>>,
+): string | null {
+  if (!isDomainTool(tool) || !tool.domain) return null;
+  const action = args[DOMAIN_ACTION_ARG_KEY];
+  if (typeof action !== 'string' || !Object.prototype.hasOwnProperty.call(DOMAIN_ROUTES_BY_TOOL[tool.name], action)) {
+    return null;
+  }
+  return `${tool.domain}.${action}`;
+}
