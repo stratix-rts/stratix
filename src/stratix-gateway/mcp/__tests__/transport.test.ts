@@ -170,7 +170,14 @@ describe('MCP 传输层', () => {
       'stratix_mission', // task_1798433676158_24（S2a 域工具化第一批：mission 域工具，排序位 37）
       'stratix_task', // task_1798433676158_24（S2a：task 域工具，排序位 37.1）
       'stratix_pipeline', // task_1798433676158_24（S2a：pipeline 域工具，排序位 37.2）
-      'stratix_goal', // task_1798433676158_24（S2a：goal 域工具，排序位 37.3，清单末位）
+      'stratix_goal', // task_1798433676158_24（S2a：goal 域工具，排序位 37.3）
+      'stratix_session', // task_1798435694482_36（S2b：session 域工具，排序位 37.4）
+      'stratix_driver', // task_1798435694482_36（S2b：driver 域工具，排序位 37.5）
+      'stratix_delivery', // task_1798435694482_36（S2b：delivery 域工具，排序位 37.6）
+      'stratix_release', // task_1798435694482_36（S2b：release 域工具，排序位 37.7）
+      'stratix_executor', // task_1798435694482_36（S2b：executor 域工具，排序位 37.8）
+      'stratix_dispatch', // task_1798435694482_36（S2b：dispatch 域工具，排序位 37.9）
+      'stratix_program', // task_1798435694482_36（S2b：program 域工具，排序位 37.91，清单末位）
     ]);
   });
 

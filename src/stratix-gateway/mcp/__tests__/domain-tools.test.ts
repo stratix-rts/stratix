@@ -33,6 +33,7 @@ import { buildToolRegistry } from '../registry';
 import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from '../server';
 import { TASK_SCOPE_WHITELIST } from '../scope-guard';
 import { DOMAIN_MCP_TOOLS, DOMAIN_ROUTES_BY_TOOL, domainActionOfCall } from '../tools/domain';
+import { EXECUTOR_ONBOARD_MCP_TOOLS } from '../tools/executor-verify';
 import { PIPELINE_MCP_TOOLS } from '../tools/pipeline';
 import type { JsonRpcResponse, McpHost } from '../types';
 import { createWorkerMcpServer } from '../worker';
@@ -169,7 +170,11 @@ afterAll(() => {
   sharedDispose();
 });
 
-const LEGACY_REGISTRY_SPECS = [...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS];
+/**
+ * 旧面 / 域面并存的注册清单：管线三件 + 执行体上架两件按组合根口径一并注册
+ *   （task_1798435694482_36 S2b：stratix_executor 域路由到执行体上架两件，它们不在 DEFAULT_MCP_TOOLS 里）。
+ */
+const LEGACY_REGISTRY_SPECS = [...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS];
 
 async function callTool(server: McpServer, name: string, args: Record<string, unknown>): Promise<string> {
   const response = (await server.handlePayload({
@@ -195,15 +200,20 @@ async function listToolSchemas(server: McpServer): Promise<Array<{ name: string;
   return response.result.tools;
 }
 
+/** S2a 四域（本文件的钉子只盯这四件；S2b 七域见 domain-tools-s2b.test.ts）。 */
 const DOMAIN_NAMES = ['stratix_mission', 'stratix_task', 'stratix_pipeline', 'stratix_goal'];
+const S2B_DOMAIN_NAMES = [
+  'stratix_session', 'stratix_driver', 'stratix_delivery', 'stratix_release',
+  'stratix_executor', 'stratix_dispatch', 'stratix_program',
+];
 
 describe('S2a 域工具 · 可见面（tools/list）', () => {
-  it('主面 tools/list 看得见四域工具，位次在清单末位且既有 86 件（DEFAULT 83 + 管线 3）的相对次序不动', async () => {
+  it('主面 tools/list 看得见四域工具，位次在 S2b 七域之前；既有 87 件（DEFAULT 80 + 管线 3 + 执行体上架 2 + …）的相对次序不动', async () => {
     const names = await listToolNames(sharedServer);
-    const legacyNames = buildToolRegistry(LEGACY_REGISTRY_SPECS.filter((tool) => !DOMAIN_NAMES.includes(tool.name))).listTools().map((tool) => tool.name);
+    const legacyNames = buildToolRegistry(LEGACY_REGISTRY_SPECS.filter((tool) => !DOMAIN_NAMES.includes(tool.name) && !S2B_DOMAIN_NAMES.includes(tool.name))).listTools().map((tool) => tool.name);
     expect(names.slice(0, legacyNames.length)).toEqual(legacyNames);
-    expect(names.slice(legacyNames.length)).toEqual(DOMAIN_NAMES);
-    expect(names).toHaveLength(87 + 3);
+    expect(names.slice(legacyNames.length)).toEqual([...DOMAIN_NAMES, ...S2B_DOMAIN_NAMES]);
+    expect(names).toHaveLength(87 + 5 + S2B_DOMAIN_NAMES.length);
   });
 
   it('副驾白名单含四域工具；worker 白名单一件都不含（worker 永不接触编排面域工具）', async () => {
@@ -217,10 +227,10 @@ describe('S2a 域工具 · 可见面（tools/list）', () => {
     for (const name of DOMAIN_NAMES) expect(copilotNames).toContain(name);
   });
 
-  it('DEFAULT_MCP_TOOLS 恰好追加四件（83 → 87）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序', () => {
-    expect(DEFAULT_MCP_TOOLS.length).toBe(87);
-    expect(DOMAIN_MCP_TOOLS.map((tool) => tool.name)).toEqual(DOMAIN_NAMES);
-    expect(Object.keys(DOMAIN_ROUTES_BY_TOOL)).toEqual(DOMAIN_NAMES);
+  it('DEFAULT_MCP_TOOLS 恰好追加十一件（83 → 94：S2a 四件 + S2b 七件）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序', () => {
+    expect(DEFAULT_MCP_TOOLS.length).toBe(94);
+    expect(DOMAIN_MCP_TOOLS.map((tool) => tool.name)).toEqual([...DOMAIN_NAMES, ...S2B_DOMAIN_NAMES]);
+    expect(Object.keys(DOMAIN_ROUTES_BY_TOOL)).toEqual([...DOMAIN_NAMES, ...S2B_DOMAIN_NAMES]);
   });
 });
 
@@ -300,7 +310,7 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
         claimed.set(legacy.name, owner);
       }
     }
-    expect(claimed.size).toBe(36);
+    expect(claimed.size).toBe(55);
   });
 });
 

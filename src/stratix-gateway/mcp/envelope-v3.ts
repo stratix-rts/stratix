@@ -74,12 +74,26 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   //   无 escalate_id —— 主键桥接归 S3 核对面，本单不立假契约）。
   // pipeline 域（registry 实况：verbs create/query/advance；create/advance 回执顶层都是
   //   pipeline 视图（无 id 字符串）—— 主键桥接归 S3 核对面，本单不立假契约）。
+  // program 域（registry 实况：create 回执顶层是 program 视图 + next，**没有** program_id 键 ——
+  //   主键在嵌套的 program.id（task_1798435694482_36 S2b 核对实况后改指嵌套源，见 KEY_SOURCES）；
+  //   advance 回执顶层 program_id）。
   'program.create': 'programId',
   'program.advance': 'programId',
   // goal 域（registry 实况：verbs get/propose/advance；propose/advance 回执顶层是 task_id，
   //   无 goal_id —— 主键桥接归 S3 核对面，本单不立假契约）。
-  // session 域（registry 实况：verbs list/get/interrupt/resume/fork；interrupt 回执顶层 session_id）。
+  // session 域（registry 实况：verbs list/get/interrupt/resume/fork；interrupt / resume / fork
+  //   回执顶层 session_id —— fork 回的是**新会话**的 id；list / get 是读面不进表）。
+  //   task_1798435694482_36（S2b）：resume / fork 按回执实况补进表。
   'session.interrupt': 'sessionId',
+  'session.resume': 'sessionId',
+  'session.fork': 'sessionId',
+  // delivery 域（S2b 域工具 stratix_delivery 的 action 面；旧面 stratix_delivery_merge 注册在 task 域，
+  //   verb=merge —— 回执顶层 task_id（merged / already_merged / dirty_tree / failed_rescued 各路同一键）。
+  //   unmerged 是清单读面不进表。
+  'delivery.merge': 'taskId',
+  // release 域（registry 实况：deploy 回执顶层 status / restarted / observed_commit / commit_matched /
+  //   elapsed_ms —— deploy 是一次性动作，没有 release 实体主键；create 旧面无实现。两件都不桥接，
+  //   releaseId 随 create 的实现（§6 新增能力批）再立）。
   // project 域（registry 实况：verbs register/list/update/archive；register 回执顶层 project_id
   //   已核对；update/archive 的回执主键归 S3 核对面）。label.define 回执顶层是 label 不是 id → 不桥接。
   'project.register': 'projectId',
@@ -87,16 +101,19 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
 
 /**
  * 具名主键的桥接源：回执载荷里去**哪个键**取主键值。
- * 四种形态（按本仓回执实况核对，不臆造）：
+ * 五种形态（按本仓回执实况核对，不臆造）：
  *   `{ source: 'snake', key }` —— 回执顶层 snake_case 键（缺省形态，绝大多数写动作）；
  *   `{ source: 'camel', key }` —— 回执顶层 camelCase 键；
  *   `{ source: 'root' }`       —— 回执顶层就是字符串本身（当前在册回执无此形态，通道留给 S3）；
+ *   `{ source: 'nested', path }` —— 回执顶层对象里嵌套一层的键（在册实例：program.create 的
+ *       `program.id` —— 旧面回执顶层只有 program 视图、没有平铺的 program_id）；
  *   `{ source: 'none' }`       —— 暂无可靠源键（S3 核对面）：信封不加主键，只加 `envelope_at`。
  */
 export type V3KeySource =
   | { readonly source: 'snake'; readonly key: string }
   | { readonly source: 'camel'; readonly key: string }
   | { readonly source: 'root' }
+  | { readonly source: 'nested'; readonly path: readonly string[] }
   | { readonly source: 'none' };
 
 /** 具名主键的桥接源表：与 STRATIX_V3_DOMAIN_ACTIONS 的键一一对应，防两表漂移。 */
@@ -117,8 +134,15 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   // steer 的回执主键是 camelCase taskId（历史口径）—— camel 形态的唯一在册实例。
   'task.steer': { source: 'camel', key: 'taskId' },
   'driver.claim': { source: 'snake', key: 'driver' },
-  ...domainKeySources('program', 'program_id', ['create', 'advance']),
+  // program.create 的回执顶层是 program 视图（id 嵌在 program.id）、没有平铺的 program_id ——
+  //   S1 把它指到 program_id 是**核对失准**（源键不在载荷里 ⇒ 桥接静默不生效）；
+  //   task_1798435694482_36（S2b）按回执实况改指嵌套源 program.id。advance 顶层有 program_id，不动。
+  'program.create': { source: 'nested', path: ['program', 'id'] },
+  'program.advance': { source: 'snake', key: 'program_id' },
   'session.interrupt': { source: 'snake', key: 'session_id' },
+  'session.resume': { source: 'snake', key: 'session_id' },
+  'session.fork': { source: 'snake', key: 'session_id' },
+  'delivery.merge': { source: 'snake', key: 'task_id' },
   'project.register': { source: 'snake', key: 'project_id' },
 });
 
@@ -315,6 +339,15 @@ export function buildV3SuccessEnvelope(
   if (keyName !== undefined && keySource !== undefined) {
     if (keySource.source === 'root') {
       namedKeyValue = typeof payload === 'string' && payload.length > 0 ? payload : undefined;
+    } else if (keySource.source === 'nested') {
+      // 嵌套源：逐段下钻（任一段不是对象 / 末端不是非空字符串 ⇒ 取不到，宁缺勿假）。
+      let cursor: unknown = flat;
+      for (const segment of keySource.path) {
+        cursor = cursor !== null && typeof cursor === 'object' && !Array.isArray(cursor)
+          ? (cursor as Readonly<Record<string, unknown>>)[segment]
+          : undefined;
+      }
+      namedKeyValue = typeof cursor === 'string' && cursor.length > 0 ? cursor : undefined;
     } else if (keySource.source === 'snake' || keySource.source === 'camel') {
       const raw = flat[keySource.key];
       namedKeyValue = typeof raw === 'string' && raw.length > 0 ? raw : undefined;

@@ -1,7 +1,8 @@
 /**
- * 文件职责：S2a 域工具化第一批 —— mission / task / pipeline / goal 四域工具
- *   （`stratix_mission` / `stratix_task` / `stratix_pipeline` / `stratix_goal`）：
- *   一个工具 + `action` 参数分发到旧面逐动作工具（docs/design/mcp-surface-final-spec.md §2.2 / §8 S2）。
+ * 文件职责：域工具化 —— 一个工具 + `action` 参数分发到旧面逐动作工具（docs/design/mcp-surface-final-spec.md §2.2 / §8 S2）。
+ *   S2a 第一批（task_1798433676158_24）：mission / task / pipeline / goal 四域；
+ *   S2b 第二批（task_1798435694482_36）：session / driver / delivery / release / executor / dispatch / program 七域。
+ *   两批共用本文件的装配框架（路由表 + schema 并集派生 + 描述派生 + 「摘 action 后原样交旧工具全套包装」的分发）。
  * 输入：调用方入参 `{ action, ...该 action 的参数 }`（参数名与旧面同一套；广播面同样由方言层驼峰化）。
  * 输出：**旧面工具的回执原样透传**（与直接调旧工具同形 —— 信封 / 错误码 / next·poll 下一跳都是同一份）。
  * 禁止事项：
@@ -19,6 +20,8 @@
  *      域工具自动跟随；手抄一份 = 两份漂移）。
  *
  * @since task_1798433676158_24（mission_1798423016232_22 · S2a）。
+ * @since task_1798435694482_36（S2b 第二批：七域路由进同一张表 —— session / driver / delivery /
+ *   release / executor / dispatch / program；装配框架一字不改，只加路由与域配置）。
  */
 
 import { collectSnakeArgKeys, isSnakeCaseKey, toCamelCaseKey, withDialect } from '../dialect';
@@ -27,8 +30,13 @@ import type { JsonSchemaProperty, ToolSpec } from '../types';
 import { withSchemaValidationGate } from '../validation';
 
 import { taskAskProgressTool } from './ask-progress';
+import { capabilityGetTool } from './capability';
+import { dispatchPolicyGetTool, dispatchPolicySetTool } from './dispatch-policy';
+import { driverClaimTool, driverStatusTool } from './driver';
+import { executorProbeTool } from './executor-probe';
+import { executorVerifyTool } from './executor-verify';
 import { GOAL_MCP_TOOLS } from './goal';
-import { deliveryDiscardTool, missionReadyTool } from './governance';
+import { deliveryDiscardTool, missionReadyTool, unmergedDeliveriesTool } from './governance';
 import {
   dualTrackSynthesizeTool,
   missionCancelTool,
@@ -44,9 +52,12 @@ import {
   missionUpdateTool,
   missionWithdrawTool,
 } from './mission';
-import { taskEventsTool } from './orchestration';
+import { deliveryMergeTool, releaseDeployTool, taskEventsTool } from './orchestration';
 import { PIPELINE_MCP_TOOLS } from './pipeline';
+import { PROGRAM_MCP_TOOLS } from './program';
 import { taskEnqueueTool, taskFailTool, taskQuestionTool } from './pull';
+import { releaseDriftTool } from './release';
+import { sessionForkTool, sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool } from './session';
 import {
   taskApproveTool,
   taskAssignTool,
@@ -82,6 +93,8 @@ interface DomainToolConfig {
   readonly actionBodies?: Readonly<Record<string, readonly string[]>>;
   /** 工具说明尾部的域专属约定。 */
   readonly notes: readonly string[];
+  /** 批次标签（工具说明第二行「…（docs/design/… §2.2）」；缺省 = S2a 第一批，四件说明字节不动）。 */
+  readonly batch?: string;
 }
 
 const MISSION_ROUTES: DomainRoutes = {
@@ -130,6 +143,48 @@ const GOAL_ROUTES: DomainRoutes = {
   propose: GOAL_MCP_TOOLS[1],
   advance: GOAL_MCP_TOOLS[2],
   get: GOAL_MCP_TOOLS[0],
+};
+
+/* ── S2b 第二批（task_1798435694482_36）：七域路由，键序 = 派单 / 设计 §2.2 的 action 序 ── */
+
+const SESSION_ROUTES: DomainRoutes = {
+  fork: sessionForkTool,
+  get: sessionGetTool,
+  interrupt: sessionInterruptTool,
+  list: sessionListTool,
+  resume: sessionResumeTool,
+};
+
+const DRIVER_ROUTES: DomainRoutes = {
+  claim: driverClaimTool,
+  status: driverStatusTool,
+};
+
+const DELIVERY_ROUTES: DomainRoutes = {
+  merge: deliveryMergeTool,
+  unmerged: unmergedDeliveriesTool,
+};
+
+const RELEASE_ROUTES: DomainRoutes = {
+  deploy: releaseDeployTool,
+  drift: releaseDriftTool,
+};
+
+const EXECUTOR_ROUTES: DomainRoutes = {
+  probe: executorProbeTool,
+  verify: executorVerifyTool,
+  capability: capabilityGetTool,
+};
+
+const DISPATCH_ROUTES: DomainRoutes = {
+  policy_get: dispatchPolicyGetTool,
+  policy_set: dispatchPolicySetTool,
+};
+
+const PROGRAM_ROUTES: DomainRoutes = {
+  create: PROGRAM_MCP_TOOLS[0],
+  advance: PROGRAM_MCP_TOOLS[2],
+  get: PROGRAM_MCP_TOOLS[1],
 };
 
 /* ────────────────────────── schema 派生：各 action 入参的并集 ────────────────────────── */
@@ -325,7 +380,7 @@ function composeToolDescription(config: DomainToolConfig): string {
   const summaries = config.actionSummaries ?? {};
   const lines: string[] = [
     `${config.name}（${config.domain} 域）：${config.headline}`,
-    'S2a 域工具化第一批（docs/design/mcp-surface-final-spec.md §2.2）：旧面逐动作工具并存不动（金丝雀），'
+    `${config.batch ?? 'S2a 域工具化第一批'}（docs/design/mcp-surface-final-spec.md §2.2）：旧面逐动作工具并存不动（金丝雀），`
       + `本工具把 ${Object.keys(routes).length} 个动作收进一个入口，回执与直接调旧面工具同形。`,
     '',
     `■ action 清单（${Object.keys(routes).length} 个）`,
@@ -366,7 +421,8 @@ function createDomainTool(config: DomainToolConfig): ToolSpec {
     description: composeToolDescription(config),
     inputSchema: buildDomainInputSchema(routes, summaries),
     errors: unionInOrder(Object.values(routes).flatMap((legacy) => [...legacy.errors])),
-    readOnly: false,
+    // 读写按本域 action 的实况派生：全是读面才是只读（S2b executor 域三件全只读 ⇒ 只读）；含写动作 = 写。
+    readOnly: Object.values(routes).every((legacy) => legacy.readOnly === true),
     handler: async (args, host) => {
       const action = args[DOMAIN_ACTION_ARG_KEY];
       // 旧面全套包装（方言层 + schema 门 + handler）按首次用到时装配一次：
@@ -455,12 +511,110 @@ export const stratixGoalTool: ToolSpec = createDomainTool({
   ],
 });
 
-/** 四域工具（按 tools/list 位次：mission → task → pipeline → goal）。 */
+/* ── S2b 第二批（task_1798435694482_36）：七域工具，排序位 37.4 起追加在 S2a 四件之后（清单末位） ── */
+
+export const stratixSessionTool: ToolSpec = createDomainTool({
+  name: 'stratix_session',
+  domain: 'session',
+  order: 37.4,
+  batch: 'S2b 域工具化第二批',
+  headline: '会话（session）是工作台上发生过的一场场对话：分叉 / 读一条（含事件流）/ 中断 / 列清单 / 恢复，一个入口按 action 选动作。',
+  routes: SESSION_ROUTES,
+  notes: [
+    'diagnose（会话诊断）旧面无实现 ⇒ 不进枚举（留给 §6 新增能力批，不造没有实现的 action）。',
+    '写面只认互聊会话（peer_chat）：interrupt / resume / fork 对其余四类一律 unsupported_kind（旧面同一道门）；读面 list / get 五类都读。',
+  ],
+});
+
+export const stratixDriverTool: ToolSpec = createDomainTool({
+  name: 'stratix_driver',
+  domain: 'driver',
+  order: 37.5,
+  batch: 'S2b 域工具化第二批',
+  headline: '项目驱动权（driver）：显式接管一个项目的唯一活跃驱动权 / 查当前活跃驱动者，一个入口按 action 选动作。',
+  routes: DRIVER_ROUTES,
+  notes: [
+    'release 旧面无实现 ⇒ 不进枚举（留给 §6 新增能力批）；把驱动权交还内置副驾 = claim 时 driver 填 ui-copilot。',
+    '派单前先用 status 确认自己是不是该项目的活跃编排者；非活跃调用方派单会得到 driver_not_active。',
+  ],
+});
+
+export const stratixDeliveryTool: ToolSpec = createDomainTool({
+  name: 'stratix_delivery',
+  domain: 'delivery',
+  order: 37.6,
+  batch: 'S2b 域工具化第二批',
+  headline: '交付收尾：把已交付任务的分支并回基线（merge）/ 列尚未并回的交付清单（unmerged），一个入口按 action 选动作。',
+  routes: DELIVERY_ROUTES,
+  notes: [
+    '宣告交付作废（discard_delivery）是 stratix_task 域的 action，不在这里重复收编（一件旧工具最多被一个域工具的 action 认领）。',
+    'merge 与 stratix_task_assign 同一把尺鉴权：非活跃 driver 一律 driver_not_active；门禁证据不足绝不并回（illegal_transition）。',
+  ],
+});
+
+export const stratixReleaseTool: ToolSpec = createDomainTool({
+  name: 'stratix_release',
+  domain: 'release',
+  order: 37.7,
+  batch: 'S2b 域工具化第二批',
+  headline: '发版：把运行中的实例推成一次发版（deploy）/ 看实例落后 origin/master 多少（drift），一个入口按 action 选动作。',
+  routes: RELEASE_ROUTES,
+  notes: [
+    'create（按 mission 建 release 实体）旧面无实现 ⇒ 不进枚举（无来源则无 releaseId，留给 §6 新增能力批）；deploy 是一次性动作，回执没有 release 实体主键。',
+    'drift 只读（不 fetch、不重启）；deploy 与 stratix_task_assign 同一把尺鉴权（driver_not_active）。',
+  ],
+});
+
+export const stratixExecutorTool: ToolSpec = createDomainTool({
+  name: 'stratix_executor',
+  domain: 'executor',
+  order: 37.8,
+  batch: 'S2b 域工具化第二批',
+  headline: '执行体接入：五步接入探针（probe）/ V1–V6 验证套件（verify）/ 能力登记表（capability），一个入口按 action 选动作。',
+  routes: EXECUTOR_ROUTES,
+  notes: [
+    '三件全是只读面（不写执行体存储、不 spawn 执行体会话）；worker 画像的写入面（stratix_worker_profile_set）不在本域，旧面金丝雀期照常可调。',
+    'probe 与 verify 的 kind 同名不同形：probe 的 kind 是字符串（单家），verify 的 kind 是字符串数组（多家）—— 逐参数说明里写明哪个 action 用哪种。',
+  ],
+});
+
+export const stratixDispatchTool: ToolSpec = createDomainTool({
+  name: 'stratix_dispatch',
+  domain: 'dispatch',
+  order: 37.9,
+  batch: 'S2b 域工具化第二批',
+  headline: '调度策略（一份配置）：读当前生效的策略（policy_get）/ 预览 diff 并确认落盘（policy_set），一个入口按 action 选动作。',
+  routes: DISPATCH_ROUTES,
+  notes: [
+    'policy_set 不带 confirm 只预览（零写、回执标 policy_preview）；两件都要过活跃 driver 鉴权（driver_not_active）。',
+  ],
+});
+
+export const stratixProgramTool: ToolSpec = createDomainTool({
+  name: 'stratix_program',
+  domain: 'program',
+  order: 37.91,
+  batch: 'S2b 域工具化第二批',
+  headline: 'program 级 goal 编组：建档（create）/ 聚合推进一轮（advance）/ 读编组快照（get），一个入口按 action 选动作。',
+  routes: PROGRAM_ROUTES,
+  notes: [
+    '叶子任务经服务面 attachTask 挂入（不占工具位）；program 不存在报 program_not_found，终态 program 不再聚合（program_not_climbing）。',
+  ],
+});
+
+/** 域工具（按 tools/list 位次：S2a 四件 → S2b 七件；S2b 排序位 37.4–37.91 追加在 S2a 之后）。 */
 export const DOMAIN_MCP_TOOLS: readonly ToolSpec[] = [
   stratixMissionTool,
   stratixTaskTool,
   stratixPipelineTool,
   stratixGoalTool,
+  stratixSessionTool,
+  stratixDriverTool,
+  stratixDeliveryTool,
+  stratixReleaseTool,
+  stratixExecutorTool,
+  stratixDispatchTool,
+  stratixProgramTool,
 ];
 
 /** 域工具名 → 旧面路由表（测试对账与战报映射表的唯一来源）。 */
@@ -469,6 +623,13 @@ export const DOMAIN_ROUTES_BY_TOOL: Readonly<Record<string, DomainRoutes>> = Obj
   stratix_task: TASK_ROUTES,
   stratix_pipeline: PIPELINE_ROUTES,
   stratix_goal: GOAL_ROUTES,
+  stratix_session: SESSION_ROUTES,
+  stratix_driver: DRIVER_ROUTES,
+  stratix_delivery: DELIVERY_ROUTES,
+  stratix_release: RELEASE_ROUTES,
+  stratix_executor: EXECUTOR_ROUTES,
+  stratix_dispatch: DISPATCH_ROUTES,
+  stratix_program: PROGRAM_ROUTES,
 });
 
 export const DOMAIN_MCP_TOOL_NAMES: readonly string[] = Object.keys(DOMAIN_ROUTES_BY_TOOL);

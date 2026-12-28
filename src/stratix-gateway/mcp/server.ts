@@ -94,7 +94,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套八十七件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套九十四件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /**
    * v3 信封面（docs/design/mcp-surface-final-spec.md §2.4，@since task_1798426510554_1）：
@@ -119,7 +119,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（八十七件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（九十四件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -205,6 +205,10 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   ...DOMAIN_MCP_TOOLS, // §2.81–§2.84（task_1798433676158_24 · S2a 域工具化第一批：mission / task / pipeline / goal 四域工具 ——
   //                        action 参数分发到上列旧面工具，旧工具一个不删、行为逐字不变（新旧并存金丝雀）；
   //                        排序位 37 / 37.1 / 37.2 / 37.3 追加在清单末位，既有工具位次不动）
+  //                        §2.85–§2.91（task_1798435694482_36 · S2b 域工具化第二批：session / driver / delivery /
+  //                        release / executor / dispatch / program 七域工具 —— 同一装配框架，action 分发到上列旧面
+  //                        工具 + 组合根自装的执行体上架两件（stratix_executor_probe / _verify）；排序位 37.4–37.91
+  //                        追加在 S2a 四件之后，清单末位；旧工具一个不删）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
@@ -592,7 +596,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（八十七件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（九十四件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {

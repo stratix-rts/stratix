@@ -182,8 +182,10 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     //   task_1797772802273_4 再追加 team 域一件（team_create 36）、task_1798260696683_40 再追加一件（team_bootstrap 36.5，清单末位）
     //   task_1798423742012_33 再追加 team 域一件（team_wizard 36.6，清单末位）
     //   task_1798433676158_24 再在清单末位追加 S2a 四域工具（stratix_mission / stratix_task / stratix_pipeline / stratix_goal，
-    //   排序位 37 / 37.1 / 37.2 / 37.3）⇒ 收尾段再往后挪四位，段内相对次序不变。
-    expect(names.slice(-27)).toEqual([
+    //   排序位 37 / 37.1 / 37.2 / 37.3）⇒ 收尾段再往后挪四位，段内相对次序不变；
+    //   task_1798435694482_36 再在清单末位追加 S2b 七域工具（stratix_session / stratix_driver / stratix_delivery /
+    //   stratix_release / stratix_executor / stratix_dispatch / stratix_program，排序位 37.4–37.91）⇒ 收尾段再往后挪七位。
+    expect(names.slice(-34)).toEqual([
       'stratix_task_heartbeat',
       'stratix_task_complete',
       'stratix_task_fail',
@@ -210,7 +212,14 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
       'stratix_mission', //          §2.81（task_1798433676158_24 · S2a）：mission 域工具，排序位 37
       'stratix_task', //            §2.82（task_1798433676158_24 · S2a）：task 域工具，排序位 37.1
       'stratix_pipeline', //        §2.83（task_1798433676158_24 · S2a）：pipeline 域工具，排序位 37.2
-      'stratix_goal', //             §2.84（task_1798433676158_24 · S2a）：goal 域工具，排序位 37.3，清单末位
+      'stratix_goal', //             §2.84（task_1798433676158_24 · S2a）：goal 域工具，排序位 37.3
+      'stratix_session', //          §2.85（task_1798435694482_36 · S2b）：session 域工具，排序位 37.4
+      'stratix_driver', //            §2.86（task_1798435694482_36 · S2b）：driver 域工具，排序位 37.5
+      'stratix_delivery', //          §2.87（task_1798435694482_36 · S2b）：delivery 域工具，排序位 37.6
+      'stratix_release', //            §2.88（task_1798435694482_36 · S2b）：release 域工具，排序位 37.7
+      'stratix_executor', //           §2.89（task_1798435694482_36 · S2b）：executor 域工具，排序位 37.8
+      'stratix_dispatch', //           §2.90（task_1798435694482_36 · S2b）：dispatch 域工具，排序位 37.9
+      'stratix_program', //            §2.91（task_1798435694482_36 · S2b）：program 域工具，排序位 37.91，清单末位
     ]);
     // 位次是 JS 数：29.10 就是 29.1（会排到 29.2 之前）⇒ 29.9 之后用 29.91 / 29.92。
     expect([taskCompleteTool.order, taskFailTool.order, taskQuestionTool.order]).toEqual([29.9, 29.91, 29.92]);
