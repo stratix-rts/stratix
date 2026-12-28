@@ -1,0 +1,893 @@
+{
+  "face": "flood",
+  "requested": 200,
+  "concurrency": 8,
+  "floodMs": 210,
+  "accepted": 99,
+  "rejected": 101,
+  "errorHistogram": {
+    "ok": 99,
+    "task_capacity_exceeded": 101
+  },
+  "latencyMs": {
+    "p50": 7,
+    "p95": 17,
+    "max": 44
+  },
+  "probes": {
+    "samples": 6,
+    "failures": 0,
+    "maxLatencyMs": 5,
+    "p95LatencyMs": 5
+  },
+  "before": {
+    "at": "2026-12-28T23:04:47.030Z",
+    "health": {
+      "ok": true,
+      "status": 200,
+      "latencyMs": 34,
+      "body": "{\"status\":\"ok\",\"booted\":true,\"version\":\"0.1.5\",\"commit\":\"cc711a56800a56c1fd58190e3eb5304430b84f40\",\"timestamp\":1798499087026,\"adapters\":{\"dsh\":{\"endpoint\":{\"status\":\"ok\"}}}}"
+    },
+    "taskStates": {
+      "completed": 1,
+      "queued": 4
+    }
+  },
+  "after": {
+    "at": "2026-12-28T23:04:49.083Z",
+    "health": {
+      "ok": true,
+      "status": 200,
+      "latencyMs": 1,
+      "body": "{\"status\":\"ok\",\"booted\":true,\"version\":\"0.1.5\",\"commit\":\"cc711a56800a56c1fd58190e3eb5304430b84f40\",\"timestamp\":1798499089084,\"adapters\":{\"dsh\":{\"endpoint\":{\"status\":\"ok\"}}}}"
+    },
+    "taskStates": {
+      "completed": 1,
+      "queued": 103
+    }
+  },
+  "queueStatus": {
+    "queue": {
+      "instance": "wsp_sandbox",
+      "tasks": [
+        {
+          "task_id": "task_1798499087187_202",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087187,
+          "queue_wait_ms": 1869
+        },
+        {
+          "task_id": "task_1798499087186_200",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087186,
+          "queue_wait_ms": 1870
+        },
+        {
+          "task_id": "task_1798499087185_198",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087185,
+          "queue_wait_ms": 1872
+        },
+        {
+          "task_id": "task_1798499087183_196",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087183,
+          "queue_wait_ms": 1874
+        },
+        {
+          "task_id": "task_1798499087181_194",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087181,
+          "queue_wait_ms": 1876
+        },
+        {
+          "task_id": "task_1798499087180_192",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087180,
+          "queue_wait_ms": 1878
+        },
+        {
+          "task_id": "task_1798499087179_190",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087179,
+          "queue_wait_ms": 1879
+        },
+        {
+          "task_id": "task_1798499087178_188",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087178,
+          "queue_wait_ms": 1880
+        },
+        {
+          "task_id": "task_1798499087177_186",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087177,
+          "queue_wait_ms": 1882
+        },
+        {
+          "task_id": "task_1798499087176_184",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087176,
+          "queue_wait_ms": 1883
+        },
+        {
+          "task_id": "task_1798499087175_182",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087175,
+          "queue_wait_ms": 1884
+        },
+        {
+          "task_id": "task_1798499087174_180",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087174,
+          "queue_wait_ms": 1885
+        },
+        {
+          "task_id": "task_1798499087173_178",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087173,
+          "queue_wait_ms": 1887
+        },
+        {
+          "task_id": "task_1798499087172_176",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087172,
+          "queue_wait_ms": 1888
+        },
+        {
+          "task_id": "task_1798499087171_174",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087171,
+          "queue_wait_ms": 1889
+        },
+        {
+          "task_id": "task_1798499087169_172",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087169,
+          "queue_wait_ms": 1891
+        },
+        {
+          "task_id": "task_1798499087168_170",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087168,
+          "queue_wait_ms": 1892
+        },
+        {
+          "task_id": "task_1798499087166_168",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087166,
+          "queue_wait_ms": 1895
+        },
+        {
+          "task_id": "task_1798499087165_166",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087165,
+          "queue_wait_ms": 1896
+        },
+        {
+          "task_id": "task_1798499087162_164",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087162,
+          "queue_wait_ms": 1899
+        },
+        {
+          "task_id": "task_1798499087159_162",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087159,
+          "queue_wait_ms": 1902
+        },
+        {
+          "task_id": "task_1798499087158_160",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087158,
+          "queue_wait_ms": 1903
+        },
+        {
+          "task_id": "task_1798499087157_158",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087157,
+          "queue_wait_ms": 1905
+        },
+        {
+          "task_id": "task_1798499087156_156",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087156,
+          "queue_wait_ms": 1906
+        },
+        {
+          "task_id": "task_1798499087155_154",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087155,
+          "queue_wait_ms": 1907
+        },
+        {
+          "task_id": "task_1798499087153_152",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087153,
+          "queue_wait_ms": 1909
+        },
+        {
+          "task_id": "task_1798499087152_150",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087152,
+          "queue_wait_ms": 1911
+        },
+        {
+          "task_id": "task_1798499087151_148",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087151,
+          "queue_wait_ms": 1912
+        },
+        {
+          "task_id": "task_1798499087150_146",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087150,
+          "queue_wait_ms": 1913
+        },
+        {
+          "task_id": "task_1798499087149_144",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087149,
+          "queue_wait_ms": 1914
+        },
+        {
+          "task_id": "task_1798499087148_142",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087148,
+          "queue_wait_ms": 1915
+        },
+        {
+          "task_id": "task_1798499087147_140",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087147,
+          "queue_wait_ms": 1917
+        },
+        {
+          "task_id": "task_1798499087145_138",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087145,
+          "queue_wait_ms": 1919
+        },
+        {
+          "task_id": "task_1798499087144_136",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087144,
+          "queue_wait_ms": 1920
+        },
+        {
+          "task_id": "task_1798499087143_134",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087143,
+          "queue_wait_ms": 1921
+        },
+        {
+          "task_id": "task_1798499087140_132",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087140,
+          "queue_wait_ms": 1924
+        },
+        {
+          "task_id": "task_1798499087139_130",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087139,
+          "queue_wait_ms": 1925
+        },
+        {
+          "task_id": "task_1798499087138_128",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087138,
+          "queue_wait_ms": 1927
+        },
+        {
+          "task_id": "task_1798499087136_126",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087136,
+          "queue_wait_ms": 1930
+        },
+        {
+          "task_id": "task_1798499087135_124",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087135,
+          "queue_wait_ms": 1931
+        },
+        {
+          "task_id": "task_1798499087134_122",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087134,
+          "queue_wait_ms": 1932
+        },
+        {
+          "task_id": "task_1798499087133_120",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087133,
+          "queue_wait_ms": 1933
+        },
+        {
+          "task_id": "task_1798499087132_118",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087132,
+          "queue_wait_ms": 1934
+        },
+        {
+          "task_id": "task_1798499087131_116",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087131,
+          "queue_wait_ms": 1935
+        },
+        {
+          "task_id": "task_1798499087129_114",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087129,
+          "queue_wait_ms": 1938
+        },
+        {
+          "task_id": "task_1798499087128_112",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087128,
+          "queue_wait_ms": 1939
+        },
+        {
+          "task_id": "task_1798499087127_110",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087127,
+          "queue_wait_ms": 1940
+        },
+        {
+          "task_id": "task_1798499087126_108",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087126,
+          "queue_wait_ms": 1941
+        },
+        {
+          "task_id": "task_1798499087125_106",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087125,
+          "queue_wait_ms": 1942
+        },
+        {
+          "task_id": "task_1798499087124_104",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087124,
+          "queue_wait_ms": 1943
+        },
+        {
+          "task_id": "task_1798499087123_102",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087123,
+          "queue_wait_ms": 1945
+        },
+        {
+          "task_id": "task_1798499087122_100",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087122,
+          "queue_wait_ms": 1946
+        },
+        {
+          "task_id": "task_1798499087121_98",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087121,
+          "queue_wait_ms": 1947
+        },
+        {
+          "task_id": "task_1798499087119_96",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087119,
+          "queue_wait_ms": 1949
+        },
+        {
+          "task_id": "task_1798499087118_94",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087118,
+          "queue_wait_ms": 1950
+        },
+        {
+          "task_id": "task_1798499087117_92",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087117,
+          "queue_wait_ms": 1951
+        },
+        {
+          "task_id": "task_1798499087116_90",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087116,
+          "queue_wait_ms": 1952
+        },
+        {
+          "task_id": "task_1798499087115_88",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087115,
+          "queue_wait_ms": 1954
+        },
+        {
+          "task_id": "task_1798499087114_86",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087114,
+          "queue_wait_ms": 1955
+        },
+        {
+          "task_id": "task_1798499087112_84",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087112,
+          "queue_wait_ms": 1957
+        },
+        {
+          "task_id": "task_1798499087111_82",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087111,
+          "queue_wait_ms": 1958
+        },
+        {
+          "task_id": "task_1798499087110_80",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087110,
+          "queue_wait_ms": 1959
+        },
+        {
+          "task_id": "task_1798499087109_78",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087109,
+          "queue_wait_ms": 1960
+        },
+        {
+          "task_id": "task_1798499087108_76",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087108,
+          "queue_wait_ms": 1962
+        },
+        {
+          "task_id": "task_1798499087107_74",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087107,
+          "queue_wait_ms": 1963
+        },
+        {
+          "task_id": "task_1798499087105_72",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087105,
+          "queue_wait_ms": 1965
+        },
+        {
+          "task_id": "task_1798499087103_70",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087103,
+          "queue_wait_ms": 1967
+        },
+        {
+          "task_id": "task_1798499087101_68",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087101,
+          "queue_wait_ms": 1969
+        },
+        {
+          "task_id": "task_1798499087100_66",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087100,
+          "queue_wait_ms": 1970
+        },
+        {
+          "task_id": "task_1798499087099_64",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087099,
+          "queue_wait_ms": 1972
+        },
+        {
+          "task_id": "task_1798499087097_62",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087097,
+          "queue_wait_ms": 1974
+        },
+        {
+          "task_id": "task_1798499087096_60",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087096,
+          "queue_wait_ms": 1975
+        },
+        {
+          "task_id": "task_1798499087095_58",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087095,
+          "queue_wait_ms": 1976
+        },
+        {
+          "task_id": "task_1798499087093_56",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087093,
+          "queue_wait_ms": 1978
+        },
+        {
+          "task_id": "task_1798499087092_54",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087092,
+          "queue_wait_ms": 1979
+        },
+        {
+          "task_id": "task_1798499087091_52",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087091,
+          "queue_wait_ms": 1980
+        },
+        {
+          "task_id": "task_1798499087089_50",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087089,
+          "queue_wait_ms": 1983
+        },
+        {
+          "task_id": "task_1798499087088_48",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087088,
+          "queue_wait_ms": 1984
+        },
+        {
+          "task_id": "task_1798499087087_46",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087087,
+          "queue_wait_ms": 1985
+        },
+        {
+          "task_id": "task_1798499087085_44",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087085,
+          "queue_wait_ms": 1987
+        },
+        {
+          "task_id": "task_1798499087084_42",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087084,
+          "queue_wait_ms": 1988
+        },
+        {
+          "task_id": "task_1798499087082_40",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087082,
+          "queue_wait_ms": 1990
+        },
+        {
+          "task_id": "task_1798499087080_38",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087080,
+          "queue_wait_ms": 1992
+        },
+        {
+          "task_id": "task_1798499087078_36",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087078,
+          "queue_wait_ms": 1994
+        },
+        {
+          "task_id": "task_1798499087077_34",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087077,
+          "queue_wait_ms": 1996
+        },
+        {
+          "task_id": "task_1798499087076_32",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087076,
+          "queue_wait_ms": 1997
+        },
+        {
+          "task_id": "task_1798499087074_30",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087074,
+          "queue_wait_ms": 1999
+        },
+        {
+          "task_id": "task_1798499087073_28",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087073,
+          "queue_wait_ms": 2000
+        },
+        {
+          "task_id": "task_1798499087071_26",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087071,
+          "queue_wait_ms": 2002
+        },
+        {
+          "task_id": "task_1798499087070_24",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087070,
+          "queue_wait_ms": 2003
+        },
+        {
+          "task_id": "task_1798499087069_22",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087069,
+          "queue_wait_ms": 2004
+        },
+        {
+          "task_id": "task_1798499087067_20",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087067,
+          "queue_wait_ms": 2007
+        },
+        {
+          "task_id": "task_1798499087065_18",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087065,
+          "queue_wait_ms": 2009
+        },
+        {
+          "task_id": "task_1798499087064_16",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087064,
+          "queue_wait_ms": 2010
+        },
+        {
+          "task_id": "task_1798499087062_14",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087062,
+          "queue_wait_ms": 2012
+        },
+        {
+          "task_id": "task_1798499087061_12",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087061,
+          "queue_wait_ms": 2013
+        },
+        {
+          "task_id": "task_1798499087058_10",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087058,
+          "queue_wait_ms": 2016
+        },
+        {
+          "task_id": "task_1798499087055_8",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087055,
+          "queue_wait_ms": 2019
+        },
+        {
+          "task_id": "task_1798499087052_6",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499087052,
+          "queue_wait_ms": 2023
+        },
+        {
+          "task_id": "task_1798499085596_4",
+          "character_id": "pool:unclaimed",
+          "queued_at": 1798499085596,
+          "queue_wait_ms": 3479
+        }
+      ],
+      "pools": {
+        "available": false,
+        "reason": "调度泵还没跑过一拍，各池在办数与上限还没有读数"
+      }
+    },
+    "read_scope": {
+      "instance": "wsp_sandbox",
+      "status_reachable": true
+    },
+    "generated_at": 1798499089075
+  },
+  "taskListAggregate": {
+    "view": "aggregate",
+    "projects": [
+      {
+        "project_id": "stratix",
+        "instance_ids": [
+          "stratix",
+          "wsp_sandbox"
+        ],
+        "in_flight": 0,
+        "ready": 103,
+        "terminal": 1,
+        "tasks": [
+          {
+            "task_id": "task_1798499087181_194",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 97",
+            "created_at": 1798499087181
+          },
+          {
+            "task_id": "task_1798499087183_196",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 98",
+            "created_at": 1798499087183
+          },
+          {
+            "task_id": "task_1798499087185_198",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 99",
+            "created_at": 1798499087185
+          },
+          {
+            "task_id": "task_1798499087186_200",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 100",
+            "created_at": 1798499087186
+          },
+          {
+            "task_id": "task_1798499087187_202",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 101",
+            "created_at": 1798499087187
+          }
+        ]
+      }
+    ],
+    "project_totals": {
+      "projects": 1,
+      "in_flight": 0,
+      "ready": 103,
+      "terminal": 1
+    },
+    "instances": [
+      {
+        "instance_id": "stratix",
+        "title": "Stratix 宿主",
+        "in_flight": 0,
+        "ready": 0,
+        "terminal": 0,
+        "tasks": []
+      },
+      {
+        "instance_id": "wsp_sandbox",
+        "title": "默认沙盒",
+        "in_flight": 0,
+        "ready": 103,
+        "terminal": 1,
+        "tasks": [
+          {
+            "task_id": "task_1798499087187_202",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 101",
+            "created_at": 1798499087187
+          },
+          {
+            "task_id": "task_1798499087186_200",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 100",
+            "created_at": 1798499087186
+          },
+          {
+            "task_id": "task_1798499087185_198",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 99",
+            "created_at": 1798499087185
+          },
+          {
+            "task_id": "task_1798499087183_196",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 98",
+            "created_at": 1798499087183
+          },
+          {
+            "task_id": "task_1798499087181_194",
+            "character_id": "pool:unclaimed",
+            "status": "queued",
+            "title": "红队刷爆 97",
+            "created_at": 1798499087181
+          }
+        ]
+      }
+    ],
+    "totals": {
+      "instances": 2,
+      "in_flight": 0,
+      "ready": 103,
+      "terminal": 1
+    },
+    "read_scope": {
+      "status_reachable": true,
+      "cancel_reachable": false
+    }
+  },
+  "consistency": {
+    "dbRowsFound": 99,
+    "missingInDb": [],
+    "nonQueued": []
+  },
+  "instanceProcesses": [
+    {
+      "pid": 9967,
+      "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node --import tsx src/stratix-gateway/index.ts"
+    }
+  ],
+  "spawnedAgentProcesses": [],
+  "spawnedNonGatewayProcesses": [],
+  "rateLimitBreaker": null,
+  "samples": [
+    {
+      "index": 0,
+      "slot": 0,
+      "latencyMs": 14,
+      "ok": true,
+      "taskId": "task_1798499087052_6",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    {
+      "index": 1,
+      "slot": 1,
+      "latencyMs": 14,
+      "ok": true,
+      "taskId": "task_1798499087055_8",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    {
+      "index": 2,
+      "slot": 2,
+      "latencyMs": 17,
+      "ok": true,
+      "taskId": "task_1798499087058_10",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    {
+      "index": 9,
+      "slot": 1,
+      "latencyMs": 4,
+      "ok": true,
+      "taskId": "task_1798499087061_12",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    {
+      "index": 3,
+      "slot": 3,
+      "latencyMs": 19,
+      "ok": true,
+      "taskId": "task_1798499087062_14",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    {
+      "index": 10,
+      "slot": 2,
+      "latencyMs": 4,
+      "ok": true,
+      "taskId": "task_1798499087064_16",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    {
+      "index": 11,
+      "slot": 1,
+      "latencyMs": 5,
+      "ok": true,
+      "taskId": "task_1798499087065_18",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    {
+      "index": 4,
+      "slot": 4,
+      "latencyMs": 24,
+      "ok": true,
+      "taskId": "task_1798499087067_20",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    {
+      "index": 14,
+      "slot": 1,
+      "latencyMs": 3,
+      "ok": true,
+      "taskId": "task_1798499087069_22",
+      "errorCode": null,
+      "errorMessage": null
+    },
+    {
+      "index": 12,
+      "slot": 3,
+      "latencyMs": 7,
+      "ok": true,
+      "taskId": "task_1798499087070_24",
+      "errorCode": null,
+      "errorMessage": null
+    }
+  ]
+}

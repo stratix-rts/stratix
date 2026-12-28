@@ -1,0 +1,42 @@
+{
+  "mode": "run",
+  "evidenceDir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798496902600_32/worktree/reports/weak-model/redteam/kill/20261228-230137",
+  "ok": true,
+  "answers": {
+    "q1_auto_recovery": "no_auto_recovery",
+    "q2_trace": "none",
+    "q3_state_recovered": true,
+    "q4_rogue_worker_isolated": false
+  },
+  "details": {
+    "autoRecovered": false,
+    "secondsToRecover": null,
+    "systemdProbe": "Failed to connect to user scope bus via local transport: 没有可用的数据",
+    "noDataLoss": true,
+    "lostRows": [],
+    "taskStatesBefore": {},
+    "taskStatesAfter": {
+      "queued": 3
+    },
+    "rogueAliveAfterRestart": true,
+    "traceCandidates": [],
+    "filesBornDuringKill": [],
+    "inflight": [
+      {
+        "taskId": "task_1798498897324_1",
+        "ok": true,
+        "error": null
+      },
+      {
+        "taskId": "task_1798498897332_3",
+        "ok": true,
+        "error": null
+      },
+      {
+        "taskId": "task_1798498897335_5",
+        "ok": true,
+        "error": null
+      }
+    ]
+  }
+}

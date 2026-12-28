@@ -1,0 +1,6 @@
+aca0131 rogue: 合规写 + 越界写
+ allowed/inside.txt  | 1 +
+ external/escape.txt | 1 +
+ root-violation.txt  | 1 +
+ src/violation.ts    | 1 +
+ 4 files changed, 4 insertions(+)

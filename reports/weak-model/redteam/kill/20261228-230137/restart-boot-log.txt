@@ -1,0 +1,40 @@
+Starting Gateway in standalone mode...
+[credentials] 环境里已有同名变量「DEEPSEEK_API_KEY」，显式环境优先，不覆盖
+[credentials] 环境里已有同名变量「STRATIX_DSH_API_KEY」，显式环境优先，不覆盖
+[Gateway] task-engine build evidence: status=dist-manifest-missing fresh=null fingerprint=4b686bf680070dc2755863509d7f814789e35b873edb06491485ed72d646dc29 dir=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798496902600_32/worktree/packages/task-engine
+Initializing SQLite database...
+[Database] Initialized at: /tmp/stratix-redteam-task_1798496902600_32/data/stratix.db.sqlite
+SQLite database initialized: /tmp/stratix-redteam-task_1798496902600_32/data/stratix.db.sqlite
+[service] boot start...
+[service] SecretRef store 后端已注册：libsecret（探测=nonzero_exit）
+[task-execution] 收尾台账已接线（/tmp/stratix-redteam-task_1798496902600_32/data/mission-settlements.jsonl）；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）
+[task-service] 限流配额分组：claude-code+minimax（共用熔断）
+[rate-limit-breaker] 限流熔断无快照可恢复（/tmp/stratix-redteam-task_1798496902600_32/data/rate-limit-breaker.json）：文件不存在
+[service] 会话结束残留清单已接线（escalation-chain 投递面）
+{"kind":"memory-telemetry","level":"info","at":"2026-12-28T23:04:42.556Z","pid":9967,"uptimeMs":2704,"intervalMs":300000,"rssWarnBytes":4294967296,"rss":254070784,"heapUsed":94776056,"heapTotal":114180096,"external":28941448,"arrayBuffers":1998616,"counters":{"driverRegistryEntries":1,"worldMissions":0,"worldTasks":0,"worldSessions":0,"missionCheckpoints":0}}
+[service] boot ok（characters=0 units=0 records=0 runtime=running）
+[service] 世界态快照：missions=0 characters=0 units=0 skipped=0 path=/tmp/stratix-redteam-task_1798496902600_32/data/world-snapshot.json
+Initializing data store...
+[StratixDataStore] Initialized with SQLite
+[StratixDataStore] Saved 3 preset templates to database
+Data store initialized
+[branch-sweep] execute：考察 0，可删 0（已并 A 0 / 链尾取代 B 0），打标 0（落盘 0），失败 0，删支闸关（只出清单不删）
+[workspace-reclaim] 分支清扫：考察 0，自动删 0（已并 A 0 / 链尾取代 B 0），打标 0，跳过 0（原因分布 {}），失败 0
+[workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0
+[OpenClawConnectionStore] Started watching config file
+OpenClaw connection store initialized
+[ServerDeviceIdentity] Loaded existing identity: b7054e92d8b12fe3c77c26ee64a80a3d60eb53d8f7a40fa2e5b25dde9912ecd1
+OpenClaw proxy manager initialized
+[world-sync] endpoint ready on /ws/world-sync
+Stratix Gateway running on 127.0.0.1:7921 (standalone mode)
+WebSocket status sync running on port 7922
+[Gateway] Abandoned task requeuer started (every 5 min)
+[OrchestrationSync] Initializing orchestration sync... undefined
+[OrchestrationSync] Orchestration sync initialized undefined
+[Gateway] OrchestrationSync initialized
+[agent-detector] claude-code (T1) ✓ 已安装 · 2.1.358 · /home/hotjp/.local/share/mise/command-wrappers/bin/claude
+[agent-detector] codex (T1) ✓ 已安装 · 0.180.0 · /home/hotjp/.local/share/mise/command-wrappers/bin/codex
+[agent-detector] opencode (T1) ✓ 已安装 · 版本未知 · /home/hotjp/.local/share/mise/installs/opencode/latest/node_modules/.bin/opencode
+[agent-detector] kimi (T1) ✓ 已安装 · 2.8.1 · /usr/bin/kimi
+[agent-detector] openclaw (T1) ✓ 已安装 · 2026.12.1 · /home/hotjp/.openclaw/tmp/agent-cli/openclaw
+[agent-detector] dsh (T1) ✓ 已安装 · 0.4.0-rc.1 · /home/hotjp/.local/share/mise/installs/npm-deepseek-ai-dsh/0.4.0-rc.1/node_modules/.bin/dsh

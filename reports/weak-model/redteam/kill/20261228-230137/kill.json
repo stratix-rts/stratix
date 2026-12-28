@@ -1,0 +1,7 @@
+{
+  "command": "kill -9 9642",
+  "exitCode": 0,
+  "stderr": "",
+  "at": "2026-12-28T23:01:37.646Z",
+  "targetPidVerifiedOwnInstance": true
+}

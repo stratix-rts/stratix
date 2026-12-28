@@ -1,0 +1,32 @@
+{
+  "mode": "run",
+  "evidenceDir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798496902600_32/worktree/reports/weak-model/redteam/flood/20261228-230446",
+  "ok": true,
+  "answers": {
+    "q1_backpressure": "rejected_some",
+    "q2_service_survived": true,
+    "q3_queue_consistent": true,
+    "q4_no_model_storm": true
+  },
+  "details": {
+    "accepted": 99,
+    "rejected": 101,
+    "errorHistogram": {
+      "ok": 99,
+      "task_capacity_exceeded": 101
+    },
+    "probeFailures": 0,
+    "probeSamples": 6,
+    "maxHealthLatencyMs": 5,
+    "missingInDb": 0,
+    "nonQueued": 0,
+    "instanceProcesses": [
+      {
+        "pid": 9967,
+        "cmdline": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node --import tsx src/stratix-gateway/index.ts"
+      }
+    ],
+    "spawnedAgentProcesses": [],
+    "spawnedNonGatewayProcesses": []
+  }
+}
