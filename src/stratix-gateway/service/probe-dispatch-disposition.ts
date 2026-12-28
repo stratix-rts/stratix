@@ -39,7 +39,14 @@ import {
   type FailedDeliveryEnvelope,
 } from '../../core/mission';
 
-import type { LostActivitySource, LostContactEvent } from './probe-dispatch';
+import {
+  hasExecutionIdleRuler,
+  readExecutionLiveness,
+  verdictDefersForLiveExecution,
+  type LostActivitySource,
+  type LostContactEvent,
+  type ReadExecutionLiveness,
+} from './probe-dispatch';
 import { isTerminalTaskStatus } from './retained-workspace-reclaim';
 
 /** 处置节点观测的任务行（WorldState.tasks 的窄投影；只读它要判的字段）。 */
@@ -47,6 +54,15 @@ export interface DispositionTaskView {
   readonly id: string;
   readonly status: string;
   readonly missionId?: string | null;
+  /**
+   * 任务自带的 idle 尺（毫秒；@since task_1798465934725_7）——
+   *   「执行层看门狗的 idle 窗口」与「探针的非活动阈值」是不是同一把尺。
+   *
+   * why 处置层也要看它：让位（不判死）是**移交**而不是弃权 —— 只有执行层拿着同一把尺
+   *   也在判（且它的裁决有界），网关让位才不丢判死能力（判据见
+   *   {@link hasExecutionIdleRuler}）。任务没带尺 ⇒ 网关照旧判死。
+   */
+  readonly idleTimeoutMs?: number | null;
   /**
    * 工作区合同面（可选）：分支名 + 基点引用 —— 判死前定位工作区并算交付事实时要用。
    *
@@ -96,6 +112,25 @@ export interface LostContactTimeoutDispositionOptions {
    * 缺席 = 既有装配 ⇒ 不现查、不追加对照段与结构化行，文案与现状逐字一致（零回归面）。
    */
   readonly readPumpLastOutputAt?: ReadPumpLastOutputAt;
+  /**
+   * **执行体活性读口**（可选；@since task_1798465934725_7 · 长静默命令失联误杀修复）——
+   * 判死落锤当刻问「这条任务还有没有活着的执行体」。
+   *
+   * why 需要它：判死是**不可逆**动作（落 failed ⇒ 终态），而网关这条判死路径只看
+   *   「事件流静默多久」—— 看不见 worker 正在跑一条无输出的长命令（全量 jest 365s+）。
+   *   真机实证（task_1798459232087_12）：worker 正在跑全量 jest，20:17 → 20:32 零输出，
+   *   900s idle 宽限到点即被本节点落了 failed（传输层看门狗此时正按忙树证据顺延）。
+   *   活性读口把「执行体还在」这条证据补到**落锤那一拍** ⇒ 冤杀在最后一道闸上被拦下。
+   *
+   * 口径：读口缺席 / 抛错 ⇒ `unknown`（判不了）⇒ 照旧判死（**护栏不放宽**判死面）。
+   */
+  readonly readExecutionLiveness?: ReadExecutionLiveness;
+  /**
+   * **活动锚刷新口**（可选；@since task_1798465934725_7）——
+   * 顺延（不判死）时把活动锚刷到判定时刻 ⇒ idle 从新锚起算（长命令结束后仍有完整窗口）。
+   * 缺席 = 刷不了锚 ⇒ **不让位**（刷不了锚就没有新的 idle 起点 ⇒ 让位 = 永不判死 ⇒ 照旧判死）。
+   */
+  readonly refreshActivityAnchor?: (taskId: string, at?: number) => void;
   /** 日志口（处置动作一行一条；缺省丢弃）。 */
   readonly logger?: (line: string) => void;
 }
@@ -301,6 +336,49 @@ export function createLostContactTimeoutDispositionNode(
         }
         if (isTerminalTaskStatus(task.status)) {
           return { action: 'skipped', reason: `任务已是终态（${task.status}）` };
+        }
+        // —— 执行体活性复核（@since task_1798465934725_7 · 长静默命令失联误杀修复）——
+        //   落锤前最后一道闸：执行体**仍在跑** + 执行层有同一把 idle 尺 ⇒ 这次 timeout
+        //   判定站不住（worker 正在跑一条无输出的长命令 ⇒ 事件流静默 ≠ 失联）⇒
+        //   不落 failed，活动锚刷到判定时刻（idle 从新锚起算），并留痕写明顺延理由。
+        //   护栏只在**有活证据**时顺延（`absent` / `unknown` ⇒ 照旧判死，放宽面为零）；
+        //   任务没带 idle 尺（没人替我们收尸）或刷不了锚 ⇒ 照旧判死（判死权不外流）。
+        //   顺延**不**占幂等防重表（`handled`）⇒ 真失联时同一条任务仍能被后续事件处置。
+        const liveness = readExecutionLiveness(options.readExecutionLiveness, event.task_id);
+        const canRefreshAnchor = typeof options.refreshActivityAnchor === 'function';
+        if (
+          canRefreshAnchor &&
+          verdictDefersForLiveExecution(liveness, hasExecutionIdleRuler(task))
+        ) {
+          const anchorAt = event.detected_at;
+          try {
+            options.refreshActivityAnchor?.(event.task_id, anchorAt);
+          } catch (error) {
+            logger(
+              `[probe-disposition] 活动锚刷新失败（任务=${event.task_id}）：` +
+                `${error instanceof Error ? error.message : String(error)}`
+            );
+          }
+          const deferNote =
+            `失联处置复核（timeout）：任务 ${event.task_id} 的执行体仍在运行` +
+            `（判定时刻=${event.detected_at}）⇒ 判死不成立（长静默命令在跑，事件流静默 ≠ 失联；` +
+            `执行层持同一把 idle 尺 ⇒ 判死交执行层裁决）` +
+            `⇒ 顺延：活动锚已刷新到判定时刻（idle 从新锚起算），不落 failed`;
+          if (task.missionId && options.checkpoint) {
+            try {
+              options.checkpoint(task.missionId, deferNote);
+            } catch (error) {
+              logger(
+                `[probe-disposition] 顺延留痕失败（mission=${task.missionId}，任务=${event.task_id}）：` +
+                  `${error instanceof Error ? error.message : String(error)}`
+              );
+            }
+          }
+          logger(`[probe-disposition] 失联处置复核：任务 ${event.task_id} 执行体仍在 ⇒ 顺延不判死`);
+          return {
+            action: 'skipped',
+            reason: '执行体仍在（长静默命令在跑）⇒ 顺延不判死，活动锚已刷新',
+          };
         }
         if (handled.has(event.task_id)) {
           return { action: 'skipped', reason: '同节点已处置过该任务（幂等防重）' };

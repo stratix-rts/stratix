@@ -12,6 +12,13 @@
  *        （failTask 走 core 任务写面，与 boot 接线同款）⇒ sweep 判定 timeout ⇒
  *        任务自动落 failed，output 串首 `空闲超时：` ⇒ taskFailureCode 反推 =
  *        `idle_timeout`（既有改道链可承接的分类码）。
+ *     ④ 长静默命令的**活性护栏**（@since task_1798465934725_7）：真机事故
+ *        task_1798459232087_12 —— worker 正在跑全量 jest（365s+ 无输出）⇒ 事件流静默
+ *        ⇒ 900s idle 宽限到点 ⇒ 网关这条路径把**活着的 worker** 落了 failed。
+ *        护栏口径：执行体仍在 **且** 任务自带 idle 尺（执行层看门狗用同一把尺武装着
+ *        ⇒ 让位是移交不是弃权）⇒ 不落 failed、活动锚刷到判定时刻（idle 从新锚起算）；
+ *        执行体不在 / 判不了 / 没带尺 / 刷不了锚 ⇒ 照旧判死（护栏不放宽判死面、
+ *        判死权不外流）。
  *
  * 禁止事项：
  *   1. mock 掉探测器 / 处置节点本体 —— 这里验的就是处置链路，mock 掉就什么都没验；
@@ -265,9 +272,206 @@ describe('处置节点：边界与幂等', () => {
 });
 
 // ============================================================================
-// ③ 集成：真执行环 + 探测器直投挂处置节点 ⇒ 任务自动落 failed
+// ③ 长静默命令的活性护栏（@since task_1798465934725_7）
 // ============================================================================
 
+/**
+ * 长静默命令的失联误杀修复（真机事故 task_1798459232087_12）：
+ * worker 正在跑全量 jest（365s+ 无输出）⇒ 事件流静默 ⇒ 900s idle 宽限到点
+ * ⇒ 网关这条判死路径落 failed ⇒ **活的 worker 被冤杀**（传输层看门狗此时正按忙树证据顺延）。
+ *
+ * 本块钉两形（判死是最后一道闸，护栏拦在这里）：
+ *   ① 长静默命令结束前的判死事件 ⇒ **不落 failed** + 活动锚刷到判定时刻（idle 从新锚起算）；
+ *   ② 锚刷新语义回归防护 —— 执行体不在 / 判不了 / 任务没带 idle 尺 / 刷不了锚
+ *      ⇒ **照旧判死**（护栏不放宽判死面、也不让判死权外流）+ 锚不刷新。
+ */
+
+/** 记账活动锚刷新口（钉「刷到哪一刻」）。 */
+function makeAnchorRecorder(): {
+  readonly calls: Array<{ taskId: string; at?: number }>;
+  readonly refresh: (taskId: string, at?: number) => void;
+} {
+  const calls: Array<{ taskId: string; at?: number }> = [];
+  return {
+    calls,
+    refresh: (taskId: string, at?: number): void => {
+      calls.push({ taskId, at });
+    },
+  };
+}
+
+/** 长静默命令夹具：静默 901s（≥ 900s 宽限），判定时刻 = 锚 + 901s。 */
+function longSilenceEvent(overrides: Partial<LostContactEvent> = {}): LostContactEvent {
+  return timeoutEvent({
+    last_activity_at: 1_000_000,
+    detected_at: 1_901_000,
+    detail: '距最后活动已 901000ms（阈值 900000ms）',
+    ...overrides,
+  });
+}
+
+/**
+ * 带尺的任务行（任务自带 idleTimeoutMs ⇒ 传输层看门狗用**同一把尺**武装着
+ * ⇒ 让位是「移交」而不是「弃权」；见 `hasExecutionIdleRuler`）。
+ */
+function rulerTaskRow(): {
+  readonly id: string;
+  readonly status: string;
+  readonly missionId: string;
+  readonly idleTimeoutMs: number;
+} {
+  return { id: 'task-1', status: 'running', missionId: 'm-1', idleTimeoutMs: 900_000 };
+}
+
+describe('处置节点：长静默命令的活性护栏（@since task_1798465934725_7）', () => {
+  it('① 长静默命令（901s 静默）判死事件到闸时执行体仍在 ⇒ 不落 failed + 活动锚刷到判定时刻 + 留痕写明顺延', () => {
+    const fail = makeFailRecorder();
+    const anchor = makeAnchorRecorder();
+    let note = '';
+    const node = createLostContactTimeoutDispositionNode({
+      getState: () => ({ tasks: [rulerTaskRow()] }),
+      failTask: fail.failTask,
+      checkpoint: (_missionId, checkpointNote) => {
+        note = checkpointNote;
+      },
+      readExecutionLiveness: () => 'alive',
+      refreshActivityAnchor: anchor.refresh,
+      logger: noopLogger,
+    });
+
+    const result = node.handle(longSilenceEvent());
+
+    // 冤杀被拦下：任务不落 failed（真机事故形态：活的 worker 被网关先落终态）。
+    expect(result.action).toBe('skipped');
+    expect(result.reason).toContain('顺延');
+    expect(fail.calls).toHaveLength(0);
+
+    // 活动锚刷到**判定时刻**（不是陈旧的锚、也不是别的时刻）⇒ idle 从新锚起算。
+    expect(anchor.calls).toHaveLength(1);
+    expect(anchor.calls[0]!.taskId).toBe('task-1');
+    expect(anchor.calls[0]!.at).toBe(1_901_000);
+
+    // 留痕写明「执行体仍在 ⇒ 顺延」（事后查得出「凭什么没判死」）。
+    expect(note).toContain('执行体仍在');
+    expect(note).toContain('顺延');
+    expect(note).toContain('活动锚');
+    expect(note).toContain('判定时刻=1901000');
+  });
+
+  it('② 锚刷新语义回归防护：执行体不在（absent）⇒ 照旧判死 + 锚不刷新（护栏不放宽判死面）', () => {
+    const fail = makeFailRecorder();
+    const anchor = makeAnchorRecorder();
+    const node = createLostContactTimeoutDispositionNode({
+      getState: () => ({ tasks: [rulerTaskRow()] }),
+      failTask: fail.failTask,
+      checkpoint: () => undefined,
+      readExecutionLiveness: () => 'absent',
+      refreshActivityAnchor: anchor.refresh,
+      logger: noopLogger,
+    });
+
+    const result = node.handle(longSilenceEvent());
+
+    expect(result.action).toBe('failed');
+    expect(fail.calls).toHaveLength(1);
+    expect(fail.calls[0]!.reason.startsWith('空闲超时：')).toBe(true);
+    // 锚不被无证据地推后（真失联 ⇒ 锚就是判定依据，不刷新）。
+    expect(anchor.calls).toHaveLength(0);
+  });
+
+  it('② 活性判不了（unknown / 读口抛错）⇒ 照旧判死（判不了不等于活），且不炸', () => {
+    const fail = makeFailRecorder();
+    const anchor = makeAnchorRecorder();
+    const node = createLostContactTimeoutDispositionNode({
+      getState: () => ({ tasks: [rulerTaskRow()] }),
+      failTask: fail.failTask,
+      checkpoint: () => undefined,
+      readExecutionLiveness: () => {
+        throw new Error('活性读口炸了');
+      },
+      refreshActivityAnchor: anchor.refresh,
+      logger: noopLogger,
+    });
+
+    const result = node.handle(longSilenceEvent());
+
+    expect(result.action).toBe('failed');
+    expect(fail.calls).toHaveLength(1);
+    expect(anchor.calls).toHaveLength(0);
+  });
+
+  it('② 任务没带 idle 尺（没人替我们收尸）⇒ 照旧判死 + 锚不刷新（判死权不外流）', () => {
+    const fail = makeFailRecorder();
+    const anchor = makeAnchorRecorder();
+    const node = createLostContactTimeoutDispositionNode({
+      // 任务行**不带** idleTimeoutMs ⇒ 传输层看门狗可能压根没武装 ⇒ 网关自己判死。
+      getState: () => ({ tasks: [{ id: 'task-1', status: 'running', missionId: 'm-1' }] }),
+      failTask: fail.failTask,
+      checkpoint: () => undefined,
+      readExecutionLiveness: () => 'alive',
+      refreshActivityAnchor: anchor.refresh,
+      logger: noopLogger,
+    });
+
+    const result = node.handle(longSilenceEvent());
+
+    expect(result.action).toBe('failed');
+    expect(fail.calls).toHaveLength(1);
+    expect(anchor.calls).toHaveLength(0);
+  });
+
+  it('② 刷不了锚（未注入刷新口）⇒ 照旧判死（让位必须有新的 idle 起点，否则永不改死）', () => {
+    const fail = makeFailRecorder();
+    const node = createLostContactTimeoutDispositionNode({
+      getState: () => ({ tasks: [rulerTaskRow()] }),
+      failTask: fail.failTask,
+      checkpoint: () => undefined,
+      readExecutionLiveness: () => 'alive',
+      logger: noopLogger,
+    });
+
+    const result = node.handle(longSilenceEvent());
+
+    expect(result.action).toBe('failed');
+    expect(fail.calls).toHaveLength(1);
+  });
+
+  it('② 顺延不占幂等防重表：顺延之后真失联（执行体没了）仍能被处置（不会永不再判死）', () => {
+    const fail = makeFailRecorder();
+    let liveness: 'alive' | 'absent' = 'alive';
+    const node = createLostContactTimeoutDispositionNode({
+      getState: () => ({ tasks: [rulerTaskRow()] }),
+      failTask: fail.failTask,
+      checkpoint: () => undefined,
+      readExecutionLiveness: () => liveness,
+      refreshActivityAnchor: () => undefined,
+      logger: noopLogger,
+    });
+
+    expect(node.handle(longSilenceEvent()).action).toBe('skipped');
+    liveness = 'absent';
+    const later = node.handle(longSilenceEvent({ detected_at: 2_801_000 }));
+    expect(later.action).toBe('failed');
+    expect(fail.calls).toHaveLength(1);
+  });
+
+  it('② 护栏缺席（未注入活性读口）⇒ 行为逐字回到护栏之前（照旧判死）', () => {
+    const fail = makeFailRecorder();
+    const node = createLostContactTimeoutDispositionNode({
+      getState: () => ({ tasks: [rulerTaskRow()] }),
+      failTask: fail.failTask,
+      checkpoint: () => undefined,
+      logger: noopLogger,
+    });
+
+    expect(node.handle(longSilenceEvent()).action).toBe('failed');
+    expect(fail.calls).toHaveLength(1);
+  });
+});
+
+// ============================================================================
+// ④ 集成：真执行环 + 探测器直投挂处置节点 ⇒ 任务自动落 failed
+// ============================================================================
 describe('失联处置集成（真执行环 + deliver 包装挂处置节点）', () => {
   afterEach(() => {
     resetBus();

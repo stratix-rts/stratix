@@ -54,6 +54,19 @@ export interface LostContactProbeConfig {
    * `'reassign'` = 处置留痕写明改派意图（动作仍是落 failed，改派由既有改道链承接）。
    */
   readonly timeoutDisposition?: 'fail' | 'reassign';
+  /**
+   * **执行体活性护栏**（@since task_1798465934725_7 · 长静默命令失联误杀修复）；
+   * 缺省 = **护栏生效**（键缺席即开）。
+   *
+   * what：判死前问一句「这条任务还有没有活着的执行体」—— 有 ⇒ 本次 timeout 判定站不住
+   *   （worker 在跑一条无输出的长命令：全量 jest 365s+ ⇒ 事件流静默 ≠ 失联）⇒
+   *   不落 failed，活动锚刷新、idle 从新锚起算。
+   *
+   * why 给开关：护栏把「判死权」从网关这条路径让给传输层看门狗（它有忙树 / 子进程证据）；
+   *   部署方若不认可这个让位，可以显式关掉（`false`）⇒ 行为逐字回到护栏之前。
+   *   缺省仍是**开**（护栏不生效会让长静默命令继续被误杀）。
+   */
+  readonly executionLivenessGuard?: boolean;
 }
 
 /**
@@ -76,6 +89,12 @@ export const PROBE_DELIVER_BACKOFF_BASE_MS_ENV_KEY = 'STRATIX_PROBE_DELIVER_BACK
 export const PROBE_DEAD_LETTER_MAX_LINES_ENV_KEY = 'STRATIX_PROBE_DEAD_LETTER_MAX_LINES';
 /** 环境变量后备：`timeoutDisposition`（只认 `fail` / `reassign`；认不出 = 不配置 = 走缺省 fail）。 */
 export const PROBE_TIMEOUT_DISPOSITION_ENV_KEY = 'STRATIX_PROBE_TIMEOUT_DISPOSITION';
+/**
+ * 环境变量后备：`executionLivenessGuard`（@since task_1798465934725_7）
+ * —— 执行体活性护栏总闸；`1/true/yes/on` = 开（缺省同值）；`0/false/no/off` = 关；
+ * 认不出 = **不配置** = 走缺省（护栏生效）。
+ */
+export const PROBE_EXECUTION_LIVENESS_GUARD_ENV_KEY = 'STRATIX_PROBE_EXECUTION_LIVENESS_GUARD';
 
 const TRUTHY_ENV_VALUES: ReadonlySet<string> = new Set(['1', 'true', 'yes', 'on']);
 const FALSY_ENV_VALUES: ReadonlySet<string> = new Set(['0', 'false', 'no', 'off']);
@@ -265,7 +284,18 @@ export function resolveLostContactProbeConfig(
       `[probe-config] ${PROBE_TIMEOUT_DISPOSITION_ENV_KEY} 的值认不出来（${JSON.stringify(timeoutDispositionRaw)}）⇒ 按「没配置」处理（处置策略仍走缺省 fail）`
     );
   }
-
+  // 执行体活性护栏（@since task_1798465934725_7）：显式入参 > 环境变量；
+  // 两边都没给 ⇒ 键**不进 resolved**（缺省由 boot 侧按「护栏生效」解读 ⇒ 行为不缺省）。
+  const executionLivenessGuardRaw = env[PROBE_EXECUTION_LIVENESS_GUARD_ENV_KEY];
+  const executionLivenessGuard = firstOf(
+    config?.executionLivenessGuard,
+    parseProbeBooleanEnv(executionLivenessGuardRaw)
+  );
+  if (executionLivenessGuardRaw !== undefined && executionLivenessGuard === undefined) {
+    logger(
+      `[probe-config] ${PROBE_EXECUTION_LIVENESS_GUARD_ENV_KEY} 的值认不出来（${JSON.stringify(executionLivenessGuardRaw)}）⇒ 按「没配置」处理（活性护栏仍走缺省 = 生效）`
+    );
+  }
   const resolved: LostContactProbeConfig = {
     ...(enabled !== undefined ? { enabled } : {}),
     ...(sweepIntervalMs !== undefined ? { sweepIntervalMs } : {}),
@@ -275,6 +305,7 @@ export function resolveLostContactProbeConfig(
     ...(deliverBackoffBaseMs !== undefined ? { deliverBackoffBaseMs } : {}),
     ...(deadLetterMaxLines !== undefined ? { deadLetterMaxLines } : {}),
     ...(timeoutDisposition !== undefined ? { timeoutDisposition } : {}),
+    ...(executionLivenessGuard !== undefined ? { executionLivenessGuard } : {}),
   };
   // 一个键都没有 ⇒ 返回 undefined（组合根据此不传该配置块）⇒ boot 不起探测器。
   return Object.keys(resolved).length > 0 ? resolved : undefined;

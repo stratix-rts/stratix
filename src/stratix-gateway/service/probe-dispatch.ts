@@ -7,6 +7,10 @@
  *   三类判据（互不排斥，各自独立成立）：
  *     ① `timeout`      —— 任务自最后活动起已超过非活动阈值（任务自带 `idleTimeoutMs` /
  *                         `timeoutMs` 优先，缺省锚 `DEFAULT_TASK_TIMEOUT_MS` = 600s 的缺省任务超时口径）；
+ *                         **执行体仍在跑、且执行层有同一把 idle 尺时本判据让位**
+ *                         （@since task_1798465934725_7：长静默命令 = worker 在跑一条无输出的
+ *                         长命令 ⇒ 事件流静默 ≠ 失联 ⇒ 活动锚刷新、idle 从新锚起算，
+ *                         真挂死交传输层看门狗裁决 —— 传输层有忙树 / 子进程证据，判死能力更有界）；
  *     ② `stalled`      —— 连续 `stalledSweeps` 个巡检拍活动时间戳无推进（无进展 = 多拍无推进，
  *                         与 ① 的"单次跨阈值"不同：静默一拍可能只是巡检周期比活动间隔长）；
  *     ③ `session_vanished` —— 任务仍 running，但其 task_run 会话缺失 / interrupted / closed。
@@ -121,8 +125,30 @@ export interface LostContactProbeDeps {
    * **活动埋点读口**（可选；boot 接线执行环的输出活动事件后才有值）——
    *   timeout / stalled 判据吃这份真实活动流，而不是「距 startedAt 的墙钟差」
    *   （后者会把一直在正常输出的长任务误报成 timeout）。缺省 = 空表（退化为 startedAt 口径）。
+   *
+   * `mark`（可选；@since task_1798465934725_7）：**活动锚刷新口** —— 判据层在
+   *   「执行体仍在跑、静默已到阈值」这一拍把锚刷到此刻（idle 从新锚起算）。
+   *   缺席 ⇒ **护栏不让位**（刷不了锚就没有新的 idle 起点 ⇒ 让位 = 永不判死 ⇒
+   *   照旧只判不刷，缺省装配逐字不变）。
    */
-  readonly activityFeed?: { readonly read: () => ReadonlyMap<string, number> };
+  readonly activityFeed?: {
+    readonly read: () => ReadonlyMap<string, number>;
+    readonly mark?: (taskId: string, at?: number) => void;
+  };
+  /**
+   * **执行体活性读口**（可选；@since task_1798465934725_7 · 长静默命令失联误杀修复）——
+   *   答「这条任务此刻还有没有活着的执行体」。
+   *
+   * why 需要它（事故：task_1798459232087_12，全量 jest 静默段撞 900s idle 宽限被误杀）：
+   *   本探测器是**第二条**判死路径 —— 它只看「事件流静默多久」，看不见 worker 正在跑
+   *   一条长命令（全量 jest 365s+ 无输出 ⇒ 事件流静默 ⇒ 宽限到点即判死）。
+   *   传输层自己的看门狗（`cli-transport/runtime.ts`）**有**忙树 / 子进程证据，会给长命令顺延；
+   *   本探测器没有 ⇒ 活的 worker 被网关这条路径先落 failed（真机实证：worker 当时正在跑全量 jest）。
+   *   活性读口把「执行体还在」这条证据补进判据 ⇒ 网关不再与传输层抢判死权。
+   *
+   * 口径：读口缺席 / 抛错 ⇒ 判不了（`unknown`）⇒ 判据照旧（**判不了不等于活**，绝不拿缺席当活性）。
+   */
+  readonly executionLiveness?: { readonly read: ReadExecutionLiveness };
   /**
    * **直投 sink 端口**：巡检到点**同步直调**（不经总线 / pushNotice / 任何排队路径）。
    * 抛错 = 投递失败（触发重试 / 死信）；返回值被忽略 —— 必达的判定只看「没抛错」。
@@ -236,6 +262,88 @@ export function taskRunSessionOf<T extends Pick<ProbeSessionView, 'kind' | 'refI
 export type LostActivitySource = 'activity_feed' | 'session_last_event_at' | 'task_started_at';
 
 /**
+ * **执行体活性口径**（@since task_1798465934725_7 · 长静默命令失联误杀修复）——
+ * 「这条任务此刻还有没有活着的执行体」的三值口径：
+ *   - `alive`   —— **本进程仍持有执行现场**（worker 进程还在跑；含拉取式的活租约）；
+ *   - `absent`  —— 没有本地执行现场（执行体已收尾 / 压根不由本进程执行）；
+ *   - `unknown` —— **判不了**（活性读口缺席 / 抛错 / 认不出来的值）。
+ *
+ * why 只有 `alive` 能当「别判死」的证据：`absent` 与 `unknown` 都**不证明**执行体没了，
+ *   但也**不证明**它还在 —— 判死是既有职责，护栏只在**有活证据**时顺延（不放宽判死面）。
+ */
+export type ExecutionLiveness = 'alive' | 'absent' | 'unknown';
+
+/** 执行体活性读口（按任务号问「还活着没有」；抛错 = 判不了，由包装口收敛成 `unknown`）。 */
+export type ReadExecutionLiveness = (taskId: string) => ExecutionLiveness;
+
+/**
+ * 安全读执行体活性（**判据单源**：判据层与处置层共用这一份口径与这一个读法）。
+ *
+ * 读口缺席 / 抛错 / 返回词表外的值 ⇒ 一律 `unknown`（**判不了**）——
+ * 绝不把「读不到」当成「活」（那会让护栏变成免死金牌），也绝不编造。
+ */
+export function readExecutionLiveness(
+  reader: ReadExecutionLiveness | null | undefined,
+  taskId: string
+): ExecutionLiveness {
+  if (typeof reader !== 'function') return 'unknown';
+  try {
+    const state = reader(taskId);
+    return state === 'alive' || state === 'absent' || state === 'unknown' ? state : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
+ * **判死前的活性复核裁决**（判据单源；判据层与处置层共用）：
+ * 「执行体仍在跑」**且**「执行层有同一把 idle 尺」⇒ 本拍**不判死**（顺延 + 活动锚刷新，
+ * idle 从新锚起算）。
+ *
+ * why 两个条件都要（缺一不可）：
+ *   - 活证据（`alive`）—— `absent` / `unknown` ⇒ 照旧判死（护栏**不放宽**既有判死面）；
+ *   - **执行层有同一把 idle 尺**（任务自带 `idleTimeoutMs`，见 {@link hasExecutionIdleRuler}）——
+ *     这是「让位是**移交**而不是**弃权**」的唯一凭据：传输层看门狗的 idle 窗口取的就是
+ *     同一个值（app 层 `task-service.ts` 的 `task.idleTimeoutMs ?? deps.idleTimeoutMs`），
+ *     ⇒ 同一时刻、同一把尺，传输层也在判，而且它的裁决**有界**
+ *     （忙树豁免连坐上限 / 静默预算 / 零产出连坐 / 硬超时都在它那条链上）
+ *     ⇒ 网关让位不会让真失联漏判。
+ *     反过来，任务**没有**自带 idle 尺（探针吃的是自己的配置阈值）⇒ 传输层可能压根没武装
+ *     看门狗 ⇒ 没人替我们收尸 ⇒ 网关**不让位**（判死权不外流）。
+ *
+ * 真机事故（task_1798459232087_12）：worker 正在跑全量 jest（365s+ 无输出）⇒ 事件流静默
+ *   ⇒ 900s idle 宽限到点 ⇒ 网关这条路径先落 failed ⇒ 活的 worker 被冤杀
+ *   （传输层此刻正按忙树证据顺延 ⇒ 两条路径打架，网关这条赢了）。
+ */
+export function verdictDefersForLiveExecution(
+  liveness: ExecutionLiveness,
+  executionIdleRulerArmed: boolean
+): boolean {
+  // 执行层没有同一把尺 ⇒ 没人替我们收尸 ⇒ 网关不让位。
+  if (!executionIdleRulerArmed) return false;
+  // 只有活证据才让位（`absent` / `unknown` 一律照旧判死 —— 判不了不等于活）。
+  return liveness === 'alive';
+}
+
+/**
+ * **任务是否自带一把正的 idle 尺**（@since task_1798465934725_7）——
+ * 「执行层看门狗的 idle 窗口」与「网关探针的非活动阈值」是不是同一把尺。
+ *
+ * why 是「让位」的安全前提：任务自带 `idleTimeoutMs` ⇒ 传输层看门狗用**同一个值**武装
+ *   （app 层 spawn 参数：`task.idleTimeoutMs ?? deps.idleTimeoutMs`）⇒ 同一时刻两边同时到点
+ *   ⇒ 传输层（有忙树 / 子进程 / 探活证据，且裁决有界）是权威裁决者 ⇒ 网关让位不丢判死能力。
+ *   任务没有 ⇒ 探针吃的是自己的配置阈值，传输层可能压根没武装 ⇒ 网关自己判死。
+ *
+ * 口径：非数 / 非有限 / 非正 ⇒ **没有尺**（看门狗不武装 ⇒ 不让位）。
+ */
+export function hasExecutionIdleRuler(task: {
+  readonly idleTimeoutMs?: number | null;
+}): boolean {
+  const value = task.idleTimeoutMs;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/**
  * 按判据的既有三级优先还原信号源口径（纯函数；与 judge 的取值式逐字同源 ——
  * marked ?? session ?? startedAt，不多一份判据）。
  */
@@ -314,6 +422,27 @@ export function createLostContactProbe(deps: LostContactProbeDeps): {
     // ---- 判据①：非活动超时（任务自带阈值优先，见 probeInactivityThresholdFor）----
     const thresholdMs = probeInactivityThresholdFor(task, configuredInactivityMs);
     if (detectedAt - lastActivityAt >= thresholdMs) {
+      // —— 执行体活性复核（@since task_1798465934725_7 · 长静默命令失联误杀修复）——
+      //   事故（task_1798459232087_12）：worker 正在跑全量 jest（365s+ 无输出）⇒ 事件流静默
+      //   ⇒ 900s idle 宽限到点 ⇒ 本探测器判 timeout ⇒ 处置节点先落 failed ⇒ 活的 worker 被冤杀
+      //   （传输层自己的看门狗此时正在按忙树证据给长命令顺延，两条路径打架 ⇒ 网关这条赢了）。
+      //   口径：执行体**仍在跑** + 执行层有同一把 idle 尺 ⇒ 本拍不判 timeout，
+      //   把活动锚刷到此刻（idle 从新锚起算 ⇒ 长命令结束前后都不会被本路径误杀）。
+      //   活性读不到（absent / unknown）/ 任务没带 idle 尺 / 刷不了锚 ⇒ 照旧判死
+      //   （护栏不放宽既有判死面，也不让判死权外流）。
+      const liveness = readExecutionLiveness(deps.executionLiveness?.read, task.id);
+      const canRefreshAnchor = typeof deps.activityFeed?.mark === 'function';
+      if (
+        canRefreshAnchor &&
+        verdictDefersForLiveExecution(liveness, hasExecutionIdleRuler(task))
+      ) {
+        deps.activityFeed?.mark?.(task.id, detectedAt);
+        logger(
+          `[probe-dispatch] 任务 ${task.id}：静默已到阈值（${detectedAt - lastActivityAt}ms ≥ ` +
+            `${thresholdMs}ms）但执行体仍在 ⇒ 活动锚刷新（idle 从新锚起算），本拍不判 timeout`
+        );
+        return null;
+      }
       return {
         task_id: task.id,
         type: 'timeout',
