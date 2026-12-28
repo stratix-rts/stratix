@@ -36,6 +36,9 @@ const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 /**
  * 定位 world 检出（与 scripts/sync-dev-fallback.mjs 的 resolveWorldRoot 同一条候选链）。
  * 返回 null = 候选全落空（调用方必须显式报错，不许静默跳过）。
+ * [订阅契约 docs/design/world-subscription-contract.md §6/§7] STRATIX_WORLD_PATH 在这是**契约消费点**
+ *   （服务从 world manifest 解出 world 根后经 env 交给脚本；服务侧不读此键）；两条目录候选只是
+ *   **本机开发兜底**，不是服务 reach-in —— 是否改读 .stratix/world-manifest.json 归 world 侧执行单裁决（§7）。
  */
 export function resolveWorldRoot(explicit = '') {
   const candidates = [];

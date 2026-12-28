@@ -381,14 +381,20 @@ export interface NodeTaskDeliveryOptions {
    */
   readonly logger?: (line: string) => void;
   /**
-   * 宿主 env 的取值源（缺省 `process.env`）：**验收环境自持**（world 路径解析 + dev 回退物化）
-   * 与验收命令 env 都从它取（@since task_1798239073346_14 · 单 A）。
+   * 宿主 env 的取值源（缺省 `process.env`）：验收命令 env 从它取（@since task_1798239073346_14 · 单 A）。
    *
-   * why 要可注入：门禁在 service 进程里跑，world 路径靠 systemd drop-in 钉的
-   * `STRATIX_WORLD_PATH` ⇒ 测「world 仓不可达」这一档时必须能摘掉那个变量
-   * （进程 env 是全局的，测试里改它会串到别的用例）。
+   * why 要可注入：门禁在 service 进程里跑，命令 env 该是哪一套必须可控；
+   *   （进程 env 是全局的，测试里改它会串到别的用例）。
+   * **world 路径不再从这里取**（@since task_1798448643902_1 订阅契约）：改读 world 发布的 manifest，
+   *   测「world 不可达」那一档 = 不放 manifest，不用摘 env。
    */
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
+  /**
+   * 运行时订阅槽的基目录（服务数据目录；契约 docs/design/world-subscription-contract.md §2 ①，@since task_1798448643902_1）：
+   * 验收环境自持查 `<dataDir>/.stratix/world-manifest.json` 时用。缺省只探开发期槽
+   * （`<工作区|检出根>/.stratix/…`）。生命周期装配时把自己的 dataDir 递进来（同一实例、同一槽）。
+   */
+  readonly dataDir?: string;
 }
 
 export interface NodeTaskDeliveryReviewInput {
@@ -1247,8 +1253,10 @@ export function withContractCommandEnv(
 //
 // 三步（顺序即成本序，齐备的现场零写入）：
 //   ① **world 路径**：复用 `./world-path.ts` 的 `resolveWorldPath` —— **与门禁管线同一把尺**
-//      （env → <仓>/stratix-world → <仓父目录>/stratix-world；判据 = 有 `src/hud` 标记层）。
-//      命中 ⇒ 注入 `STRATIX_WORLD_PATH` 进命令 env（键名与合同内联口径一致）；
+//      （订阅契约 @since task_1798448643902_1：读 world 发布的 manifest，不读 env、不探邻居目录；
+//      判据 = `src/hud` 标记层）。
+//      命中 ⇒ 注入契约传递键 `STRATIX_WORLD_PATH` 进命令 env（服务 → 脚本，脚本收不了 argv）；
+//      无 manifest ⇒ 不注入（「world 不可达」档）。
 //   ② **dev 回退物化**：跑 `node scripts/sync-dev-fallback.mjs`（npm pre-hook 用的同一个脚本）
 //      —— **只在标记目录缺失时**跑（齐备的现场不写一个字节）；物化面 = world 仓的 World 面；
 //   ③ **就位判定**：物化后标记目录仍缺 ⇒ 环境补不齐 ⇒ 落「判不了」分类码
@@ -1274,11 +1282,11 @@ function hasDevFallbackMarkers(cwd: string): boolean {
 }
 
 /**
- * 仓根候选（world 路径回退链的探测点）：任务工作区 + **检出根**。
+ * manifest 开发期槽的基目录候选（订阅契约 @since task_1798448643902_1）：任务工作区 + **检出根**。
  *
  * why 要检出根：任务工作区与检出根是兄弟目录（`task-workspaces/<id>/worktree` vs `<检出根>`），
- * world 仓通常挨着**检出根** ⇒ 只探工作区永远探不到。门禁管线（delivery-gate-service）
- * 同口径探两处（`repoRoots: [任务工作区, 检出根]`）—— 这里取同一把尺。
+ * 本机开发手工放的 manifest（`<检出根>/.stratix/world-manifest.json`）在检出根那侧 ⇒ 只探工作区探不到。
+ * 门禁管线（delivery-gate-service）同口径探两处（`repoRoots: [任务工作区, 检出根]`）—— 这里取同一把尺。
  * 检出根从 git 公共目录反推（worktree 的 `.git` 是文件 ⇒ `--git-common-dir` 指回主仓 `.git`）。
  */
 async function resolveRepoRootCandidates(cwd: string): Promise<string[]> {
@@ -1339,21 +1347,27 @@ export async function prepareVerificationEnvironment(input: {
   readonly hostEnv: Readonly<Record<string, string | undefined>>;
   readonly logger: (line: string) => void;
   /**
-   * 显式 world 路径（**优先**，不探测）：工作区生命周期那侧已按同一把尺解析过
-   * （`TaskExecutionEnvironment.worldPath`）⇒ 直接采信，不再各探一遍（两把尺必然漂）。
-   * 缺省（undefined）⇒ 走 env → `<仓>/stratix-world` → `<仓父目录>/stratix-world` 的回退链。
+   * 显式 world 路径（**优先**，不探测）：工作区生命周期那侧已按同一把尺从 manifest 解析过
+   * （`TaskExecutionEnvironment.worldPath`）⇒ 直接采信，不再各读一遍（两把尺必然漂）。
+   * 缺省（undefined）⇒ 自己查槽读 manifest（运行时槽由调用方无 dataDir 时跳过 ⇒ 开发期槽：
+   * `<工作区|检出根>/.stratix/world-manifest.json`）。无 manifest ⇒ 不注入（「world 不可达」档）。
    */
   readonly explicitWorldPath?: string;
+  /** 运行时订阅槽基目录（服务数据目录；契约 §2 ①）；缺省只探开发期槽。 */
+  readonly dataDir?: string;
 }): Promise<VerificationEnvironmentPreparation> {
   const repoRoots = await resolveRepoRootCandidates(input.cwd);
-  const worldPath = input.explicitWorldPath !== undefined
-    ? resolveWorldPath({ worldPath: input.explicitWorldPath, env: input.hostEnv, repoRoots })
-    : resolveWorldPath({ env: input.hostEnv, repoRoots });
+  const worldPath = resolveWorldPath({
+    ...(input.dataDir !== undefined ? { dataDir: input.dataDir } : {}),
+    repoRoots,
+    logger: input.logger,
+    ...(input.explicitWorldPath !== undefined ? { worldPath: input.explicitWorldPath } : {}),
+  });
   const hostEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(input.hostEnv)) {
     if (value !== undefined) hostEnv[key] = value;
   }
-  // 命中 ⇒ 注入 world 路径（键名与合同内联口径一致；没命中就不注入 —— env 与今天逐字一致）。
+  // 命中 ⇒ 注入 world 路径（契约传递键，服务 → 脚本；没命中就不注入 —— env 与今天逐字一致）。
   const materializationEnv = worldPath
     ? { ...hostEnv, [WORLD_PATH_ENV_VAR]: worldPath }
     : hostEnv;
@@ -1688,6 +1702,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       cwd: input.cwd,
       hostEnv,
       logger,
+      // 运行时槽基目录（契约 §2 ①）：生命周期装配时递进来的 dataDir。
+      ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
       // 工作区生命周期那侧已按同一把尺解析过 ⇒ 采信它（不各探一遍）。
       ...(input.executionEnvironment?.worldPath !== undefined
         ? { explicitWorldPath: input.executionEnvironment.worldPath }
@@ -2200,10 +2216,14 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
           // 验收环境自持（单 A · @since task_1798239073346_14）：复核工作区是**另一个现场**
           //   ⇒ 必须与主现场同一把尺地补齐（world 路径 + dev 回退物化），否则复核会拿
           //   「环境不齐」当「仍红」⇒ 误判 base_stale_excluded。
+          //   world 路径复用主现场的解析结果（订阅契约：运行时槽经租约/主现场解出，复核树不再各读一遍 ——
+          //   复核工作区是另一个现场，它自己的开发期槽可能是空的）。
           prepareEnvironment: async (reviewCwd, reviewEnv) => prepareVerificationEnvironment({
             cwd: reviewCwd,
             hostEnv: reviewEnv,
             logger,
+            ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
+            ...(environment.worldPath !== null ? { explicitWorldPath: environment.worldPath } : {}),
           }),
           timeoutMs,
           maxBuffer,

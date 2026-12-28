@@ -58,7 +58,9 @@ export const DELIVERY_LINEAGE_BASELINE_REFS: readonly string[] = Object.freeze([
   DOCS_LINE_LINEAGE_REF,
 ]);
 
-/** docs 线检出路径的 env 覆盖键（与 world 线的 STRATIX_WORLD_PATH 同款：部署侧指路，trim 后非空才生效）。 */
+/** docs 线检出路径的 env 覆盖键（部署侧指路，trim 后非空才生效）。键名风格沿自 world 线旧键
+ *  STRATIX_WORLD_PATH —— 注意 world 线已改订阅 manifest、服务侧不再读 env（docs/design/world-subscription-contract.md §6）；
+ *  docs 线仍走 env 是本线现行口径，不在那次改造范围内。 */
 export const DOCS_LINE_CHECKOUT_ENV = 'STRATIX_DOCS_PATH';
 
 /** 值是不是 target_repo 词表里的一个（schema 门之外的消费方做形状判用）。 */

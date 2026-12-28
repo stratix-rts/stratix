@@ -173,6 +173,8 @@ const MANIFEST_PATH = join(REPO_ROOT, MANIFEST_RELATIVE_PATH);
 const EXT_CANDIDATES = ['', '.ts', '.tsx', '.d.ts', '.js', '.mjs', '.cjs', '.vue', '.json'];
 
 function parseArgs(argv) {
+  // [订阅契约 §6 · 契约消费点] 初值 = 契约传递键：服务从 world manifest 解出 world 根后经 env 交给本脚本
+  //   （npm pre-hook 收不了 argv）；服务侧不读此键。--world 显式参数优先。
   const out = { world: process.env.STRATIX_WORLD_PATH || '' };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--world') out.world = argv[i + 1] ?? '';
@@ -194,6 +196,9 @@ function gitFiles(root, args) {
  * 顺序：--world → STRATIX_WORLD_PATH → <本仓>/stratix-world → <本仓父目录>/stratix-world。
  * why 两个默认候选都留：本仓内的那份是本任务落在工作树里的**新仓产物**，
  *   父目录那份是「对端仓已独立成仓」之后的常规布局。
+ * [订阅契约 docs/design/world-subscription-contract.md §6/§7] env 那条是**契约消费点**（见 parseArgs）；
+ *   两条目录候选只是**本机开发兜底**（手工跑脚本时没人注入 env），不是服务 reach-in ——
+ *   服务侧已不读 env、不探邻居目录；脚本候选链是否改读 .stratix/world-manifest.json 归 world 侧执行单裁决（§7）。
  */
 function resolveWorldRoot(explicit) {
   const candidates = [];

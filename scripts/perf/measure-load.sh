@@ -75,6 +75,8 @@ CONFIG_DIR="${BASE_DIR}/config"
 VITE_CACHE="${BASE_DIR}/vite-cache"
 RUN_HOME="${BASE_DIR}/cli-home"
 OUT_DIR="${ROOT}/reports/perf/data"
+# [订阅契约 docs/design/world-subscription-contract.md §7 · 本机开发兜底] perf 脚本不经服务启动：这里的 STRATIX_WORLD_PATH 与字面缺省路径
+#   只是手工跑基线时的兜底（owner 本机布局），不是服务 reach-in；服务侧只读 <dataDir>/.stratix/world-manifest.json（§2 ①）。
 WORLD_ROOT="${STRATIX_WORLD_PATH:-/home/hotjp/Work/stratix-world}"
 
 # 测量腿必须走完收尾：stdout 管道破裂（读方提前关闭）时继续跑，不许 141 半途死。
