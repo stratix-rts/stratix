@@ -45,6 +45,7 @@ const CONTRACTS_SRC = 'packages/contracts/src';
 const CONTRACTS_TEST = 'packages/contracts/tests/contracts.test.ts';
 
 function parseArgs(argv) {
+  // [订阅契约 §6 · 契约消费点] 初值 = 契约传递键（服务从 world manifest 解出后经 env 交给脚本；服务侧不读此键）。
   const out = { world: process.env.STRATIX_WORLD_PATH || '' };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--world') out.world = argv[i + 1] ?? '';
@@ -56,6 +57,8 @@ function parseArgs(argv) {
 /**
  * 定位 World 仓。
  * 候选顺序与 scripts/sync-dev-fallback.mjs 保持一致（同一个「对端仓在哪」的约定不许两处各写一套）。
+ * [订阅契约 docs/design/world-subscription-contract.md §6/§7] env 那条是**契约消费点**（见 parseArgs）；
+ *   两条目录候选只是**本机开发兜底**，不是服务 reach-in —— 是否改读 .stratix/world-manifest.json 归 world 侧执行单裁决（§7）。
  */
 function resolveWorldRoot(explicit) {
   const candidates = [];

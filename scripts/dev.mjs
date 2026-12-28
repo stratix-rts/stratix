@@ -210,6 +210,9 @@ function resolveWorldRootForDev() {
   // world 根可能以任意字符开头（`-`/`+` 开头会被 vite 当旗标误读），统一走绝对路径，
   // 而 POSIX 绝对路径以 `/` 开头 ⇒ 无歧义，直接传即可。
   const candidates = [];
+  // [订阅契约 docs/design/world-subscription-contract.md §6/§7] env 那条是**契约消费点**（开发者显式 export，
+  //   或服务从 world manifest 解出后经 env 交过来；服务侧不读此键）；两条目录候选只是**本机开发兜底**，
+  //   不是服务 reach-in —— 是否改读 .stratix/world-manifest.json 归 world 侧执行单裁决（§7）。
   if (process.env.STRATIX_WORLD_PATH) candidates.push(path.resolve(process.env.STRATIX_WORLD_PATH));
   candidates.push(path.join(root, 'stratix-world'));
   candidates.push(path.join(root, '..', 'stratix-world'));

@@ -389,6 +389,12 @@ export interface NodeTaskDeliveryOptions {
    *   测「world 不可达」那一档 = 不放 manifest，不用摘 env。
    */
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
+  /**
+   * 运行时订阅槽的基目录（服务数据目录；契约 docs/design/world-subscription-contract.md §2 ①，@since task_1798448643902_1）：
+   * 验收环境自持查 `<dataDir>/.stratix/world-manifest.json` 时用。缺省只探开发期槽
+   * （`<工作区|检出根>/.stratix/…`）。生命周期装配时把自己的 dataDir 递进来（同一实例、同一槽）。
+   */
+  readonly dataDir?: string;
 }
 
 export interface NodeTaskDeliveryReviewInput {
@@ -1696,6 +1702,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       cwd: input.cwd,
       hostEnv,
       logger,
+      // 运行时槽基目录（契约 §2 ①）：生命周期装配时递进来的 dataDir。
+      ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
       // 工作区生命周期那侧已按同一把尺解析过 ⇒ 采信它（不各探一遍）。
       ...(input.executionEnvironment?.worldPath !== undefined
         ? { explicitWorldPath: input.executionEnvironment.worldPath }
@@ -2214,6 +2222,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
             cwd: reviewCwd,
             hostEnv: reviewEnv,
             logger,
+            ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
             ...(environment.worldPath !== null ? { explicitWorldPath: environment.worldPath } : {}),
           }),
           timeoutMs,

@@ -1589,6 +1589,8 @@ export function createNodeTaskWorkspaceLifecycle(
   };
   const reviewDelivery = options.reviewDelivery ?? createNodeTaskDeliveryReviewer({
     ...(options.maxBuffer !== undefined ? { maxBuffer: options.maxBuffer } : {}),
+    // 运行时订阅槽基目录（订阅契约 §2 ①）：复核执行器与生命周期探同一个 `<dataDir>/.stratix/` 槽。
+    dataDir: options.dataDir,
   });
   // 同一执行环内的 registry read-modify-write 串行；agent 执行本身仍跨角色并行。
   let mutations: Promise<void> = Promise.resolve();

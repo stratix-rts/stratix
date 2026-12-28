@@ -292,6 +292,9 @@ if (aiderRows.length === 0) {
 // ---------------------------------------------------------------------------
 const SIBLING_PREFIX = 'stratix-world/';
 function siblingRoot() {
+  // [订阅契约 docs/design/world-subscription-contract.md §6/§7] env 那条是**契约消费点**（开发者显式 export，
+  //   或服务从 world manifest 解出后经 env 交过来；服务侧不读此键）；向上找 stratix-world 目录只是
+  //   **本机开发兜底**，不是服务 reach-in —— 是否改读 .stratix/world-manifest.json 归 world 侧执行单裁决（§7）。
   const env = process.env.STRATIX_WORLD_PATH;
   if (env && fs.existsSync(env)) return env;
   let dir = path.dirname(REPO_ROOT);

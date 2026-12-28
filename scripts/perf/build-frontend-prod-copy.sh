@@ -25,6 +25,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEST="${1:-${ROOT}/tmp/perf-fe-prod-$(date +%Y%m%d-%H%M%S)}"
 NODE_BIN="${PERF_NODE_BIN:-/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node}"
 [ -x "${NODE_BIN}" ] || NODE_BIN="$(command -v node)"
+# [订阅契约 docs/design/world-subscription-contract.md §7 · 本机开发兜底] perf 脚本不经服务启动：这里的 STRATIX_WORLD_PATH 与字面缺省路径
+#   只是手工跑基线时的兜底（owner 本机布局），不是服务 reach-in；服务侧只读 <dataDir>/.stratix/world-manifest.json（§2 ①）。
 WORLD_SRC="${STRATIX_WORLD_PATH:-/home/hotjp/Work/stratix-world}"
 VITE_BIN="${WORLD_SRC}/node_modules/.bin/vite"
 

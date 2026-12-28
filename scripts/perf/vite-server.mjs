@@ -24,7 +24,10 @@ import { fileURLToPath } from 'node:url';
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(scriptDir, '..', '..');
 
-/** world 检出候选链（与 scripts/sync-dev-fallback.mjs 的 resolveWorldRoot 同源）。 */
+/** world 检出候选链（与 scripts/sync-dev-fallback.mjs 的 resolveWorldRoot 同源）。
+ *  [订阅契约 docs/design/world-subscription-contract.md §6/§7] STRATIX_WORLD_PATH 在这是**契约消费点**
+ *  （perf 基线脚本由 measure-*.sh 显式传入；服务侧不读此键）；两条目录候选只是**本机开发兜底**，
+ *  不是服务 reach-in —— 是否改读 .stratix/world-manifest.json 归 world 侧执行单裁决（§7）。 */
 function resolveWorldRoot() {
   const candidates = [];
   if (process.env.STRATIX_WORLD_PATH) candidates.push(path.resolve(process.env.STRATIX_WORLD_PATH));

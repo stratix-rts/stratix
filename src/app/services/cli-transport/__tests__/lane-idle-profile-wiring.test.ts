@@ -12,7 +12,10 @@
  *     laneProfileForKind(kind)（自定义段不注入）。electron 段 jest 跑不了（import 'electron'），
  *     同 camera-view-wiring.test.ts 的手法读源码钉接线
  *     （@since task_1798412549658_11：main.ts 已随 repo-split 物理出树至 world 仓，
- *     守卫经 world-path 的单一口径解析 world 根后读 world 检出的同一份生产源）。
+ *     守卫经 world-path 的单一口径解析 world 根后读 world 检出的同一份生产源；
+ *     @since task_1798448643902_1 订阅契约：world 根**只从 world 发布的 manifest 来**
+ *     （`<检出根>/.stratix/world-manifest.json`），无 manifest ⇒ 该段**显式 skip + 指针**，不红 ——
+ *     这正是 2026-12-28「shell 没设 env 即红、被误判全量 flake」的守卫。整段迁 world 仓见契约 §7）。
  */
 
 import * as fs from 'fs';
@@ -38,20 +41,18 @@ const bootSource = fs.readFileSync(
   'utf8',
 );
 // electron main.ts 已随 repo-split（主仓不再跟踪 src/{electron,hud,world}）出树 —— 源守卫
-//   改读 world 检出。解析复用 world-path.ts 的现成口径（env STRATIX_WORLD_PATH →
-//   <仓>/stratix-world → <仓父目录>/stratix-world，判据 src/hud 在不在），不另抄一把尺；
-//   解析不中就照实红（主仓旧路径已无此文件，拿它顶替只会守住一份幻影源）。
+//   改读 world 检出。解析复用 world-path.ts 的现成口径（订阅契约：读
+//   `<检出根>/.stratix/world-manifest.json`，判据 src/hud 在不在），不另抄一把尺、不读宿主 env。
+//   **无 manifest ⇒ 不红**：下方 electron 段显式 skip（「world 不可达」档，契约 §5 守卫行）；
+//   主仓旧路径已无此文件，拿它顶替只会守住一份幻影源。
 const worldRoot = resolveWorldPath({ repoRoots: [path.resolve(__dirname, '../../../../..')] });
-if (worldRoot === null) {
-  throw new Error(
-    'electron main.ts 已随 repo-split 出树，本守卫需要 world 检出读源：' +
-      'STRATIX_WORLD_PATH / <仓>/stratix-world / <仓父目录>/stratix-world 均未命中（判据 src/hud）。',
-  );
-}
-const electronMainSource = fs.readFileSync(
-  path.join(worldRoot, 'src', 'electron', 'main.ts'),
-  'utf8',
-);
+const electronMainSource = worldRoot === null
+  ? ''
+  : fs.readFileSync(path.join(worldRoot, 'src', 'electron', 'main.ts'), 'utf8');
+const describeWorldSource = worldRoot === null ? describe.skip : describe;
+const WORLD_GUARD_SKIP_POINTER =
+  'electron 源守卫需要 world manifest（<检出根>/.stratix/world-manifest.json）；' +
+  '缺省 skip = 「world 不可达」档（docs/design/world-subscription-contract.md §5/§7）。';
 
 /** 微任务冲刷：把 promise 链推到下一个真正等外部事件的挂起点（不碰真实时钟）。 */
 async function spinUntil(predicate: () => boolean, maxSpins = 500): Promise<void> {
@@ -131,6 +132,17 @@ describe('宿主装配守卫（③，源文本）', () => {
     expect(bootSource).toContain('laneIdleProfileFor: laneProfileForKind(agentKind)');
   });
 
+});
+
+if (worldRoot === null) {
+  test('③ 前置：无 world manifest ⇒ electron 源守卫段显式 skip，不红（订阅读档的缺省档）', () => {
+    expect(worldRoot).toBeNull();
+    // 指针：发布一份 manifest（契约 §4）或按 §7 把这段迁进 world 仓后，skip 自动解除。
+    expect(WORLD_GUARD_SKIP_POINTER).toContain('world-manifest.json');
+  });
+}
+
+describeWorldSource('宿主装配守卫（③，源文本 · world 检出段）', () => {
   test('electron main：生产壳零 server runtime import（残项②包边界），车道画像归 server 缺省体制', () => {
     // @since task_1798022358007_7 残项②（world 3f07b09）：laneProfileForKind 值级来源在
     //   server runtime（stratix-gateway/service/task-execution），生产壳不得直 import

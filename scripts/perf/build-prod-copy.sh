@@ -61,6 +61,8 @@ git add -A
 #   但被 include 的文件（src/app/services/backend-preferences-client.ts 等）用相对路径 import
 #   '../../hud/…' ⇒ 不物化就是 TS2307 编译红（实测 2026-12-26）。
 log "物化 World 面（sync-dev-fallback）"
+# [订阅契约 docs/design/world-subscription-contract.md §7 · 本机开发兜底] perf 脚本不经服务启动：这里的 STRATIX_WORLD_PATH 与字面缺省路径
+#   只是手工跑基线时的兜底（owner 本机布局），不是服务 reach-in；服务侧只读 <dataDir>/.stratix/world-manifest.json（§2 ①）。
 STRATIX_WORLD_PATH="${STRATIX_WORLD_PATH:-/home/hotjp/Work/stratix-world}" \
   "${NODE_BIN}" scripts/sync-dev-fallback.mjs
 

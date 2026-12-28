@@ -57,6 +57,9 @@ const relPath = (abs) => toPosix(relative(REPO_ROOT, abs));
  * 定位对端仓 stratix-world：--world → STRATIX_WORLD_PATH → <本仓父目录>/stratix-world
  * （与 scripts/sync-dev-fallback.mjs 的解析顺序一致）。找不到返回 null ——
  * 双源集合缺一整侧时主流程会非零退出，绝不静默降级成单源账本。
+ * [订阅契约 docs/design/world-subscription-contract.md §6/§7] env 那条是**契约消费点**（开发者显式 export，
+ *   或服务从 world manifest 解出后经 env 交过来；服务侧不读此键）；目录候选只是**本机开发兜底**，
+ *   不是服务 reach-in —— 是否改读 .stratix/world-manifest.json 归 world 侧执行单裁决（§7）。
  */
 function resolveWorldRepoPath() {
   const flagIndex = process.argv.indexOf('--world');

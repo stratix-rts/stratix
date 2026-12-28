@@ -557,6 +557,8 @@ export PERF_LEG="${LEG}" PERF_ROUND="${ROUND}" PERF_RUN_ID="${RUN_ID}"
 export PERF_START_TS="${START_TS}" PERF_READY_TS="${READY_TS}" PERF_END_TS="${END_TS}"
 export PERF_BUILD_ROOT="${BUILD_ROOT}" PERF_REPO="${REPO}"
 export PERF_ARTIFACTS="${BUILD_ROOT}/artifacts.env"
+# [订阅契约 docs/design/world-subscription-contract.md §7 · 本机开发兜底] perf 脚本不经服务启动：这里的 STRATIX_WORLD_PATH 与字面缺省路径
+#   只是手工跑基线时的兜底（owner 本机布局），不是服务 reach-in；服务侧只读 <dataDir>/.stratix/world-manifest.json（§2 ①）。
 export PERF_WORLD_SRC="${STRATIX_WORLD_PATH:-/home/hotjp/Work/stratix-world}"
 export PERF_GATEWAY_CMD="${GATEWAY_CMD}" PERF_ELECTRON_CMD="${ELECTRON_CMD}"
 export PERF_LEG_CMD="${GATEWAY_CMD}${ELECTRON_CMD}"
