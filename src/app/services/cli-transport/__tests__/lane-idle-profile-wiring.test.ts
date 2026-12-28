@@ -10,7 +10,9 @@
  *   ③ 宿主装配（源文本守卫）：gateway 工厂缺省接 laneProfileForKind、boot 的 copilot
  *     transport 注入 laneProfileForKind(agentKind)、electron main 只在内置段注入
  *     laneProfileForKind(kind)（自定义段不注入）。electron 段 jest 跑不了（import 'electron'），
- *     同 camera-view-wiring.test.ts 的手法读源码钉接线。
+ *     同 camera-view-wiring.test.ts 的手法读源码钉接线
+ *     （@since task_1798412549658_11：main.ts 已随 repo-split 物理出树至 world 仓，
+ *     守卫经 world-path 的单一口径解析 world 根后读 world 检出的同一份生产源）。
  */
 
 import * as fs from 'fs';
@@ -24,6 +26,7 @@ import {
   type LaneIdleProfileResolver,
 } from '..';
 import { LANE_QWEN_IDLE_EXEMPTION_BUDGET_MS, LANE_TABLE } from '../../task-service';
+import { resolveWorldPath } from '../../world-path';
 import { laneProfileForKind } from '../../../../stratix-gateway/service/task-execution';
 
 const taskExecutionSource = fs.readFileSync(
@@ -34,8 +37,19 @@ const bootSource = fs.readFileSync(
   path.join(__dirname, '../../../../stratix-gateway/service/boot.ts'),
   'utf8',
 );
+// electron main.ts 已随 repo-split（主仓不再跟踪 src/{electron,hud,world}）出树 —— 源守卫
+//   改读 world 检出。解析复用 world-path.ts 的现成口径（env STRATIX_WORLD_PATH →
+//   <仓>/stratix-world → <仓父目录>/stratix-world，判据 src/hud 在不在），不另抄一把尺；
+//   解析不中就照实红（主仓旧路径已无此文件，拿它顶替只会守住一份幻影源）。
+const worldRoot = resolveWorldPath({ repoRoots: [path.resolve(__dirname, '../../../../..')] });
+if (worldRoot === null) {
+  throw new Error(
+    'electron main.ts 已随 repo-split 出树，本守卫需要 world 检出读源：' +
+      'STRATIX_WORLD_PATH / <仓>/stratix-world / <仓父目录>/stratix-world 均未命中（判据 src/hud）。',
+  );
+}
 const electronMainSource = fs.readFileSync(
-  path.join(__dirname, '../../../../electron/main.ts'),
+  path.join(worldRoot, 'src', 'electron', 'main.ts'),
   'utf8',
 );
 

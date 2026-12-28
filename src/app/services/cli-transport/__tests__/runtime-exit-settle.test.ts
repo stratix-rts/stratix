@@ -325,3 +325,88 @@ describe('signalNameForExitCode：宽限回执的反查依赖（143 ⇒ SIGTERM�
     expect(signalNameForExitCode(0)).toBeNull();
   });
 });
+
+// 回归钉子（@since task_1798412549658_11）：死亡取证竞速（collectDeathEvidence 的
+//   Promise.race([exitDetail, 1s 回落])）settle 之后，**败者的定时器必须已是 unref**。
+// why 钉这个：败者此前 refed 到底（「放任其到点」旧口径），快速收尾的宿主里它恰在
+//   收尾前武装（探针时间轴实证 afterAll 前武装、END 后全程存活），把 jest worker 的
+//   事件循环拖过 BaseWorkerPool.end() 的 FORCE_EXIT_DELAY（500ms）⇒ SIGTERM+SIGKILL
+//   强杀 ⇒ 「failed to exit gracefully」告警（cli-transport 目录级 15 套件复现）。
+// why 用 hasRef 而非 _destroyed：unref 之后 _destroyed 要等回调到点/清掉才翻真
+//   （探针实证滞后），hasRef() 才是「是否还在拖事件循环」的权威读数。
+// why 过滤 ms === DEATH_EVIDENCE_EXIT_DETAIL_TIMEOUT_MS：同值武装点全 runtime 仅
+//   取证竞速一处（spawn 墙钟 5s / idle 窗 25~50ms / 排干宽限 250ms 均不同值，不误捕）。
+describe('runtime：死亡取证竞速不留「拖收尾」的败者定时器（task_1798412549658_11）', () => {
+  function captureDeathEvidenceTimers(): {
+    armed: Set<ReturnType<typeof setTimeout>>;
+    restore(): void;
+  } {
+    const armed = new Set<ReturnType<typeof setTimeout>>();
+    const origSetTimeout = global.setTimeout;
+    const armTimer = origSetTimeout as (
+      cb: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => ReturnType<typeof setTimeout>;
+    global.setTimeout = ((cb: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      const timer = armTimer(cb, ms, ...args);
+      if (ms === DEATH_EVIDENCE_EXIT_DETAIL_TIMEOUT_MS) armed.add(timer);
+      return timer;
+    }) as typeof setTimeout;
+    return { armed, restore: () => { global.setTimeout = origSetTimeout; } };
+  }
+
+  test('exitDetail 先赢（判死杀树即 settle）：竞速 settle 后败者定时器已 unref（不拖 worker 收尾）', async () => {
+    const probe: ChildProcessActivityProbe = () => ({ rootAlive: true, activeChildren: 0 });
+    // 干净跑完（exit=0）不进死亡取证 ⇒ 必须走终止路径才会武装竞速；这里用 idle 判死，
+    //   killTree 即刻 settle（exit=143 + exitDetail{code:143,signal:null}）⇒ 取证竞速
+    //   武装后 exitDetail 毫秒级先赢（detail 非 null 的「自己退的」分支，evidence=null）。
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424306 });
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory: fake.factory,
+      childProcessActivityProbe: probe,
+    });
+    const { armed, restore } = captureDeathEvidenceTimers();
+    try {
+      const pumping = collect(transport.spawn('取证竞速不留尾巴', { timeoutMs: 5_000, idleTimeoutMs: 50 }));
+      await spinUntil(() => fake.calls.length === 1);
+      // idle 看门狗按真实时钟 50ms 判死 ⇒ killTree 即刻 settle（exit + exitDetail），
+      //   微任务冲刷等不来真时钟 —— 直接等过判死点（80ms > 50ms）。
+      await delay(80);
+      await spinUntil(() => fake.kills.length > 0);
+      const events = await pumping;
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    } finally {
+      restore();
+    }
+    // 收尾必然已走过取证竞速（exitDetail 毫秒级 settle 先赢）；不许留 refed 败者。
+    expect(armed.size).toBeGreaterThanOrEqual(1);
+    for (const timer of armed) expect(timer.hasRef()).toBe(false);
+  });
+
+  test('exitDetail 悬死走 1s 有界回落：到点后同样不留 refed 定时器（回落语义不变）', async () => {
+    const probe: ChildProcessActivityProbe = () => ({ rootAlive: true, activeChildren: 0 });
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424307 });
+    // exit 随 killTree 即刻 settle（143），exitDetail 永不 settle ⇒ 竞速必走 1s 回落支路。
+    const factory: ProcessFactory = (command, args, options) => {
+      const handle = fake.factory(command, args, options);
+      return { ...handle, exitDetail: new Promise<CliExitDetail>(() => {}) };
+    };
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory,
+      childProcessActivityProbe: probe,
+    });
+    const { armed, restore } = captureDeathEvidenceTimers();
+    try {
+      const pumping = collect(transport.spawn('取证回落不拖收尾', { timeoutMs: 5_000, idleTimeoutMs: 25 }));
+      await spinUntil(() => fake.calls.length === 1);
+      const events = await pumping;
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    } finally {
+      restore();
+    }
+    expect(fake.kills).toEqual(['SIGTERM']);
+    expect(armed.size).toBeGreaterThanOrEqual(1);
+    for (const timer of armed) expect(timer.hasRef()).toBe(false);
+  });
+});

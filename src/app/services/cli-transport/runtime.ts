@@ -1395,7 +1395,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           ? null
           : await Promise.race([
               handle.exitDetail.catch(() => null),
-              delay(DEATH_EVIDENCE_EXIT_DETAIL_TIMEOUT_MS).then(() => null),
+              exitDetailTimeoutFallback(DEATH_EVIDENCE_EXIT_DETAIL_TIMEOUT_MS),
             ]);
       let signal: string | null;
       if (detail !== null) {
@@ -3592,6 +3592,27 @@ const STDOUT_DRAIN_TIMED_OUT = Symbol('stdout-drain-timed-out');
 /** 到点 resolve 的定时 promise（结算宽限用）；不携带取消语义 —— race 输掉后放任其到点，无泄漏。 */
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 死亡取证竞速的超时支路（@since task_1798412549658_11）：与 delay() 同形的有界回落，
+ * 但武装后立即 unref —— why：collectDeathEvidence 的竞速败者（1s 定时器）此前按
+ * 「放任其到点」口径继续 refed，快速收尾的宿主（jest worker：BaseWorkerPool.end() 只等
+ * FORCE_EXIT_DELAY=500ms 就 SIGTERM，再 500ms SIGKILL）里败者恰在套件结束前武装，
+ * 会把 worker 事件循环拖过强杀线 ⇒ 「failed to exit gracefully」告警（cli-transport 目录级
+ * 15 套件复现，探针时间轴实证败者在 afterAll 前武装、END 后全程存活）。unref 只改「空事件循环收尾窗里
+ * 进程是否被它拖住」：循环里有其它活句柄时照常到点 ⇒ 1s 有界回落语义逐字不变；
+ * exitDetail 先赢的原路同样不受影响。落点仅此一处（契约裁决 granted_paths 唯一条目），
+ * delay() 本体及其它调用路径不动。
+ */
+function exitDetailTimeoutFallback(ms: number): Promise<null> {
+  let resolveFallback!: (value: null) => void;
+  const promise = new Promise<null>((resolve) => {
+    resolveFallback = resolve;
+  });
+  const timer = setTimeout(() => resolveFallback(null), ms);
+  timer.unref();
+  return promise;
 }
 
 /**
