@@ -1561,7 +1561,9 @@ export async function startGatewayService(
   //   why 单行字面量（R2 · task_1798224451212_60）：REST 面契约测试
   //   （tests/contract/rest-face.test.ts）用静态正则读挂载字面量 `app.use('…')`，
   //   折行会让 /mcp 从「挂载面」里静默消失（全量 jest 实证红）。
-  app.use('/mcp', createMcpHttpRouter(createMcpServer({ host: mcpHost, registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS]) }), mcpRouterOptions));
+  //   v3 信封（@since task_1798458602204_9 · S3 T1 组 1）：作用域 = 只包 18 件域工具 ——
+  //   域工具回执带具名主键 + state（§2.0「写返回体」），旧 87 件的 {ok, data|error} 字节不动（金丝雀并存）。
+  app.use('/mcp', createMcpHttpRouter(createMcpServer({ host: mcpHost, registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS]), v3Envelope: true, v3EnvelopeScope: 'domain' }), mcpRouterOptions));
 
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）

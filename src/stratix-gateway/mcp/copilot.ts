@@ -169,5 +169,7 @@ export function createAtlasCopilotMcpServer(
         },
       }))
     : specs;
-  return createMcpServer({ host, registry: buildToolRegistry(audited) });
+  // v3 信封（@since task_1798458602204_9 · S3 T1 组 1）：副驾面 = 编排 copilot 的入口，与主面 /mcp 同一口径 ——
+  //   只包 18 件域工具（具名主键 + state，§2.0「写返回体」），旧面逐动作工具字节不动（金丝雀并存）。
+  return createMcpServer({ host, registry: buildToolRegistry(audited), v3Envelope: true, v3EnvelopeScope: 'domain' });
 }

@@ -1,6 +1,8 @@
 import {
   MAX_TASK_PLAN_LEN,
+  MAX_TASK_REOPEN_HISTORY,
   MAX_TASK_SUMMARY_LEN,
+  PRIOR_ROUND_GATE_KEYS,
   applyTaskAction,
   capTaskPlan,
   createQueuedTask,
@@ -222,4 +224,142 @@ describe('task machine · pull claim (SAC A1)', () => {
     expect(second.claim).toEqual({ workerId: 'w2', epoch: 3, claimedAt: 2000, leaseUntil: 3000 });
     expect(second.pipeline).toEqual({ stage: 'implementing', attempts: 2 });
   });
+});
+
+/**
+ * 重开（S3 T1 · task_1798458602204_9 · 设计 §2.1 注记选项 C）：状态机的第二道受控终态开口。
+ * 口径：只认 failed / cancelled → queued 原位复活；completed 唯一不可逆；原终态记录进 reopenHistory
+ * （只追加、封顶）；任务本体回到全新 queued 的生命周期字段；claim / pipeline 原样保留（epoch 接着数）。
+ */
+describe('task machine · reopen（S3 T1 受控终态开口）', () => {
+  const reopen = { type: 'reopen' as const, at: 50, reason: '通道 429 已恢复', by: 'external:zhaoye' };
+
+  it('failed → queued：原终态记录进 reopenHistory，生命周期字段回到全新 queued', () => {
+    const failed = taskAt('failed', { startedAt: 10, endedAt: 20, output: '通道 429：额度耗尽' });
+    const step = applyTaskAction(failed, reopen);
+    expect(step.changed).toBe(true);
+    expect(step.error).toBeUndefined();
+    expect(step.next).toEqual({
+      id: 'task_1',
+      characterId: 'character_1',
+      prompt: 'implement',
+      status: 'queued',
+      createdAt: 1,
+      startedAt: null,
+      endedAt: null,
+      output: '',
+      reopenedAt: 50,
+      reopenCount: 1,
+      reopenReason: '通道 429 已恢复',
+      reopenHistory: [{
+        fromStatus: 'failed', endedAt: 20, output: '通道 429：额度耗尽', reopenedAt: 50, reason: '通道 429 已恢复', by: 'external:zhaoye',
+      }],
+    });
+  });
+
+  it('cancelled → queued 也可 reopen（含在办撤单）；取消时刻不随任务跨轮，但进链可查', () => {
+    const cancelled = applyTaskAction(
+      taskAt('running', { startedAt: 10 }),
+      { type: 'cancel', at: 20, inFlight: true, reason: '父会话不要了' },
+    ).next;
+    expect(cancelled.status).toBe('cancelled');
+    const step = applyTaskAction(cancelled, reopen);
+    expect(step.changed).toBe(true);
+    expect(step.next.status).toBe('queued');
+    expect(step.next).not.toHaveProperty('cancelledAt');
+    expect(step.next.reopenHistory?.[0]).toMatchObject({ fromStatus: 'cancelled', endedAt: 20 });
+    expect(step.next.reopenHistory?.[0]?.output).toContain('父会话不要了');
+  });
+
+  it('completed 唯一不可逆：reopen 与其它动作一样被拒，引用不变', () => {
+    const done = taskAt('completed', { endedAt: 20, output: 'ok' });
+    const step = applyTaskAction(done, reopen);
+    expect(step.next).toBe(done);
+    expect(step.changed).toBe(false);
+    expect(step.error).toBe('illegal-transition');
+  });
+
+  it('其余相位（queued / running / awaiting_approval）不是终态，reopen 照拒', () => {
+    for (const status of ['queued', 'running', 'awaiting_approval'] as const) {
+      const current = taskAt(status);
+      const step = applyTaskAction(current, reopen);
+      expect(step.next).toBe(current);
+      expect(step.error).toBe('illegal-transition');
+    }
+  });
+
+  it('上一轮的审批门痕迹剥掉（不留 undefined 键）：stale rejectedAt 不会解锁下一轮的 resubmit', () => {
+    const rejected = applyTaskAction(
+      applyTaskAction(taskAt('running'), { type: 'requestApproval', at: 5, plan: 'plan-v1' }).next,
+      { type: 'reject', at: 6 },
+    ).next;
+    expect(rejected).toMatchObject({ status: 'awaiting_approval', plan: 'plan-v1', rejectedAt: 6 });
+    const failed = applyTaskAction(rejected, { type: 'fail', at: 7, reason: 'x' }).next;
+    const reopened = applyTaskAction(failed, reopen).next;
+    // 解构清单与导出表逐字同源（表漂移 = 这条红）。
+    expect(PRIOR_ROUND_GATE_KEYS).toEqual([
+      'approvedAt', 'rejectedAt', 'rejectedBy', 'resubmissionCount', 'plan', 'cancelledAt',
+    ]);
+    for (const key of PRIOR_ROUND_GATE_KEYS) {
+      expect(Object.prototype.hasOwnProperty.call(reopened, key)).toBe(false);
+    }
+    // 复活后重走到挂起相位：没有本轮回购的 reject，resubmit 必须照旧被拒。
+    const hungAgain = applyTaskAction(
+      applyTaskAction(reopened, { type: 'start', at: 60 }).next,
+      { type: 'requestApproval', at: 61, plan: 'plan-v2' },
+    ).next;
+    expect(applyTaskAction(hungAgain, { type: 'resubmit', at: 62, plan: 'plan-v3' }).error).toBe('illegal-transition');
+  });
+
+  it('从未重开的任务键集逐字不变（老数据按缺省，不炸）', () => {
+    expect(Object.keys(taskAt('failed'))).toEqual([
+      'id', 'characterId', 'prompt', 'status', 'createdAt', 'startedAt', 'endedAt', 'output',
+    ]);
+    expect(taskAt('queued').reopenedAt).toBeUndefined();
+    expect(taskAt('queued').reopenCount).toBeUndefined();
+    expect(taskAt('queued').reopenReason).toBeUndefined();
+    expect(taskAt('queued').reopenHistory).toBeUndefined();
+  });
+
+  it('多次重开：计数累加、链只追加并封顶 MAX_TASK_REOPEN_HISTORY（最旧的环被挤出）', () => {
+    let task = taskAt('failed', { output: 'round-0' });
+    for (let round = 1; round <= MAX_TASK_REOPEN_HISTORY + 2; round += 1) {
+      task = applyTaskAction(task, { ...reopen, at: 50 + round, reason: `round-${round}` }).next;
+      // 下一轮：重新跑死，再重开。
+      task = applyTaskAction(task, { type: 'start', at: 100 + round }).next;
+      task = applyTaskAction(task, { type: 'fail', at: 200 + round, reason: `died-${round}` }).next;
+    }
+    const step = applyTaskAction(task, { ...reopen, at: 999, reason: 'final' }).next;
+    expect(step.reopenCount).toBe(MAX_TASK_REOPEN_HISTORY + 3);
+    expect(step.reopenHistory).toHaveLength(MAX_TASK_REOPEN_HISTORY);
+    // 链尾是最近一环（复活前那一轮的收尾文本），链头是第 4 轮（前 3 环被挤出）。
+    const history = step.reopenHistory ?? [];
+    expect(history[history.length - 1]?.output).toBe(`died-${MAX_TASK_REOPEN_HISTORY + 2}`);
+    expect(history[history.length - 1]?.reason).toBe('final');
+    expect(history[0]?.reason).toBe('round-4');
+  });
+
+  it('链环里的收尾文本按摘要上限截断（每环有界，任务本体不会无限增长）', () => {
+    const long = 'x'.repeat(MAX_TASK_SUMMARY_LEN + 500);
+    const step = applyTaskAction(taskAt('failed', { output: long }), reopen).next;
+    const record = step.reopenHistory?.[0];
+    expect(record?.output).toBe(`${'x'.repeat(MAX_TASK_SUMMARY_LEN)}…`);
+    expect(step.output).toBe('');
+  });
+
+  it('claim / pipeline 原样保留：复活后再认领，epoch 与 attempts 接着上一轮往上数（ fencing 不断档）', () => {
+    const claimed = applyTaskAction(queuedPull(), { type: 'claim', at: 10, workerId: 'w1', leaseMs: 1000 }).next;
+    const failed = applyTaskAction(claimed, { type: 'fail', at: 20, reason: 'died' }).next;
+    const reopened = applyTaskAction(failed, reopen).next;
+    expect(reopened.claim).toBe(failed.claim);
+    expect(reopened.pipeline).toBe(failed.pipeline);
+    const reclaimed = applyTaskAction(reopened, { type: 'claim', at: 60, workerId: 'w2', leaseMs: 1000 }).next;
+    expect(reclaimed.claim).toMatchObject({ workerId: 'w2', epoch: 2, claimedAt: 60, leaseUntil: 1060 });
+    expect(reclaimed.pipeline).toMatchObject({ stage: 'implementing', attempts: 2 });
+  });
+
+  /** 拉取式任务的最小形态（claim 只认 queued，与 pull 判据无关；这里只为带上 pipeline 起点）。 */
+  function queuedPull(): CharacterTask {
+    return taskAt('queued', { pipeline: { stage: 'queued', attempts: 0 } });
+  }
 });

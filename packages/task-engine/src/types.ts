@@ -366,6 +366,30 @@ export interface TaskWorkspaceSpec {
   readonly extraRwPaths?: readonly string[];
 }
 
+/**
+ * 重开记录链的一环（@since task_1798458602204_9 · S3 T1 · docs/design/mcp-surface-final-spec.md
+ *   §6 组 3「task.reopen」/ §2.1 注记**选项 C**）：任务从终态原位复活（failed / cancelled → queued）
+ *   那一刻，把**上一轮终态记录**（相位 / 收尾时刻 / 收尾文本）与复活事实（谁 / 何时 / 为什么）
+ *   原封不动记下 —— 原终态事实不改写，复活是一次**受控迁移边**，历史在任务本体上可查。
+ */
+export interface TaskReopenRecord {
+  /** 复活前的相位（只有 failed / cancelled 可复活）。 */
+  readonly fromStatus: TaskStatus;
+  /** 复活前的收尾时刻（endedAt；无 = null）。 */
+  readonly endedAt: number | null;
+  /** 复活前的收尾文本（output 摘要；失败原因 / 撤单原因都在这里）。 */
+  readonly output: string;
+  /** 复活时刻（毫秒时间戳）。 */
+  readonly reopenedAt: number;
+  /** 重开理由（调用方给的，trim 后非空）。 */
+  readonly reason: string;
+  /** 重开方标识（活跃 driver）。 */
+  readonly by: string;
+}
+
+/** 重开记录链上限（任务本体只留最近 N 环；每环 output ≤ MAX_TASK_SUMMARY_LEN，防无限增长）。 */
+export const MAX_TASK_REOPEN_HISTORY = 20;
+
 export interface CharacterTask {
   readonly id: string;
   readonly characterId: string;
@@ -487,6 +511,23 @@ export interface CharacterTask {
    * 缺省 = 无成果物（老数据按缺省，不炸）。
    */
   readonly artifacts?: TaskArtifacts;
+  /**
+   * 最近一次重开时刻（@since task_1798458602204_9 · S3 T1）：failed / cancelled → queued 的复活时刻。
+   * null / 缺省 = 从未重开（老数据按缺省，不炸；有内容才出键 —— 既有键集逐字不变）。
+   */
+  readonly reopenedAt?: number | null;
+  /** 重开次数（@since task_1798458602204_9 · S3 T1）：每次 reopen +1；缺省 = 从未重开。 */
+  readonly reopenCount?: number;
+  /**
+   * 最近一次重开理由（@since task_1798458602204_9 · S3 T1）：调用方给的那一条（trim 后非空）；
+   * 缺省 = 从未重开（有内容才出键）。
+   */
+  readonly reopenReason?: string;
+  /**
+   * 重开记录链（@since task_1798458602204_9 · S3 T1，设计 §2.1 注记选项 C）：每环是复活前的终态记录，
+   * 只追加不改写，最多留 MAX_TASK_REOPEN_HISTORY 环；缺省 = 从未重开。
+   */
+  readonly reopenHistory?: readonly TaskReopenRecord[];
 }
 
 // ============================================================================
