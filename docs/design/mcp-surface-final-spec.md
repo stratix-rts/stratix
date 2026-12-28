@@ -52,6 +52,19 @@
 
 ### 2.1 状态机
 
+**mission×task 协作语义**：mission=委托容器（编排者视角），task=执行单元（worker 视角），一对多。五个结合机制：①归属（task.enqueue 必挂 missionId）；②连坐（worker fail ⇒ mission 默认置 cancelled——安全缺省，防烧 token 放大错误；coupleOnFail:false/isolated 可豁免，backlog）；③complete 聚合（mission done 由子任务终态聚合，非失败才可 complete）；④halt/resume 编组级暂停；⑤task 换代不换组（reopen 原位复活 / retry 同组原子承接 WIP，mission 历史完整）。
+
+**级联语义表**（mission 状态变化对子任务的影响）：
+
+| mission 动作 | 在跑 task | pending/assigned task |
+|---|---|---|
+| confirm | ——（放行派单） | 可正常 assign |
+| halt | 会话 interrupt → held（留现场） | 冻结不派 |
+| resume | held 逐个 resume（或按 halt 超时策略自动） | 解冻可派 |
+| cancelled（连坐/人为） | interrupt → held（留现场待裁决，不连锁 cancel） | 保持原态（不连锁） |
+| complete | 前置=全部 task 终态且非失败 | —— |
+| reopen | mission 回 pending；个别 cancelled task 需逐个 reopen 或 retry | 同左 |
+
 ```
 task:   pending→assigned→running→done | running→failed(可 reopen→pending 或 approve→done)
         running→held(session interrupt；resume 回原态) | pending/assigned→cancelled
