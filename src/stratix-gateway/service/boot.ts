@@ -253,6 +253,11 @@ import { createStratixService, type StratixService } from './stratix-service';
 import { createNodeCliTransportFactory, laneProfileForKind } from './task-execution';
 import { readLaunchSessionLastEventAt, type LaunchSessionRecord } from './task-execution';
 import {
+  createTaskOutputActivityLedger,
+  type TaskOutputActivityObservation,
+  type TaskOutputActivityReading,
+} from './task-output-activity';
+import {
   createWorldPersister,
   readWorldSnapshotFile,
   type WorldPersister,
@@ -657,6 +662,29 @@ export interface BootedStratixService {
     readonly sweep: () => Promise<number>;
   } | null;
   /**
+   * 泵侧输出活动**影子账**读口（@since task_1798450459820_7 · 判死留痕钉）；
+   * 未配 storage（缺省 / 夹具）时为 null。读数与组合根真账（index.ts）同一口径 ——
+   * 上浮只为排障 / 单测可对照「判死留痕里的泵侧时刻」，生产读面仍走组合根的读口。
+   */
+  readonly outputActivityShadow: {
+    readonly read: (taskId: string) => TaskOutputActivityReading | null;
+    /**
+     * 影子账**观测口**（与真账同款口径：running + 有信息量输出 ⇒ 记一笔输出活动）——
+     * 生产喂食走 `persistTask` 包装写口（上面的装配注释）；写面上浮只为排障 / 单测拨针。
+     */
+    readonly observe: (record: TaskOutputActivityObservation) => void;
+    /**
+     * ①级判据埋点**喂食口**（失联探测器在跑时才有；缺省装配 = 无此键）——
+     * 即探测器 activityFeed 的 `mark(taskId, at?)`（排障 / 单测拨判定拍用）。
+     */
+    readonly markActivity?: (taskId: string, at?: number) => void;
+    /**
+     * 影子账**工作区进展喂食口**（`markWorkspaceProgress`，带显式时刻）——
+     * 与 markActivity 成对：同刻喂两本账 = 复现「①级判据与泵侧读数同源」的生产拍。
+     */
+    readonly markWorkspaceProgress?: (taskId: string, at?: number) => void;
+  } | null;
+  /**
    * 会话结束残留节点句柄（task_1797909300380_12）；未配置（缺省 / enabled:false /
    * deliver 缺席）时为 null。`stopAndReport(taskId, reason?)` 停一条残留任务并沿同一投递面
    * 如实回执（stopped 带相位 / settled 受控收尾 / failed 如实带码）—— 「IM 可停」的进程内入口。
@@ -1050,6 +1078,29 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   // 交接链装配（wall-clock-rebirth）：复核壳在外 —— 超墙钟的行到不了交接泵。
   //   基线快照在**对账起跑前**的这一拍拍下（原始 startedAt / timeout_ms 只在 pre-reconcile
   //   的 running 行上）；两个对账调用点（instanceLoader / orphanReconcile）共用这一把尺。
+  // —— 泵侧输出活动影子账（@since task_1798450459820_7 · 失联判死留痕钉）——
+  //   真账实例建在 gateway 组合根（index.ts，观测点 = serviceStorage.persistTask 包装层）；
+  //   失联处置节点在 boot 域内，判死**落锤当刻**要现查泵侧账 ⇒ 用同一台账件
+  //   （task-output-activity.ts）在 boot 侧再立一台影子账，观测点对齐真账：
+  //   同是 `persistTask` 写口。装配处把 `options.storage` 换成**包了观测的转发对象**，
+  //   执行环 / 链路落库写口全走这里 ⇒ 影子账与真账各自 observe 同一批落库记录，读数一致。
+  //   storage 缺席（缺省 / 夹具不传）= 不起影子账 ⇒ 现查口恒 null ⇒ 对照段如实「未知」，
+  //   行为与现状逐字一致（零回归面）。
+  const outputActivityShadow = options.storage ? createTaskOutputActivityLedger() : null;
+  const storageForService: ServiceStorage | undefined =
+    outputActivityShadow === null
+      ? options.storage
+      : // 展开会把可选方法放大成含 undefined ⇒ 断言回 ServiceStorage（persistTask 在真
+        // 存储件上是必选 —— 只包这一层写口，其余键原样转发）。
+        ({
+          ...options.storage,
+          persistTask: (record: PersistedTaskRecord): void => {
+            outputActivityShadow.observe(record);
+            options.storage!.persistTask(record);
+          },
+        } as ServiceStorage);
+  const readPumpLastOutputAt = (taskId: string): number | null =>
+    outputActivityShadow?.read(taskId)?.lastOutputAt ?? null;
   const guardedTaskRequeued =
     options.db && onTaskRequeued
       ? createWallClockResumeHandoff({
@@ -1187,7 +1238,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     ...(options.onCommandRejected ? { onCommandRejected: options.onCommandRejected } : {}),
     ...(options.requirementGates ? { requirementGates: options.requirementGates } : {}),
     ...(options.missionCompletionGuard ? { missionCompletionGuard: options.missionCompletionGuard } : {}),
-    ...(options.storage ? { storage: options.storage } : {}),
+    // 影子账包裹后的存储对象（@since task_1798450459820_7）：观测口径见上面的装配注释。
+    ...(storageForService ? { storage: storageForService } : {}),
     ...(options.db && options.dataDir
       ? {
           workerRecords: {
@@ -1785,6 +1837,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       //   （真机 mission_1798403314022_24：判死时 worker 的成果还没提交，只有工作区脏改动）。
       //   读不出来（null）⇒ 不带事实 ⇒ 判据落回既有口径（逐字不变）。
       readDeliveryEnvelope: createWorkspaceDeliveryEnvelopeReader({ dataDir: options.dataDir }),
+      // 泵侧最后输出活动**现查口**（@since task_1798450459820_7 · 判死留痕钉）：
+      //   判死落锤当刻读影子账（影子账与组合根真账观测同一批落库记录 ⇒ 读数一致）。
+      //   无 storage（缺省 / 夹具）⇒ 影子账缺席 ⇒ 读口也不注入 ⇒ 处置文案与现状逐字一致。
+      ...(outputActivityShadow !== null ? { readPumpLastOutputAt } : {}),
       policy: schedule.timeoutDisposition === 'reassign' ? 'reassign' : 'fail',
       logger,
     });
@@ -1854,6 +1910,9 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
           if (!reading.progressed) continue;
           const at = Date.now();
           activityFeed.mark(task.id, at);
+          // 影子账同拍喂食（@since task_1798450459820_7）：工作区真进展也是「泵侧
+          //   输出活动」的证据 —— 与 activityFeed 同一拍、同一时刻，两本账同源推进。
+          outputActivityShadow?.markWorkspaceProgress(task.id, at);
           logger(
             `[workspace-progress] 任务 ${task.id}：工作区有进展（${reading.detail}）—— 活动台账推进`
           );
@@ -2030,6 +2089,17 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
     integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
     lostContactProbe: lostContactProbe === null ? null : { sweep: lostContactProbe.probe.sweep },
+    outputActivityShadow:
+      outputActivityShadow === null
+        ? null
+        : {
+            read: outputActivityShadow.read,
+            observe: outputActivityShadow.observe,
+            ...(lostContactProbe !== null
+              ? { markActivity: lostContactProbe.activityFeed.mark }
+              : {}),
+            markWorkspaceProgress: outputActivityShadow.markWorkspaceProgress,
+          },
     /**
      * 会话结束残留节点句柄（task_1797909300380_12）；未配置（缺省）时为 null。
      * `stopAndReport` 是「IM 可停」的进程内入口 —— 编排 / 修线调用它停一条残留并如实回执。
