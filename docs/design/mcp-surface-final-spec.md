@@ -88,17 +88,49 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
 | stratix_work | claim(characterId)→{taskId,任务全文,baseRef?} / heartbeat / **progress{taskId,text}** / status / complete{summary} / fail{reason} |
 | stratix_task_ask_progress | {taskId, question}——任务 pausedOn=ask；**返回 askId**（copilot 读问句的锚点） |
 
-## 4. CLI 命令树（Agent 零配置通道）
+## 4. CLI 通道：按消费者形态分工（不是 MCP 镜像）
+
+**分工判据：消费者是什么形态，就用什么通道**。MCP 是持久会话协议（工具发现+schema 描述），CLI 是单发进程（退出码+管道）。四个 CLI 不可替代场景：
+
+1. **自举**：worker 领单第一跳。新 worker 被派活时 MCP 配置尚未存在——鸡生蛋问题，领单必须走零配置通道（装二进制+env 发现服务端口即用）；
+2. **脚本化**：cron/CI/自愈脚本里起 MCP 会话很别扭；CLI 一次调用一个进程，退出码可编程（`stratix wait --until done` 阻塞至终态、exit 0/2/3 表意）、可管道组合（`stratix task list --json | jq`）；
+3. **诊断**：服务挂了时排障入口不能依赖它要诊断的东西——doctor 不要求服务在线；
+4. **降级**：未配置 MCP 的临时 Agent（随手开的 claude code 等）用 CLI 获得完整能力面。
+
+| 消费者 | 形态 | 主通道 |
+|---|---|---|
+| 编排 copilot | 持久会话 | MCP（CLI 反模式：主循环不走 CLI，进程冷启动+无工具发现） |
+| worker | 一次性进程 | **CLI 自举层**（MCP work 视图保留为同动词等价面，给 MCP-native worker） |
+| 脚本/cron/CI | 非交互单发 | **CLI 脚本层** |
+| 人类 | — | 看板/飞书（board 只是 shell 里扫板的快捷方式） |
+
+### 4.1 自举层（worker 主通道，omakase 零参数）
 
 ```
-stratix mission create|confirm|status|list|complete|halt|resume|reopen|checkpoint|...
-stratix task pull          # omakase 入口：装二进制→领单→干活（=work.claim）
-stratix task status|output|ask|steer|approve|reject|reopen|retry|verify|hold|...
-stratix pipeline create|advance|query      stratix goal propose|advance|close|link
-stratix session list|get|interrupt|resume  stratix team bootstrap|roster ...
-stratix board               # 人类可读看板摘要（唯一面向人眼的命令）
-stratix serve               # 起服务（gateway+MCP）
+stratix pull              # 领单：env 发现 characterId → work.claim → 打印任务全文+worktree 路径
+stratix progress <text>   # 心跳+进度合一（干活中随手落，失败不阻塞）
+stratix ask <question>    # 提问 → 阻塞等答复（返回 askId；答复到达时进程继续）
+stratix done [--summary]
+stratix fail <reason>
 ```
+
+### 4.2 脚本层（cron/CI/自愈；全部 --json + 退出码契约 0=ok / 2=业务拒绝 / 3=服务不可达）
+
+```
+stratix mission|task|pipeline|goal|session|driver|delivery|governance <动词> ...
+    # 动词表与 MCP 域工具 action 1:1、schema 同源派生；消费者是脚本，编排 Agent 不走这层
+stratix wait <taskId|missionId> [--until <state>] [--timeout <sec>]
+stratix board [--watch]   # 人类可读看板（中文标签）
+```
+
+### 4.3 诊断层（唯一不要求服务在线的入口）
+
+```
+stratix doctor     # 服务进程/端口/DB/MCP 握手/worktree 残留/孤儿会话全链自检
+stratix serve start|stop|status|logs
+```
+
+**单一面纪律**：CLI 不提供 MCP 没有的编排能力（同一动词表防漂移）；新增 CLI 命令同样过 omakase 双证审计。
 
 ## 5. 旧 87 工具映射（处置汇总）
 
@@ -139,7 +171,7 @@ stratix serve               # 起服务（gateway+MCP）
 | S1 | 角色视图机制（tools/list 按 caller 过滤）+ 通用返回体 | stratix 主仓 |
 | S2 | 19 域工具 action 化实现（87 旧实现为内部函数复用；camera 移出） | stratix 主仓 |
 | S3 | 新增能力（§6 必含清单） | stratix 主仓 |
-| S4 | CLI 命令树（bin/stratix.js 全量化） | stratix 主仓 |
+| S4 | CLI 三层（自举/脚本/诊断，§4；bin/stratix.js，动词表由 MCP schema 同源派生） | stratix 主仓 |
 | S5 | 门禁重写（MCP-TOOL-MATRIX/compat 由映射表派生） | stratix 主仓 |
 | S6 | 弱模型选工具实测（qwen 车道） | 评测 |
 | 依赖 | S1→S2→S3/S5 并行→S4/S6 | — |
