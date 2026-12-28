@@ -52,6 +52,8 @@
 
 ### 2.1 状态机
 
+> **⚠️ core 实况差距（2026-12-28 S3a 实测，待 owner 裁决）**：core TaskStatus 实为六态（queued/running/awaiting_approval/completed/failed/cancelled），无 assigned/held/rejected；task-machine 终态铁律拒改写（completed/failed/cancelled 不可逆）；无 reopen 动作、无 halt→held 任务级级联；mission.reopen 实现只认 awaiting_review→running。即本节状态机是**设计语义**，与 core 状态机存在结构性差距。S3a（task_1798442602098_46）按网关层承接假设交付到一半（血缘承接新任务替代原位复活、hold≙awaiting_approval、不立假契约），contract-question 请求扩 core 写范围 45 分钟无回执。**三选项待裁决**：A 动 core 状态机实现设计语义（大手术，动终态铁律）；B 调设计语义适配实况（reopen→血缘新任务等）；C 混合——「复活」作为受控迁移边（新增复活迁移记录链，原终态记录不动，不违真相唯一），其余适配实况。编排者推荐 C。
+
 **mission×task 协作语义**：mission=委托容器（编排者视角），task=执行单元（worker 视角），一对多。五个结合机制：①归属（task.enqueue 必挂 missionId）；②连坐（worker fail ⇒ mission 默认置 cancelled——安全缺省，防烧 token 放大错误；coupleOnFail:false/isolated 可豁免，backlog）；③complete 聚合（mission done 由子任务终态聚合，非失败才可 complete）；④halt/resume 编组级暂停；⑤task 换代不换组（reopen 原位复活 / retry 同组原子承接 WIP，mission 历史完整）。
 
 **级联语义表**（mission 状态变化对子任务的影响）：
