@@ -30,9 +30,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { createCoreMcpHost } from '../context';
+import { MCP_ERROR_CATALOG } from '../envelope';
 import { createMissionLifecycleWriter } from '../hold-writer';
 import { buildToolRegistry } from '../registry';
 import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from '../server';
+import { DOMAIN_ROUTES_BY_TOOL } from '../tools/domain';
 import type { JsonRpcResponse, McpHost, ToolCallResult } from '../types';
 
 /* ────────────────────────── 常量与夹具（照抄 s3-t3-wiring 同款） ────────────────────────── */
@@ -483,5 +485,151 @@ describe('S3 T4 组 6 · goal.close：关单落既有 aborted + close_summary �
     const noGoal = await callDomain(server, 'stratix_goal', 'close', { task_id: 'task_goal' });
     expect(noGoal.isError).toBe(true);
     expect(errorCodeOf(noGoal)).toBe('not_found');
+  });
+});
+
+/* ══════════════════════════ 组 8：goal.attach（发版验收缺口 B · task_1798493815034_10） ══════════════════════════ */
+
+describe('缺口 B · goal.attach：挂 goal → climbing → close 全链（穿真实装配层；判据与 CLI `stratix goal set` 同源）', () => {
+  const ctx = useContext([], [makeTask({ id: 'task_fresh', status: 'running' })]);
+
+  it('① attach：无 goal 任务挂上 goal（v1 / climbing / round 0 / best_score null；max_rounds 缺省 5）', async () => {
+    const server = makeMainFaceServer(makeHost(ctx.get()));
+    const attached = await callDomain(server, 'stratix_goal', 'attach', {
+      task_id: 'task_fresh',
+      text: '  把发版验收缺口 B 收口  ',
+    });
+    expect(attached.isError).toBeFalsy();
+    const data = dataOf(attached);
+    expect(data).toMatchObject({ task_id: 'task_fresh', action: 'attached' });
+    // 缺省面 compact 投影丢 null 键 ⇒ best_score 占位不出现（「没有」与不写等价）；
+    //   起点 bestScore=null 钉在 store 快照断言里（goalViewOf 原样带出，debug 面可取回）。
+    expect(data['goal']).toMatchObject({
+      text: '把发版验收缺口 B 收口',
+      version: 1,
+      phase: 'climbing',
+      max_rounds: 5,
+      round: 0,
+    });
+    // store 快照同步（camelCase 同形）。
+    const storeGoal = (ctx.get().store.getState().tasks ?? []).find((task) => task.id === 'task_fresh')!.goal!;
+    expect(storeGoal).toMatchObject({ text: '把发版验收缺口 B 收口', version: 1, phase: 'climbing', maxRounds: 5, round: 0, bestScore: null });
+    // 任务相位不动（goal.phase 是 goal 自己的字段）。
+    expect((ctx.get().store.getState().tasks ?? []).find((task) => task.id === 'task_fresh')!.status).toBe('running');
+    // max_rounds 显式生效见 ②；越上界的 999 在 schema 门（maximum:50）先被拦 —— 经典 invalid_arguments
+    // 不在 v3 五码映射表内 ⇒ 原样透传（经典信封 error.code），这正是「域面逐 action 门 = 旧工具门」的实证。
+    const capped = await callDomain(server, 'stratix_goal', 'attach', {
+      task_id: 'task_fresh',
+      text: '还没挂上就会先被 already_climbing 拒，这条不成立',
+      max_rounds: 999,
+    });
+    expect(capped.isError).toBe(true);
+    expect(legacyErrorCodeOf(capped)).toBe('invalid_arguments');
+  });
+
+  it('② attach 全链：挂 goal → stratix_goal close → aborted + close_summary + 轨迹行 score=0 → propose/advance 被既有闸拒 → 重挂（终态是新一轮起点）', async () => {
+    const server = makeMainFaceServer(makeHost(ctx.get()));
+    // 挂（max_rounds=2 显式生效）。
+    const attached = await callDomain(server, 'stratix_goal', 'attach', {
+      task_id: 'task_fresh',
+      text: '全链爬一轮再关',
+      max_rounds: 2,
+    });
+    expect(attached.isError).toBeFalsy();
+    expect(dataOf(attached)['goal']).toMatchObject({ version: 1, phase: 'climbing', max_rounds: 2 });
+    // v3 具名主键桥接：goal.attach → taskId。
+    expect(dataOf(attached)['taskId']).toBe('task_fresh');
+    expect(String(dataOf(attached)['state'])).toBe('climbing');
+    // close：aborted + 归档。
+    const closed = await callDomain(server, 'stratix_goal', 'close', { task_id: 'task_fresh', summary: '换目标重爬' });
+    expect(closed.isError).toBeFalsy();
+    expect(dataOf(closed)['goal']).toMatchObject({ phase: 'aborted', close_summary: '换目标重爬' });
+    // 轨迹行落盘（score=0 / accepted=false）—— appendTrail 是 fire-and-forget ⇒ 轮询等它落。
+    const trailFile = path.join(ctx.get().dataDir, 'task-artifacts', 'task_fresh', 'goal-trail.jsonl');
+    let lines: string[] = [];
+    for (let waited = 0; waited < 2_000; waited += 25) {
+      lines = fs.existsSync(trailFile)
+        ? fs.readFileSync(trailFile, 'utf8').split('\n').filter((line) => line.trim().length > 0)
+        : [];
+      if (lines.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(lines.length).toBeGreaterThan(0);
+    expect(JSON.parse(lines[lines.length - 1]!) as Structured).toMatchObject({
+      round: 0,
+      goalVersion: 1,
+      score: 0,
+      accepted: false,
+      verdict: '换目标重爬',
+    });
+    // close 后 propose / advance 全被 goal_not_climbing 拒（既有闸，零改动生效）。
+    const propose = await callServer(server, 'stratix_goal_propose', { task_id: 'task_fresh', proposed_text: '换个方向' });
+    expect(propose.isError).toBe(true);
+    expect(legacyErrorCodeOf(propose)).toBe('goal_not_climbing');
+    const gatesFile = path.join(ctx.get().dataDir, 'gates.json');
+    fs.writeFileSync(gatesFile, JSON.stringify({ passed: true }), 'utf8');
+    const advance = await callServer(server, 'stratix_goal_advance', { task_id: 'task_fresh', gate_result_ref: gatesFile });
+    expect(advance.isError).toBe(true);
+    expect(legacyErrorCodeOf(advance)).toBe('goal_not_climbing');
+    // 终态 goal（aborted）是新一轮爬山的合法起点：重挂回 v1 / climbing（round / bestScore 清零重来）。
+    const reattached = await callDomain(server, 'stratix_goal', 'attach', {
+      task_id: 'task_fresh',
+      text: '重新出发的方向',
+      max_rounds: 3,
+    });
+    expect(reattached.isError).toBeFalsy();
+    // compact 丢 null 键：best_score 占位不出现（起点清零钉在 goal.round=0 与 version=1）。
+    expect(dataOf(reattached)['goal']).toMatchObject({
+      text: '重新出发的方向',
+      version: 1,
+      phase: 'climbing',
+      max_rounds: 3,
+      round: 0,
+    });
+  });
+
+  it('③ 拒绝显式化：climbing 再 attach 是 illegal_transition；不存在的任务 → not_found；无 goal 任务 close 仍 not_found', async () => {
+    const server = makeMainFaceServer(makeHost(ctx.get()));
+    // 本 describe 每个用例都是新夹具（useContext 的 beforeEach/afterEach）—— task_fresh 起步无 goal：
+    //   先挂一条，再对 climbing 的 goal 再 attach，钉「不偷偷覆盖爬到一半的目标」。
+    const first = await callDomain(server, 'stratix_goal', 'attach', { task_id: 'task_fresh', text: '重新出发的方向' });
+    expect(first.isError).toBeFalsy();
+    const again = await callDomain(server, 'stratix_goal', 'attach', {
+      task_id: 'task_fresh',
+      text: '想偷偷覆盖',
+    });
+    expect(again.isError).toBe(true);
+    expect(errorCodeOf(again)).toBe('invalid_transition');
+    const details = dataOf(again)['details'] as Structured | undefined;
+    // v3 失败信封只带五码 + message + 附件通道，不透传 details ⇒ 完整 details 断言走经典面（见 ④）。
+    expect(details).toBeUndefined();
+    // 既有 goal 未被覆盖。
+    expect((ctx.get().store.getState().tasks ?? []).find((task) => task.id === 'task_fresh')!.goal!.text).toBe('重新出发的方向');
+    // 不存在的任务 → not_found（v3 五码投影；经典信封同码 goal_not_found）。
+    const missing = await callDomain(server, 'stratix_goal', 'attach', { task_id: 'task_ghost', text: '没有这条任务' });
+    expect(missing.isError).toBe(true);
+    expect(errorCodeOf(missing)).toBe('not_found');
+    // 无 goal 任务 close 仍 not_found（缺口 B 前的既有闸逐字不动）。
+    ctx.get().store.setState((state) => ({
+      ...state,
+      tasks: (state.tasks ?? []).map((task) => (task.id === 'task_fresh' ? { ...task, goal: undefined } : task)),
+    }));
+    const noGoalClose = await callDomain(server, 'stratix_goal', 'close', { task_id: 'task_fresh' });
+    expect(noGoalClose.isError).toBe(true);
+    expect(errorCodeOf(noGoalClose)).toBe('not_found');
+  });
+
+  it('④ 文本门：空白文本 schema 门先拦（invalid_arguments，经典信封同码透传）；errors 声明全在附录 A 目录', async () => {
+    const server = makeMainFaceServer(makeHost(ctx.get()));
+    const blank = await callDomain(server, 'stratix_goal', 'attach', { task_id: 'task_fresh', text: '   ' });
+    expect(blank.isError).toBe(true);
+    // 经典 invalid_arguments 不在 v3 五码映射表 ⇒ 原样透传（经典信封 error.code）。
+    expect(legacyErrorCodeOf(blank)).toBe('invalid_arguments');
+    // 本件声明的错误码必须都在附录 A 目录（悬空的码 = 客户端查不到元数据）。
+    const tool = DOMAIN_ROUTES_BY_TOOL['stratix_goal']['attach'];
+    expect(tool).toBeDefined();
+    expect(tool?.domain).toBe('goal');
+    expect(tool?.verb).toBe('attach');
+    for (const code of tool?.errors ?? []) expect(MCP_ERROR_CATALOG[code]).toBeDefined();
   });
 });

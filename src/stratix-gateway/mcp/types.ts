@@ -1854,11 +1854,13 @@ export interface McpHost {
 /**
  * goal 服务暴露给 MCP 层的最小面（SAC E15）：结构上就是 app 层 GoalService 的只读子集
  * （describeGoal / proposeGoal / advanceGoal）+ closeGoal（@since task_1798476695694_22 ·
- * S3 T4 §6 组 6 goal.close）—— 用 Pick 保持单一事实源，工具层拿不到多余口。
+ * S3 T4 §6 组 6 goal.close）+ attachGoal（@since task_1798493815034_10 · 发版验收缺口 B ·
+ * goal.attach —— 挂 goal 的工具面入口，判据与 CLI `stratix goal set` 同源）——
+ * 用 Pick 保持单一事实源，工具层拿不到多余口。
  */
 export type GoalMcpPort = Pick<
   GoalService,
-  'describeGoal' | 'proposeGoal' | 'advanceGoal' | 'closeGoal'
+  'describeGoal' | 'proposeGoal' | 'advanceGoal' | 'closeGoal' | 'attachGoal'
 >;
 
 /**

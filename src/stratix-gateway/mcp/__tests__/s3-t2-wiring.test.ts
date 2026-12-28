@@ -402,7 +402,8 @@ describe('S3 T2 组 6 · goal.link + goal.get 联动读回（真 goal 服务 + �
     // goal 域枚举：link 进、close 不进（不立假相位）。
     const tools = await listTools(server);
     const action = (((tools.find((tool) => tool.name === 'stratix_goal')?.inputSchema['properties'] as Structured)['action']) as { enum: readonly string[] }).enum;
-    expect(action).toEqual(['propose', 'advance', 'get', 'link', 'close']);
+    // task_1798493815034_10（发版验收缺口 B）：attach 进枚举（挂 goal 的工具面入口）—— T2 时点后的既有钉同步。
+    expect(action).toEqual(['propose', 'advance', 'get', 'link', 'close', 'attach']);
   });
 
   it('拒收面：goal 不在任务上 → goal_not_found；编组不在册 → mission_not_found；无落盘目录 → internal_error 且不绑（零台账行）', async () => {
