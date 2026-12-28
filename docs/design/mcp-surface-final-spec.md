@@ -19,9 +19,9 @@
 
 | 角色 | 实例 | 通道 | MCP 视图 |
 |---|---|---|---|
-| 编排者 copilot | 副驾/自动驾驶父会话 | MCP | 编排视图（本文 §2，约 20 工具） |
-| 执行 worker | 垒青/试墨/执矩/照野/试锋/dsh | MCP | 运行时视图（§3，2 工具 + 域选配） |
-| 域工种 | 截图评审等 | MCP | +`stratix_camera` |
+| 编排者 copilot | 副驾/自动驾驶父会话 | MCP | 编排视图（本文 §2，约 19 工具） |
+| 执行 worker | 垒青/试墨/执矩/照野/试锋/dsh | MCP | 运行时视图（§3，2 工具） |
+| 域工种 | —— | —— | 无域选配（camera 为 world UI 遗留面，不进主仓面，见 §5） |
 | Shell-only agent | 任意 | CLI | §4 命令树 |
 | 人类 | owner | 看板/飞书 | —— |
 
@@ -45,7 +45,7 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
       或 task.enqueue{isolated?:true}）；连坐发生时 fail 返回体附 collateral:{missionId,from:taskId}
 ```
 
-### 2.2 域工具清单（20）
+### 2.2 域工具清单（19）
 
 | 工具 | action 集 | 本轮新增能力（来自缺口访谈） |
 |---|---|---|
@@ -66,7 +66,6 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
 | **stratix_ledger** | usage_list{filter{missionId?,characterId?,**taskId?**,since?,until?}} / reconcile_report{scope?} | taskId 过滤（三家共识 G6/G8/G13） |
 | **stratix_governance** | review_submit{taskId,verdict(pass/fail),notes} / escalate_report{level,text,taskId?,missionId?}→escalateId / **escalate_get{escalateId}→{state:open/acknowledged/answered,answer?,decidedBy?}** / **escalate_wait{escalateId,timeoutSec}→answered 或 timeout** / eval_confirm{evalId} | escalate 闭环（G2 四家共识） |
 | **stratix_vision** | describe{imagePath,question,model?} | |
-| **stratix_camera** [域工种] | enter_overview/exit_overview/center{x,y}/focus_unit{unitId} | |
 | **stratix_world** [域工种] | snapshot{filters} | |
 | **stratix_label** | define{name,appliesTo} | |
 
@@ -87,7 +86,6 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
 |---|---|
 | stratix_work | claim(characterId)→{taskId,任务全文,baseRef?} / heartbeat / **progress{taskId,text}** / status / complete{summary} / fail{reason} |
 | stratix_task_ask_progress | {taskId, question}——任务 pausedOn=ask；**返回 askId**（copilot 读问句的锚点） |
-| 域选配 | stratix_camera（截图评审工种） |
 
 ## 4. CLI 命令树（Agent 零配置通道）
 
@@ -105,7 +103,7 @@ stratix serve               # 起服务（gateway+MCP）
 
 - **52 个** → 域工具 action（§2.2 全覆盖，映射表逐条对账由映射文件派生）；
 - **14 个** worker 运行时动词 → `stratix_work` + ask_progress；
-- **9 个** camera/character/world 域 → camera 保留（域工种）、character→team.roster、world_snapshot→field.battlefield_snapshot（改名 battlefield 消除与 stratix-world 仓撞名）；
+- **9 个** camera/character/world 域 → character→team.roster（名册编排）、world_snapshot→field.battlefield_snapshot（态势查询，改名消除与 stratix-world 仓撞名）；**camera（enter_overview/exit_overview/center/focus_unit）= world UI 相机控制的遗留面，不是编排能力也不属于任何域工种——移出主仓 MCP 面（20→19），随订阅机制归 world 侧：主仓不依赖 world，未来若需 agent 控制世界画布，由 stratix-world 仓自行暴露扩展点/插件，主仓有则消费无则跳过**；
 - **12 个** REST 内部化：label_define、eval_confirm、delivery 内部结算、审计 ledger 写面等（Agent 不需要）；
 - 零功能删除。
 
@@ -138,7 +136,7 @@ stratix serve               # 起服务（gateway+MCP）
 | 单 | 内容 | 仓 |
 |---|---|---|
 | S1 | 角色视图机制（tools/list 按 caller 过滤）+ 通用返回体 | stratix 主仓 |
-| S2 | 20 域工具 action 化实现（87 旧实现为内部函数复用） | stratix 主仓 |
+| S2 | 19 域工具 action 化实现（87 旧实现为内部函数复用；camera 移出） | stratix 主仓 |
 | S3 | 新增能力（§6 必含清单） | stratix 主仓 |
 | S4 | CLI 命令树（bin/stratix.js 全量化） | stratix 主仓 |
 | S5 | 门禁重写（MCP-TOOL-MATRIX/compat 由映射表派生） | stratix 主仓 |

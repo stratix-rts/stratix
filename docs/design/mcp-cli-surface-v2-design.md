@@ -67,6 +67,7 @@
 | W1 | `stratix_work` | claim/heartbeat/status(self)/complete/fail | task_claim/task_heartbeat/task_status(self)/task_complete/task_fail |
 | W2 | `stratix_task_ask_progress` | ——（语义独立：暂停+向 owner 提问，保留独立工具） | task_ask_progress |
 | W3 | 域选配（仅截图评审工种发放）：`stratix_camera`（enter_overview/exit_overview/center/focus_unit——战场取景动作） | 各自 action | camera_* 4（唯一真域工具）|
+<!-- 2026-12-28 更新：owner 指正，camera 系 world UI 相机控制遗留面，与截图评审无关；最终版已将其移出主仓 MCP 面（87→19），归 world 侧订阅扩展。见 mcp-surface-final-spec.md §5 -->
 
 Worker 视图标准发放 = **2 个**；域工种 +最多 3 个。**worker 不再看到任何编排工具（最小权限修复）。**
 
