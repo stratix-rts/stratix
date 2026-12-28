@@ -32,7 +32,7 @@
 - **写返回体**：`{ ok:true, id, state, ...具名字段 }`；具名字段并列标注（如 mission.create → `{ok, missionId, state}`，task.enqueue → `{ok, taskId, state}`）。**禁止只用泛型 id**；
 - **错误体**：`{ ok:false, code, message, ...上下文 }`——`lane_busy` 附 `holder:{characterId, taskId?}`；`mission.complete` 前置不满足附 `blockingTasks:[{taskId,state}]`；`pipeline.advance` 被拒附 `blockedBy:[...]`；
 - **幂等**：写操作同参幂等；支持 `idempotencyKey?` 显式去重（G20）；
-- **枚举表**：priority P0-P3；task.state = pending/assigned/running/held/done/failed/rejected/cancelled（failed/held 可恢复，done/done 系终态）；mission.state = pending/running/halted/done/cancelled；character.state = idle/claimed/running；verdict = pass/fail；escalate.level = owner/ops。
+- **枚举表**：priority P0-P3；task.state = pending/assigned/running/held/done/failed/rejected/cancelled（**done 唯一不可逆终态**；failed/rejected/cancelled 可 reopen→pending；held 可 resume 回原态）；mission.state = pending/running/halted/done/cancelled（done/cancelled 可 reopen）；character.state = idle/claimed/running；verdict = pass/fail；escalate.level = owner/ops。
 
 ### 2.1 状态机
 
