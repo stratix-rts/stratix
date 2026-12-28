@@ -70,7 +70,7 @@ scripts/stratix-dispatch.py assign \
 
 | 现象 | 看哪里 |
 |---|---|
-| 派单被拒「写范围…是代码面」 | 写范围里有清单列到的路径：改派 `target_repo=server|world` 或移出该路径 |
+| 派单被拒「写范围…是代码面」 | 写范围里有清单列到的路径：改派 `target_repo=server` / `world` 或移出该路径 |
 | 交付 `merged` 但 master 没动 | 预期行为 —— 并回的是 `docs/product-atlas`；回执 `scene` 是实际合并根 |
 | 血统仍判 unmerged | 血统按**远端**基线 `origin/docs/product-atlas` 判：本地领先远端时不算并回 |
 | `failed`：docs 检出未配置（`STRATIX_DOCS_PATH`） | 设 env 指向 `docs/product-atlas` 检出并重启服务；或人工 `git merge --no-ff` |
