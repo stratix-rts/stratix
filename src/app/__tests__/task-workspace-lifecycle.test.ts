@@ -35,14 +35,10 @@ const characters: CharacterView[] = ['ch-1', 'ch-2'].map((id) => ({
 const temps: string[] = [];
 const stops: Array<() => void> = [];
 let idSeq = 0;
-// —— world 路径 env 卫生（@since task_1798158934073_6）——
-//   lifecycle prepare 按**门禁同一把尺**解析 STRATIX_WORLD_PATH（命中 ⇒ executionEnvironment
-//   多带一个 worldPath 键）；本套件全部断言假定的是「解析不中」的形状 ⇒ 显式摘掉宿主残留值，
-//   断言才不随开发机配置漂移（先例：delivery-gate-world-path.test.ts 对 env 的显式注入同理）。
-const hostWorldPath = process.env.STRATIX_WORLD_PATH;
-beforeEach(() => {
-  delete process.env.STRATIX_WORLD_PATH;
-});
+// —— world 路径（@since task_1798158934073_6；订阅形态 @since task_1798448643902_1）——
+//   lifecycle prepare 按**门禁同一把尺**读 world 发布的 manifest（命中 ⇒ executionEnvironment
+//   多带一个 worldPath 键）；本套件的 dataDir 是空临时目录 ⇒ 两个槽都无 manifest ⇒ 全部断言
+//   天然是「解析不中」的形状。解析器已不读宿主 env ⇒ 不再需要摘 env（2026-12-28 的环境守卫由此拆除）。
 
 async function tempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -155,7 +151,6 @@ function deferred(): { promise: Promise<void>; release: () => void } {
 }
 
 afterEach(async () => {
-  if (hostWorldPath !== undefined) process.env.STRATIX_WORLD_PATH = hostWorldPath;
   stops.splice(0).forEach((stop) => stop());
   resetBus();
   await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));

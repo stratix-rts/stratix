@@ -102,6 +102,8 @@ async function makeFixtureRepo(options: FixtureOptions = {}): Promise<FixtureRep
     ].join('\n'));
     await fs.symlink(path.join(REPO_ROOT, 'node_modules'), path.join(root, 'node_modules'), 'dir');
   }
+  // 与真仓同款：`.stratix/` 不入库（manifest 落在那里不进改动清单 ⇒ 不触发写范围越界）。
+  await fs.writeFile(path.join(root, '.gitignore'), '.stratix/\n', 'utf8');
   git(root, ['add', '-A']);
   git(root, ['commit', '-m', 'base']);
   const baseCommit = git(root, ['rev-parse', 'HEAD']);
@@ -117,10 +119,25 @@ async function destroyFixtureRepo(root: string): Promise<void> {
   await fs.rm(root, { recursive: true, force: true });
 }
 
-/** 造一个 world 仓（有 `src/hud` 标记层 ⇒ 算命中；判据与 world-path.ts 同一把尺）。 */
-async function makeWorldRepo(): Promise<string> {
+/** 造一个 world 仓（有 `src/hud` 标记层 ⇒ 算命中；判据与 world-path.ts 同一把尺），
+ *  并按订阅契约（docs/design/world-subscription-contract.md §2 ②）往夹具检出根的开发期槽
+ *  `<fixtureRoot>/.stratix/world-manifest.json` 发布一份 manifest —— world 路径只从这里来，不走宿主 env。 */
+async function makeWorldRepo(fixtureRoot: string): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-verification-env-world-'));
   await fs.mkdir(path.join(dir, 'src', 'hud'), { recursive: true });
+  await fs.mkdir(path.join(fixtureRoot, '.stratix'), { recursive: true });
+  await fs.writeFile(
+    path.join(fixtureRoot, '.stratix', 'world-manifest.json'),
+    JSON.stringify({
+      schema: 'stratix.world-manifest/v1',
+      publishedAt: '2026-12-28T09:00:00.000Z',
+      build: { commit: 'c0ffee', fingerprint: 'a'.repeat(64), builtAt: '2026-12-28T08:59:30.000Z' },
+      health: 'ok',
+      world: { root: dir },
+      artifacts: [{ kind: 'source-tree', path: dir, status: 'ok' }],
+    }),
+    'utf8',
+  );
   return dir;
 }
 
@@ -146,7 +163,7 @@ async function runReview(
   });
 }
 
-/** 只带 PATH 的宿主 env（不带 STRATIX_WORLD_PATH ⇒ 模拟「world 仓不可达」那一档）。 */
+/** 只带 PATH 的宿主 env。world 路径**不从宿主 env 来**（订阅契约）：有 manifest 就注入，没有 = 「world 不可达」那一档。 */
 function hostEnvWithoutWorld(): Record<string, string | undefined> {
   return { PATH: process.env.PATH };
 }
@@ -154,7 +171,7 @@ function hostEnvWithoutWorld(): Record<string, string | undefined> {
 describe('验收环境自持（G2 交付门禁）', () => {
   it('① 环境齐备 ⇒ 放行，且 world 路径注入进命令 env（与门禁管线同一把尺）', async () => {
     const fixture = await makeFixtureRepo({ worldFaceReady: true });
-    const worldRepo = await makeWorldRepo();
+    const worldRepo = await makeWorldRepo(fixture.root);
     try {
       const review = await runReview(
         fixture,
@@ -164,7 +181,7 @@ describe('验收环境自持（G2 交付门禁）', () => {
           verificationCommands: ['node -e "process.exit(process.env.STRATIX_WORLD_PATH ? 0 : 3)"'],
         },
         'task_1798239073346_14_env_ready',
-        { PATH: process.env.PATH, STRATIX_WORLD_PATH: worldRepo },
+        hostEnvWithoutWorld(),
       );
 
       expect(review.status).toBe('passed');
@@ -212,7 +229,7 @@ describe('验收环境自持（G2 交付门禁）', () => {
 
   it('③ 环境齐备但命令真错 ⇒ 仍判红 verification_failed（红线零放宽，无任何豁免表）', async () => {
     const fixture = await makeFixtureRepo({ worldFaceReady: true });
-    const worldRepo = await makeWorldRepo();
+    const worldRepo = await makeWorldRepo(fixture.root);
     try {
       const review = await runReview(
         fixture,
@@ -221,7 +238,7 @@ describe('验收环境自持（G2 交付门禁）', () => {
           verificationCommands: ['node -e "process.exit(7)"'],
         },
         'task_1798239073346_14_real_error',
-        { PATH: process.env.PATH, STRATIX_WORLD_PATH: worldRepo },
+        hostEnvWithoutWorld(),
       );
 
       expect(review.status).toBe('failed');
@@ -254,7 +271,7 @@ describe('验收环境自持（G2 交付门禁）', () => {
 
   it('A2：追加扫（类型耦合扫）与合同命令逐字同源（同一份 env ⇒ world 路径也在位）', async () => {
     const fixture = await makeFixtureRepo({ worldFaceReady: true, withJest: true });
-    const worldRepo = await makeWorldRepo();
+    const worldRepo = await makeWorldRepo(fixture.root);
     try {
       // 被追加的套件自己断言 world 路径在位：追加扫的 env 少注入一次 ⇒ 这个套件红
       //   ⇒ 追加扫命令红 ⇒ 门禁红 ⇒ 用例立刻炸。
@@ -291,7 +308,7 @@ describe('验收环境自持（G2 交付门禁）', () => {
           verificationCommands: ['node -e "process.exit(0)"'],
         },
         'task_1798239073346_14_sweep_same_env',
-        { PATH: process.env.PATH, STRATIX_WORLD_PATH: worldRepo },
+        hostEnvWithoutWorld(),
         180_000,
       );
 

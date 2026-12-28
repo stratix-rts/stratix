@@ -29,15 +29,14 @@
  *   非 Linux 没有 bwrap/PID namespace，记录可见降级说明后直接执行；证据中的 wrapper 如实记 unavailable。
  *   开关：`STRATIX_SANDBOX_RO=1` 缺省开；`=0` 回退旧形态（沙箱外 + 全量 env）。
  *
- * ============ 门禁 env 的 world 路径自持（STRATIX_WORLD_PATH）============
- *   门禁跑的是 worker 写的代码，而 worker 的工作区（task-workspaces/<id>/worktree）与
- *   **检出根**（sourceRoot）是兄弟目录 ⇒ sync-dev-fallback 的回退链（env → <仓>/stratix-world
- *   → <仓父目录>/stratix-world）在任务工区里常常三层全空 ⇒ 门禁的 typecheck 前置必红、
- *   任务被冤死（实测 task_1797781201079_33）。合同只能逐条内联 `STRATIX_WORLD_PATH=`，
- *   内联最容易漏 ⇒ 改成**门禁执行口自持**：buildGateEnv 解析 world 路径并注入 requestEnv
- *   （键名与现行内联口径一致）。显式配置（<dataDir>/gate-world.json）优先、可覆盖也可关闭；
- *   否则按 env → <仓>/stratix-world → <仓父目录>/stratix-world 探测，命中才注入。
- *   **不命中就不注入** —— 门禁 env 与今天逐字一致，不掩盖真红。
+ * ============ 门禁 env 的 world 路径自持（订阅消费 · 契约 docs/design/world-subscription-contract.md）============
+ *   门禁跑的是 worker 写的代码，而 worker 的工作区（task-workspaces/<id>/worktree）里没有 World 面
+ *   ⇒ typecheck 前置必红、任务被冤死（实测 task_1797781201079_33）。合同逐条内联
+ *   `STRATIX_WORLD_PATH=` 最容易漏 ⇒ 改成**门禁执行口自持**：buildGateEnv 解析 world 路径并注入
+ *   命令 env（契约传递键，键名沿用）。**值来源 = world 发布的 manifest**（服务不依赖 world、
+ *   world 依赖服务，owner 2026-12-28）：显式配置（<dataDir>/gate-world.json）优先、可覆盖也可关闭；
+ *   否则读 `<dataDir>/.stratix/world-manifest.json` → `<任务工作区|检出根>/.stratix/…`，命中才注入。
+ *   **不读宿主 env、不探邻居目录；没有 manifest 就不注入** —— 落「world 不可达」档，不掩盖真红。
  *
  * ============ 门禁内存预算（A / B / C · @since task_1798080294260_21）============
  *   根因（reports/ops/2026-12-23-worker-gate-node-oom.md）：Node 按**整机内存**自估 V8 堆上限
@@ -435,7 +434,9 @@ import {
  */
 const WORLD_CONFIG_FILE = 'gate-world.json';
 
-/** world 路径的注入项（命中才有；显式关闭时是空对象）。 */
+/** world 路径的注入项（命中才有；显式关闭时是空对象）。
+ *  **契约消费点**（docs/design/world-subscription-contract.md §5/§6）：值来自 world 发布的 manifest，
+ *  不读宿主 env；这里是服务 → 脚本的契约传递键（sync-dev-fallback 这类 npm pre-hook 收不了 argv）。 */
 function worldPathEnv(options: GateWorldPathOptions): Record<string, string> {
   const resolved = resolveGateWorldPath(options);
   return resolved === null ? {} : { [WORLD_PATH_ENV_VAR]: resolved };
@@ -453,9 +454,9 @@ export interface GateCommandRunnerOptions {
   readonly logger?: (line: string) => void;
   /** 平台覆盖（测试用；缺省取当前进程平台）。 */
   readonly platform?: NodeJS.Platform;
-  /** world 仓路径的显式配置（覆盖 / 关闭）；缺省按回退链探测（见 resolveGateWorldPath）。 */
+  /** world 仓路径的显式配置（覆盖 / 关闭）；缺省读 world manifest（见 resolveGateWorldPath）。 */
   readonly worldPath?: string | null;
-  /** 回退链探测用的仓根候选（任务工作区目录 / 检出根）；缺省没有仓根 ⇒ 只探 env。 */
+  /** manifest 开发期槽的基目录候选（任务工作区目录 / 检出根）；缺省只探运行时槽 `<dataDir>/.stratix/`。 */
   readonly repoRoots?: readonly string[];
   /**
    * 内存预算方案（A/B 的注入值来源）；缺省 = 保守缺省档（heavy 2048MB / light 1024MB）。
@@ -487,9 +488,17 @@ function buildGateEnv(
   // TMPDIR 钉 `<dataDir>/tmp`：它必定在可写白名单里（白名单缺省就含它），
   //   跟宿主那个不一定在白名单里的 TMPDIR 走 ⇒ 命令写临时文件会撞只读根。
   env.TMPDIR = path.join(options.dataDir, 'tmp');
-  // world 路径自持：命中才注入（不命中 ⇒ env 与今天逐字一致，不掩盖真红）；
-  //   命令自带的 requestEnv 后写 ⇒ 逐命令显式给的 STRATIX_WORLD_PATH 更优先。
-  Object.assign(env, worldPathEnv(options));
+  // world 路径自持（订阅消费）：命中才注入（不命中 ⇒ env 与今天逐字一致，不掩盖真红）；
+  //   命令自带的 requestEnv 后写 ⇒ 逐命令显式给的契约传递键更优先。
+  Object.assign(
+    env,
+    worldPathEnv({
+      dataDir: options.dataDir,
+      repoRoots: options.repoRoots,
+      worldPath: options.worldPath,
+      ...(options.logger ? { logger: options.logger } : {}),
+    }),
+  );
   for (const [key, value] of Object.entries(requestEnv ?? {})) env[key] = value;
   // 堆预算最后写 ⇒ 命令自带的 NODE_OPTIONS 顶不掉预算（旗标由 mergeNodeOptions 合并过）。
   env.NODE_OPTIONS = nodeOptions;
@@ -832,14 +841,14 @@ export async function runDeliveryGatePipeline(
   await fs.mkdir(gateTmpDir, { recursive: true });
   const changedFilesPath = path.join(gatesDirectory, `changed-files-r${attempt}-${runIndex}.txt`);
   await fs.writeFile(changedFilesPath, `${changedFiles.join('\n')}\n`, 'utf8');
-  // ---- world 路径自持（门禁 env 自己带 STRATIX_WORLD_PATH，不靠合同逐条内联）----
-  //   显式配置（<dataDir>/gate-world.json）优先；否则按 env → <仓>/stratix-world →
-  //   <仓父目录>/stratix-world 探测。仓根候选 = 任务工作区目录 + 检出根（sourceRoot）：
-  //   任务工作区是检出根的**兄弟**（task-workspaces/<id>/worktree），world 仓通常挨着
-  //   **检出根**（<检出根父目录>/stratix-world）⇒ 两组仓根都要探，否则在任务工区里永远探不到。
+  // ---- world 路径自持（订阅消费，契约 docs/design/world-subscription-contract.md §5）----
+  //   显式配置（<dataDir>/gate-world.json）优先；否则读 world 发布的 manifest（运行时槽
+  //   <dataDir>/.stratix/world-manifest.json → 开发期槽 <任务工作区|检出根>/.stratix/…）。
+  //   **不读宿主 env、不探邻居目录**（owner 2026-12-28：服务不依赖 world）。
+  //   没有 manifest ⇒ 不注入（「world 不可达」档），证据 worldPath=null，不掩盖真红。
   const worldConfig = await loadWorldConfig(dataDir, logger);
   const worldOptions: GateWorldPathOptions = {
-    ...(input.env !== undefined ? { env: input.env } : {}),
+    dataDir,
     ...(worldConfig !== undefined ? { worldPath: worldConfig } : {}),
     repoRoots: [entry.directory, entry.sourceRoot],
   };
@@ -954,7 +963,7 @@ export async function runDeliveryGatePipeline(
       SAC_TASK_ID: task.id,
       SAC_CHANGED_FILES_FILE: changedFilesPath,
     },
-    // world 路径注入结果（null = 没命中，门禁 env 与今天逐字一致）。
+    // world 路径注入结果（null = 无可消费 manifest，门禁 env 与今天逐字一致）。
     worldPath: resolvedWorldPath,
     // 内存预算与失败分类（A/B/C 的可核查面；诊断增强 E 的落点之一）。
     memory: {

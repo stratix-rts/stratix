@@ -1,51 +1,56 @@
 /**
- * world 仓路径解析的**单一事实源**（@since task_1798158934073_6）。
+ * world 仓路径解析的**单一事实源**（@since task_1798158934073_6；订阅形态 @since task_1798448643902_1）。
  *
- * ============ why 抽这个模块 ============
- *   门禁侧（delivery-gate-service 的「门禁 env 自持」）早已在按
- *   `env → <仓>/stratix-world → <仓父目录>/stratix-world`（判据 = `src/hud` 在不在）解析
- *   STRATIX_WORLD_PATH 并注入门禁命令 env；本单要给 **worker 会话进程**注入同一个变量。
- *   两处必须用**同一把尺、同一解析源**——再抄一份字面量，明天两边口径必然漂移。
- *
- *   why 不直接从 delivery-gate-service import：那个文件 import 了 task-workspace-lifecycle-node，
- *   而 lifecycle-node 恰恰是 worker 侧的注入实现方 ⇒ 反向 import 成环。抽成叶子模块
- *   （只依赖 fs / path，零仓内依赖）⇒ 门禁与 worker 各自从这里拿同一份实现，无环。
- *
- * ============ 解析口径（与门禁现行为逐字一致，从 delivery-gate-service 搬迁而来）============
+ * ============ 口径（契约 docs/design/world-subscription-contract.md §5）============
+ *   服务不依赖 world、world 依赖服务（owner 2026-12-28）：主仓**不探 world 仓、不读宿主 env**，
+ *   只读 world 发布到约定位置的 manifest（./world-manifest.ts）——
  *   ① 显式配置优先：`worldPath` 非空字符串 = 覆盖（**不探测、也不校验存在** —— 路径写错时
- *      照实红，不拿别的仓顶替）；null / 空串 = 关闭（即便回退链命中也不注入）；
- *   ② 否则按 env → `<仓>/stratix-world` → `<仓父目录>/stratix-world` 顺序探测
- *      （对每个仓根候选依次探两处），命中（是 world 仓，见 {@link isWorldRepo}）即返回；
- *   ③ 探测不中 ⇒ 返回 null ⇒ 调用方不注入 ⇒ env 与今天逐字一致（零回退、不掩盖真红）。
+ *      照实红，不拿别的仓顶替）；null / 空串 = 关闭（即便 manifest 在也不消费）；
+ *   ② 否则按序查槽读 manifest（`<dataDir>/.stratix/world-manifest.json` → `<repoRoot>/.stratix/…`），
+ *      第一份合法的 manifest 胜出，取其 `world.root`，并按 `src/hud` 标记层再核一遍；
+ *   ③ 没有可消费的 manifest / 标记层不在 ⇒ 返回 null ⇒ 调用方「跳过」（= 「world 不可达」档）。
  *
- * 同一把尺旁证：`scripts/sync-dev-fallback.mjs` 的 `resolveWorldRoot` 判的也是
- *   `src/hud` 在不在 + 同一条回退链。
+ * ============ 旧形态（env reach-in）已拆除 ============
+ *   过去这里是 `env STRATIX_WORLD_PATH → <仓>/stratix-world → <仓父目录>/stratix-world`：
+ *   服务自己去邻居目录找 world 仓、靠宿主 env 指路 —— shell 没设 env 守卫就红（2026-12-28 实证）。
+ *   `{@link WORLD_PATH_ENV_VAR}` 现在**只是服务 → 脚本的契约传递键**（契约 §6）：服务只写不读。
+ *
+ * ============ 为什么叶子模块、零仓内依赖（门禁与 worker 共用）============
+ *   门禁侧（delivery-gate-service 的「门禁 env 自持」）与 worker 侧（task-workspace-lifecycle-node
+ *   经任务执行环境注入）必须用**同一把尺、同一解析源**；而 delivery-gate-service import 了
+ *   lifecycle-node ⇒ 不能反向 import。这里只依赖 fs / path + ./world-manifest（同为叶子）⇒ 无环。
  */
 
 import { existsSync, statSync } from 'fs';
 import * as path from 'path';
 
-/** world 仓路径的环境变量键名（**键名与现行内联口径一致**）：合同里手写的
- *   `STRATIX_WORLD_PATH=<对端仓>`、scripts/sync-dev-fallback.mjs 读的是同一个键，
- *   门禁注入的就是它 ⇒ 门禁命令与合同内联拿到的是同一份口径。 */
+import { readWorldManifest, WORLD_MANIFEST_RELATIVE } from './world-manifest';
+
+/**
+ * 契约传递键（**键名沿用，语义已变**，契约 §6）：服务把从 manifest 解出的 world 根**写**进
+ * 门禁命令 / 验收命令 / worker 会话的 env，交给 `scripts/sync-dev-fallback.mjs` 这类收不了 argv 的
+ * npm pre-hook 脚本。**服务侧不读这个键**（resolveWorldPath 已无 env 分支）；合同逐条内联它已作废。
+ */
 export const WORLD_PATH_ENV_VAR = 'STRATIX_WORLD_PATH';
 
 /** world 仓的**判定标记**（目录里得有这一层才算数）。
  * why 不用「目录存在」当判据：本仓里 `stratix-world` 是一个**未初始化的 gitlink**
  *   （mode 160000、仓内没有 .gitmodules 映射）⇒ 检出后它在工作树里是个**空目录**。
- *   只判「目录存在」会把那个空壳当命中 ⇒ 注入进去的路径没有 World 面 ⇒
- *   sync-dev-fallback 照样报「找不到 stratix-world 仓」⇒ 门禁照红（等于没修）。
- *   同一把尺：scripts/sync-dev-fallback.mjs 的 resolveWorldRoot 也是判 `src/hud` 在不在。 */
+ *   只判「目录存在」会把那个空壳当命中 ⇒ 注入进去的路径没有 World 面 ⇒ 门禁照红（等于没修）。 */
 export const WORLD_MARKER_DIR = path.join('src', 'hud');
 
-/** world 路径的解析输入（显式配置 + env 取值来源 + 回退链的仓根候选）。 */
+/** world 路径的解析输入（显式配置 + manifest 查槽的基目录）。 */
 export interface GateWorldPathOptions {
-  /** env 取值来源（缺省 `process.env`）。 */
-  readonly env?: Readonly<Record<string, string | undefined>>;
-  /** 显式配置：非空字符串 = 覆盖（不探测）；null / 空串 = 关闭（不注入）；缺省 = 走回退链探测。 */
-  readonly worldPath?: string | null;
-  /** 回退链的「仓根」候选（按序）：每个仓根探 `<root>/stratix-world` → `<root>/../stratix-world`。 */
+  /** 运行时订阅槽的基目录（服务数据目录；契约 §2 ①）：探 `<dataDir>/${WORLD_MANIFEST_RELATIVE}。 */
+  readonly dataDir?: string;
+  /** 开发期订阅槽的基目录候选（按序；契约 §2 ②）：任务工作区目录 / 检出根。**不再探邻居目录里的 world 仓。 */
   readonly repoRoots?: readonly string[];
+  /** 显式 manifest 路径（契约 §2 ③）：给了只读这一份，不探 ①②。 */
+  readonly manifestPath?: string;
+  /** 显式配置：非空字符串 = 覆盖（不探测）；null / 空串 = 关闭（不消费 manifest）；缺省 = 查槽。 */
+  readonly worldPath?: string | null;
+  /** 日志口（只记「跳过 / 无效」事实，不回显 env 值）。 */
+  readonly logger?: (line: string) => void;
 }
 
 /** 这个候选是不是一个 world 仓（目录存在 + 标记层在；见 {@link WORLD_MARKER_DIR} 的 why）。 */
@@ -71,17 +76,20 @@ export function resolveWorldPath(options: GateWorldPathOptions): string | null {
     if (trimmed === '') return null;
     return path.resolve(trimmed);
   }
-  const source = options.env ?? process.env;
-  const candidates: string[] = [];
-  const fromEnv = source[WORLD_PATH_ENV_VAR];
-  if (typeof fromEnv === 'string' && fromEnv.trim() !== '') candidates.push(fromEnv.trim());
-  for (const root of options.repoRoots ?? []) {
-    if (typeof root !== 'string' || root.trim() === '') continue;
-    candidates.push(path.join(root, 'stratix-world'));
-    candidates.push(path.join(path.dirname(root), 'stratix-world'));
+  const log = options.logger ?? (() => undefined);
+  const read = readWorldManifest({
+    ...(options.manifestPath !== undefined ? { manifestPath: options.manifestPath } : {}),
+    manifestDirs: [
+      ...(options.dataDir !== undefined && options.dataDir.trim() !== '' ? [options.dataDir] : []),
+      ...(options.repoRoots ?? []).filter((root) => typeof root === 'string' && root.trim() !== ''),
+    ],
+    logger: log,
+  });
+  if (read.status !== 'consumed') return null; // 无 manifest / 无效 / health=failed ⇒ 跳过
+  const root = path.resolve(read.manifest.worldRoot);
+  if (!isWorldRepo(root)) {
+    log(`[world-path] manifest 指向的 world 根未过标记层校验（${WORLD_MARKER_DIR} 不在），按「world 不可达」跳过：${read.manifest.manifestPath}`);
+    return null;
   }
-  for (const candidate of candidates) {
-    if (isWorldRepo(candidate)) return path.resolve(candidate);
-  }
-  return null;
+  return root;
 }
