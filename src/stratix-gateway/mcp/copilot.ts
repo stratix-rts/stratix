@@ -112,6 +112,19 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_task',
   'stratix_pipeline',
   'stratix_goal',
+  // S2b 域工具化第二批（task_1798435694482_36 · 设计 §2.2 编排视图）：session / driver / delivery /
+  //   release / executor / dispatch / program 七域工具进副驾面 —— 与 S2a 四件同一口径（编排者是域工具的
+  //   目标消费者；旧面逐动作工具一个不撤）。注意：本域把此前**不在**副驾白名单的旧面动作也带进了编排面
+  //   （driver 两件 / unmerged_deliveries / release_drift / executor probe·verify）—— 设计 §2.2 本就把七域
+  //   列为编排视图；父会话若要收窄，删这七行 + 文档副驾面件数 74 → 67 即可。
+  //   顺序 = 注册表里的排序位（37.4 / 37.5 / 37.6 / 37.7 / 37.8 / 37.9 / 37.91，清单末位）。
+  'stratix_session',
+  'stratix_driver',
+  'stratix_delivery',
+  'stratix_release',
+  'stratix_executor',
+  'stratix_dispatch',
+  'stratix_program',
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

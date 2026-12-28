@@ -102,8 +102,8 @@ describe('world_snapshot 的 server 段（挂 / 不挂端口）', () => {
 });
 
 describe('版本面事实（注册表 / 结果面唯一性）', () => {
-  it('toolCount 的取值来源恒等注册表件数（八十七件：83 件逐动作工具 + S2a 四域工具）', () => {
-    expect(buildToolRegistry(DEFAULT_MCP_TOOLS).size).toBe(87);
+  it('toolCount 的取值来源恒等注册表件数（九十四件：83 件逐动作工具 + S2a 四域工具 + S2b 七域工具）', () => {
+    expect(buildToolRegistry(DEFAULT_MCP_TOOLS).size).toBe(94);
   });
 
   it('结果面唯一：result 动词只有 stratix_task_result 一件；list / wait 各就各位', () => {
@@ -116,9 +116,9 @@ describe('版本面事实（注册表 / 结果面唯一性）', () => {
     // 不许出现第二个「读一条任务结果」面工具（如 stratix_task_read 之类的名字）。
     expect(names).not.toContain('stratix_task_read');
     expect(names.filter((name) => name.startsWith('stratix_task_result'))).toEqual(['stratix_task_result']);
-    expect(registry.listTools()).toHaveLength(87);
+    expect(registry.listTools()).toHaveLength(94);
     // S2a 域工具的 verb 是整张 action 清单（如 'enqueue/assign/…/result/…'），不是单词动词 ——
-    //   「result 动词只有一件」的口径不被域工具稀释（task_1798433676158_24）。
+    //   「result 动词只有一件」的口径不被域工具稀释（task_1798433676158_24）；S2b 七件同此（task_1798435694482_36）。
     expect(registry.getTool('stratix_task')?.verb).not.toBe('result');
   });
 });

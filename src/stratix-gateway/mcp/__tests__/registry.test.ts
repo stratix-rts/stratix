@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（八十七件，顺序固定）', () => {
+  it('工具面按清单位次返回（九十四件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -153,7 +153,14 @@ describe('MCP 工具注册表', () => {
       'stratix_mission', //                §2.81（task_1798433676158_24 · S2a 域工具化第一批：mission 域工具 —— action 分发到上列 mission 域逐动作工具，排序位 37）
       'stratix_task', //                  §2.82（task_1798433676158_24 · S2a：task 域工具 —— action 分发到上列 task 域逐动作工具，排序位 37.1）
       'stratix_pipeline', //              §2.83（task_1798433676158_24 · S2a：pipeline 域工具 —— action 分发到管线三件（PIPELINE_MCP_TOOLS，注册在 gateway 组合根），排序位 37.2）
-      'stratix_goal', //                   §2.84（task_1798433676158_24 · S2a：goal 域工具 —— action 分发到 goal 三件，排序位 37.3，清单末位）
+      'stratix_goal', //                   §2.84（task_1798433676158_24 · S2a：goal 域工具 —— action 分发到 goal 三件，排序位 37.3）
+      'stratix_session', //                §2.85（task_1798435694482_36 · S2b 域工具化第二批：session 域工具 —— action 分发到 session 五件，排序位 37.4）
+      'stratix_driver', //                  §2.86（task_1798435694482_36 · S2b：driver 域工具 —— action 分发到 driver 两件，排序位 37.5）
+      'stratix_delivery', //                §2.87（task_1798435694482_36 · S2b：delivery 域工具 —— action 分发到 stratix_delivery_merge / stratix_unmerged_deliveries，排序位 37.6）
+      'stratix_release', //                  §2.88（task_1798435694482_36 · S2b：release 域工具 —— action 分发到 release 两件，排序位 37.7）
+      'stratix_executor', //                 §2.89（task_1798435694482_36 · S2b：executor 域工具 —— action 分发到执行体上架两件 + stratix_capability_get，排序位 37.8）
+      'stratix_dispatch', //                 §2.90（task_1798435694482_36 · S2b：dispatch 域工具 —— action 分发到 dispatch_policy 两件，排序位 37.9）
+      'stratix_program', //                  §2.91（task_1798435694482_36 · S2b：program 域工具 —— action 分发到 program 三件，排序位 37.91，清单末位）
     ]);
   });
 

@@ -30,6 +30,7 @@ import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
 import { MCP_ERROR_CATALOG, type McpErrorPayload } from '../envelope';
 import { createMcpServer, DEFAULT_MCP_TOOLS } from '../server';
 import { buildToolRegistry } from '../registry';
+import { DOMAIN_ROUTES_BY_TOOL, isDomainTool } from '../tools/domain';
 import type { McpHost, ToolCallResult } from '../types';
 
 function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
@@ -217,6 +218,14 @@ describe('v3 信封层 · 注册表相干性（桥接表 ⊆ registry 实况，�
         (action): action is string => action !== null
       )
     );
+    // 域工具的动词是运行期的 action 入参（S2a task_1798433676158_24 / S2b task_1798435694482_36）：
+    //   「域.动作」按它的 action 枚举逐个解析进集合（delivery.merge 这类只在域工具 action 面上存在的动作由此入集）。
+    for (const tool of DEFAULT_MCP_TOOLS) {
+      if (!isDomainTool(tool) || !tool.domain) continue;
+      for (const action of Object.keys(DOMAIN_ROUTES_BY_TOOL[tool.name])) {
+        registered.add(`${tool.domain}.${action}`);
+      }
+    }
     for (const action of Object.keys(STRATIX_V3_DOMAIN_ACTIONS)) {
       expect(registered).toContain(action);
     }

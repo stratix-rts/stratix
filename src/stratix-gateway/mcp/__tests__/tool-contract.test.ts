@@ -6,7 +6,8 @@
  *      （default 不在 enum 里 = 契约自相矛盾，严格模式的 schema 校验器会直接拒收这张 schema）；
  *   ③ enum 与 nullable 互不矛盾：type 含 null 的枚举属性，enum 必须也含 null（否则客户端侧校验器会拒掉
  *      服务端其实收的 null —— wave-a 评审收修 A0-5）；反过来 enum 含 null 的属性 type 必须含 null。
- * 输入：默认工具清单（DEFAULT_MCP_TOOLS —— 与 tools/list 同一份来源，不是另抄一份）。
+ * 输入：默认工具清单（DEFAULT_MCP_TOOLS —— 与 tools/list 同一份来源，不是另抄一份）；描述里指路的工具名
+ *   按 `/mcp` 主面的完整注册清单核对（DEFAULT + 组合根自装的管线三件 + 执行体上架两件）。
  * 输出：jest 断言。
  * 禁止事项：
  *   1. 不在这里替实现兜底 —— 本文件只断言"契约自洽"，发现不自洽就应当改 schema / 描述本身；
@@ -17,9 +18,22 @@
 import { buildToolRegistry } from '../registry';
 import type { JsonSchemaProperty } from '../types';
 import { DEFAULT_MCP_TOOLS } from '../server';
+import { EXECUTOR_ONBOARD_MCP_TOOLS } from '../tools/executor-verify';
+import { PIPELINE_MCP_TOOLS } from '../tools/pipeline';
 
+/**
+ * 已知工具名 = `/mcp` 主面的完整注册清单（DEFAULT + 组合根自装的管线三件 + 执行体上架两件，
+ * 与 src/stratix-gateway/index.ts 的注册同口径）。
+ * why 不只是 DEFAULT_MCP_TOOLS（task_1798435694482_36 · S2b）：stratix_executor 域工具逐字带进旧面正文，
+ *   正文里指路的 stratix_executor_probe / stratix_executor_verify 是真实注册在组合根的工具 ——
+ *   守卫要抓的是「按图索骥扑空」的悬空名，不是「没进 DEFAULT」的真工具。
+ * why 被检的描述仍只走 DEFAULT：管线三件的旧面正文有一处历史悬空名（stratix_pipeline_create 提到
+ *   不存在的 stratix_task_create，S2a 已在域面用手写正文顶上），那是旧面自己的债，不在这里扩大检查面。
+ */
 const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
-const TOOL_NAMES = new Set(registry.listTools().map((tool) => tool.name));
+const TOOL_NAMES = new Set(
+  [...registry.listTools(), ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS].map((tool) => tool.name),
+);
 
 /** 从一段文本里抠出 `stratix_*` 形态的工具名（描述里的交叉指路）。 */
 function referencedToolNames(text: string): string[] {
