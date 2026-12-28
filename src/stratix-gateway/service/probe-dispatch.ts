@@ -51,11 +51,18 @@ export type LostContactKind = 'timeout' | 'stalled' | 'session_vanished';
  *   - `detail`           —— 人类可读的一句话判据回放；
  *   - `character_id`     —— 承接角色（任务上必有，原样带过）；
  *   - `session_id` / `session_status` —— 判据③才带的会话现场（其余场景省键）。
+ *   - `last_activity_source` —— 判据信号源口径（可选；@since task_1798450459820_7）：
+ *                           `last_activity_at` 吃的到底是哪一级信号（活动埋点 /
+ *                           会话 lastEventAt / startedAt 基线）。判死留痕要能自证
+ *                           「信号源 + 时间线」，事件是留痕的第一跳 ⇒ 判定拍就把
+ *                           口径钉进来；缺省省键 = 老事件形状逐字不变。
  */
 export interface LostContactEvent {
   readonly task_id: string;
   readonly type: LostContactKind;
   readonly last_activity_at: number | null;
+  /** 判据信号源（{@link LostActivitySource} 词表；判死留痕可复盘的第一跳）。 */
+  readonly last_activity_source?: LostActivitySource;
   readonly detected_at: number;
   readonly detail: string;
   readonly character_id?: string;
@@ -219,6 +226,30 @@ export function taskRunSessionOf<T extends Pick<ProbeSessionView, 'kind' | 'refI
 }
 
 /**
+ * 判据最后活动的**信号源词表**（@since task_1798450459820_7 · 判死留痕钉）——
+ * 与 judge 里 `last_activity_at` 的三级优先一一对应（源码既有口径命名）：
+ *   - `activity_feed`       —— ①级：进程内活动埋点台账（boot 的 activityFeed mark）；
+ *   - `session_last_event_at` —— ②级：task_run 会话的 `lastEventAt`；
+ *   - `task_started_at`     —— ③级：任务 `startedAt` 首轮基线。
+ * 留痕带口径 ⇒ 「活 worker 被冤死」与「真失联」事后能对出判据吃的是哪条流。
+ */
+export type LostActivitySource = 'activity_feed' | 'session_last_event_at' | 'task_started_at';
+
+/**
+ * 按判据的既有三级优先还原信号源口径（纯函数；与 judge 的取值式逐字同源 ——
+ * marked ?? session ?? startedAt，不多一份判据）。
+ */
+export function resolveLastActivitySource(
+  marked: number | undefined,
+  sessionId: string | null,
+  startedAt: number | null
+): LostActivitySource {
+  if (marked !== undefined) return 'activity_feed';
+  if (sessionId !== null) return 'session_last_event_at';
+  return 'task_started_at';
+}
+
+/**
  * 失联探测 + 直投 + 死信台账。
  *
  * 返回对象：
@@ -264,12 +295,14 @@ export function createLostContactProbe(deps: LostContactProbeDeps): {
     const detectedAt = now();
     const marked = deps.activityFeed?.read().get(task.id);
     const lastActivityAt = marked ?? session?.lastEventAt ?? task.startedAt ?? null;
+    const lastActivitySource = resolveLastActivitySource(marked, session?.id ?? null, task.startedAt);
     // ---- 判据③：会话消失（running 但会话 interrupted / closed；缺失走下面兜底）----
     if (session !== null && (session.status === 'interrupted' || session.status === 'closed')) {
       return {
         task_id: task.id,
         type: 'session_vanished',
         last_activity_at: lastActivityAt,
+        last_activity_source: lastActivitySource,
         detected_at: detectedAt,
         detail: `任务仍在 running，但 task_run 会话已 ${session.status}（session=${session.id}）`,
         character_id: task.characterId,
@@ -285,6 +318,7 @@ export function createLostContactProbe(deps: LostContactProbeDeps): {
         task_id: task.id,
         type: 'timeout',
         last_activity_at: lastActivityAt,
+        last_activity_source: lastActivitySource,
         detected_at: detectedAt,
         detail: `距最后活动已 ${detectedAt - lastActivityAt}ms（阈值 ${thresholdMs}ms）`,
         character_id: task.characterId,
@@ -303,6 +337,7 @@ export function createLostContactProbe(deps: LostContactProbeDeps): {
       task_id: task.id,
       type: 'stalled',
       last_activity_at: lastActivityAt,
+      last_activity_source: lastActivitySource,
       detected_at: detectedAt,
       detail: `连续 ${silent} 个巡检拍活动时间戳无推进（阈值 ${stalledSweeps} 拍）`,
       character_id: task.characterId,

@@ -39,7 +39,7 @@ import {
   type FailedDeliveryEnvelope,
 } from '../../core/mission';
 
-import type { LostContactEvent } from './probe-dispatch';
+import type { LostActivitySource, LostContactEvent } from './probe-dispatch';
 import { isTerminalTaskStatus } from './retained-workspace-reclaim';
 
 /** 处置节点观测的任务行（WorldState.tasks 的窄投影；只读它要判的字段）。 */
@@ -90,6 +90,12 @@ export interface LostContactTimeoutDispositionOptions {
   readonly readDeliveryEnvelope?: DeliveryEnvelopeReader;
   /** 改道策略：`'fail'`（缺省）= 只落失败；`'reassign'` = 留痕写改派意图（动作仍是 failTask）。 */
   readonly policy?: 'fail' | 'reassign';
+  /**
+   * **泵侧最后输出活动现查口**（可选；@since task_1798450459820_7 · 判死留痕钉）——
+   * 判死落锤当刻按 taskId 查 task-output-activity 账（boot 的影子账读口注入）。
+   * 缺席 = 既有装配 ⇒ 不现查、不追加对照段与结构化行，文案与现状逐字一致（零回归面）。
+   */
+  readonly readPumpLastOutputAt?: ReadPumpLastOutputAt;
   /** 日志口（处置动作一行一条；缺省丢弃）。 */
   readonly logger?: (line: string) => void;
 }
@@ -107,6 +113,67 @@ export interface LostContactTimeoutDispositionNode {
 /** 缺省失败前缀：引擎 idle_timeout 分类码的判据前缀（`空闲超时：` 全角冒号、串首）。 */
 export const PROBE_TIMEOUT_FAILURE_PREFIX = '空闲超时：';
 
+/**
+ * **最后活动口径信封标记**（@since task_1798450459820_7 · 判死留痕钉）——
+ * 失败原因里的结构化定位串：`[最后活动口径] source=…;at=…;pump_last_output_at=…`。
+ * why 仿 `[交付事实]` 信封先例：失败原因本来就是判死证据的载体 ⇒ 结构化口径
+ *   顺同一条串一路到底（core 任务行 → app 侧记录 → 复盘面），不另开第二条写路径。
+ * 结构化行**只认这一个串**（解码面按标记定位），人类可读的对照段仍在前一行行尾
+ *   —— 机器事实不挤占人话那一行（与交付事实信封的分行纪律同款）。
+ */
+export const LAST_ACTIVITY_TRACE_MARKER = '[最后活动口径]';
+
+/**
+ * 判死留痕的结构化 **lastActivity** 三件事（SPEC 口径，字段命名与源码既有口径对齐）：
+ *   1. `source` —— 判据信号源（{@link LostActivitySource} 词表；判据读的是哪条流/哪个时刻字段）；
+ *   2. `at`     —— 判据认定的最后活动时刻（= 事件的 `last_activity_at`，同源不做第二份）；
+ *   3. 泵侧最后输出活动时刻 —— 判死落锤当刻从 task-output-activity 账**现查**（读口注入），
+ *      与 `at` 并列对照 ⇒ 两侧时差一眼可复盘（误杀可自证、真失联可对账）。
+ */
+export interface LastActivityTrace {
+  readonly source: LostActivitySource;
+  /** 判据认定的最后活动时刻（= `event.last_activity_at`；null = 连基线都没有）。 */
+  readonly at: number | null;
+  /** 泵侧最后输出活动时刻（现查读口；null = 没查到 —— 文案如实写「未知」，不编数）。 */
+  readonly pumpLastOutputAt: number | null;
+}
+
+/**
+ * 泵侧最后输出活动**现查口**（可选注入）：判死落锤当刻按 taskId 查 task-output-activity 账。
+ * 缺省缺席 = 不查 ⇒ 对照段如实写「未知」，失败原因与检查点留痕与现状**逐字一致**（零回归面）。
+ */
+export type ReadPumpLastOutputAt = (taskId: string) => number | null;
+
+/**
+ * 组装 lastActivity 结构化口径（纯函数）：信号源**以事件自带口径为准**（探测器判定拍
+ *   已按三级优先钉好；事件没带（老生产者）⇒ 按「最后活动值非空」回落到 unknown 不猜级）。
+ */
+function lastActivityTraceOf(
+  event: LostContactEvent,
+  readPumpLastOutputAt: ReadPumpLastOutputAt | null
+): LastActivityTrace {
+  const source: LostActivitySource = event.last_activity_source ?? 'task_started_at';
+  const pumpLastOutputAt = readPumpLastOutputAt?.(event.task_id) ?? null;
+  return { source, at: event.last_activity_at, pumpLastOutputAt };
+}
+
+/** 结构化信封一行（分号键值；时刻原样 epoch ms —— 与文案同源同一数值，不做两套时钟）。 */
+function encodeLastActivityTrace(trace: LastActivityTrace): string {
+  return (
+    `${LAST_ACTIVITY_TRACE_MARKER} source=${trace.source}` +
+    `;at=${JSON.stringify(trace.at)}` +
+    `;pump_last_output_at=${JSON.stringify(trace.pumpLastOutputAt)}`
+  );
+}
+
+/**
+ * 人类可读的**对照段**（拼在既有「（最后活动=…，判定时刻=…，任务=…）」之后）——
+ * 泵侧时刻与结构化字段取**同一个数值**（文案与结构化同源，不许两套时钟各说各话）。
+ */
+function pumpContrastSegment(trace: LastActivityTrace): string {
+  const pumpText = trace.pumpLastOutputAt === null ? '未知' : String(trace.pumpLastOutputAt);
+  return `；泵侧最后输出活动=${pumpText}（信号源=${trace.source}）`;
+}
 /**
  * 交付事实读口（判死前读工作区）。
  *
@@ -136,11 +203,17 @@ function timeoutFailureReason(
   prefix: string,
   event: LostContactEvent,
   policy: 'fail' | 'reassign',
-  envelope: FailedDeliveryEnvelope | null
+  envelope: FailedDeliveryEnvelope | null,
+  trace: LastActivityTrace | null
 ): string {
   const evidence =
     `失联探测判定 timeout（最后活动=${event.last_activity_at ?? '未知'}，` +
     `判定时刻=${event.detected_at}，任务=${event.task_id}）`;
+  // —— 泵侧对照段（@since task_1798450459820_7）：人类可读时刻与结构化行**同源**
+  //   （同一个数值两种写法）；误杀场景「判据停在 16:50:39、泵侧 16:53:59 仍在产出」
+  //   这 3 分钟级时差自此在留痕里一眼可对，不再两处口径各说各话。
+  //   现查口缺席（trace null）⇒ 两段都不追加 —— 失败原因与现状**逐字一致**。
+  const contrast = trace === null ? '' : pumpContrastSegment(trace);
   const intent =
     policy === 'reassign'
       ? '；处置策略=reassign：按派单时改道策略自动改派，由既有空闲超时改道链承接'
@@ -149,7 +222,11 @@ function timeoutFailureReason(
   //   失败 Notice / 取消审计链都取第一行（`firstLine`）⇒ 机器事实不许挤占人话那一行。
   //   分类码判据仍逐字不变（前缀在串首，行尾多一行不影响前缀匹配）。
   const facts = envelope ? `\n${encodeFailedDeliveryEnvelope(envelope)}` : '';
-  return `${prefix}${evidence}${intent}${facts}`;
+  // 结构化口径信封（`[最后活动口径]`）追加在**末行**：既有的 `[交付事实]` 断言钉在
+  //   `split('\n')[1]`（有信封时第二行必须是交付事实）⇒ 口径行永远排在它后面；
+  //   第一行行尾只追加人类可读对照段（既有 toContain / startsWith 断言不受影响）。
+  const traceLine = trace === null ? '' : `\n${encodeLastActivityTrace(trace)}`;
+  return `${prefix}${evidence}${intent}${contrast}${facts}${traceLine}`;
 }
 
 /**
@@ -159,7 +236,8 @@ function timeoutFailureReason(
  */
 function dispositionCheckpointNote(
   event: LostContactEvent,
-  action: 'fail' | 'reassign'
+  action: 'fail' | 'reassign',
+  contrast: string
 ): string {
   const actionText =
     action === 'reassign'
@@ -168,6 +246,7 @@ function dispositionCheckpointNote(
   return (
     `失联处置（timeout）：任务 ${event.task_id} 判定超时失联` +
     `（最后活动=${event.last_activity_at ?? '未知'}，判定时刻=${event.detected_at}）` +
+    contrast +
     `⇒ 处置动作=${actionText}`
   );
 }
@@ -201,6 +280,7 @@ export function createLostContactTimeoutDispositionNode(
 ): LostContactTimeoutDispositionNode {
   const prefix = options.failurePrefix ?? PROBE_TIMEOUT_FAILURE_PREFIX;
   const policy = options.policy ?? 'fail';
+  const readPumpLastOutputAt = options.readPumpLastOutputAt ?? null;
   const logger = options.logger ?? ((): void => undefined);
   // 同一节点生命周期内，一条任务只处置一次（探测器一拍可能对同一任务重复直投 ——
   //   timeout / stalled 互不排斥；防重表让第二次起全部 skipped，不重复写终态面）。
@@ -233,8 +313,19 @@ export function createLostContactTimeoutDispositionNode(
         //   读不出来（null）⇒ 不带事实 ⇒ 判据落回既有口径（逐字不变，绝不猜成零交付）。
         const envelope = readDeliveryEnvelopeSafely(options, task, event.task_id, logger);
 
+        // ⓪ 判死**落锤当刻**现查泵侧最后输出活动（@since task_1798450459820_7）：
+        //   信号源与判据时刻已在事件里（判定拍钉的）；泵侧对照是此刻的账面读数
+        //   —— 事后补查会对不上「落锤那一拍看见什么」，现查才有复盘价值。
+        //   现查口缺席 = 既有装配（不传新口）⇒ trace 不算、两段不追加（逐字现状）。
+        const trace =
+          readPumpLastOutputAt === null ? null : lastActivityTraceOf(event, readPumpLastOutputAt);
+
         // ① 先留痕（判定证据：stalled/timeout 时间戳随检查点落编组账），再落失败。
-        const note = dispositionCheckpointNote(event, policy);
+        const note = dispositionCheckpointNote(
+          event,
+          policy,
+          trace === null ? '' : pumpContrastSegment(trace)
+        );
         if (task.missionId && options.checkpoint) {
           try {
             options.checkpoint(task.missionId, note);
@@ -248,7 +339,7 @@ export function createLostContactTimeoutDispositionNode(
 
         // ② 落 failed：前缀 `空闲超时：` ⇒ 引擎反推出 idle_timeout 分类码 ⇒
         //    task.failed 事件沿总线进既有处置链（留痕 / 改道裁决）。
-        const reason = timeoutFailureReason(prefix, event, policy, envelope);
+        const reason = timeoutFailureReason(prefix, event, policy, envelope, trace);
         const settled = options.failTask(event.task_id, reason);
         if (settled instanceof Promise) {
           // 宿主给了异步写口：只盯失败面（成功与否由宿主写口自己负责），不挡调用方。
