@@ -20,7 +20,7 @@
 | 角色 | 实例 | 通道 | MCP 视图 |
 |---|---|---|---|
 | 编排者 copilot | 副驾/自动驾驶父会话 | MCP | 编排视图（本文 §2，约 19 工具） |
-| 执行 worker | 垒青/试墨/执矩/照野/试锋/dsh | MCP | 运行时视图（§3，2 工具） |
+| 执行 worker | 垒青/试墨/执矩/照野/试锋/dsh | 纯 CLI | 无 MCP 视图（worker 不接触 MCP，铁律见 §3） |
 | 域工种 | —— | —— | 无域选配（camera 为 world UI 遗留面，不进主仓面，见 §5） |
 | Shell-only agent | 任意 | CLI | §4 命令树 |
 | 人类 | owner | 看板/飞书 | —— |
@@ -81,12 +81,11 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
 | worker 进度不可见（G9） | worker 视图增 `work.progress{taskId,text}`；copilot 增 `task.log{taskId,tail?,since?}` |
 | 管线阶段归属不可查（G3，P0） | pipeline query 返回 stages[].taskIds + enqueue 可带 stageId + attach + advance blockedBy |
 
-## 3. Worker 运行时视图
+## 3. Worker 通道：纯 CLI，不接触 MCP（owner 09:33 铁律）
 
-| 工具 | action |
-|---|---|
-| stratix_work | claim(characterId)→{taskId,任务全文,baseRef?} / heartbeat / **progress{taskId,text}** / status / complete{summary} / fail{reason} |
-| stratix_task_ask_progress | {taskId, question}——任务 pausedOn=ask；**返回 askId**（copilot 读问句的锚点） |
+**现状即铁律**：worker 通道无 MCP 客户端接线（AGENT-LOOPS.md 成文）；worker 是 spawn 出来的一次性 CLI 进程，零引导只能靠零配置通道。定死：**worker 永不接触 MCP**——MCP 面不设 worker 视图（不服务不存在的消费者，omakase 零使用不下线）；服务端同一套 worker handler，唯一暴露面是 CLI 自举层五动词（§4.1）：pull=claim / progress=heartbeat+progress / ask=question→askId / done=complete / fail=fail。提问回复经 pendingQuestions 记账，worker 用 `stratix ask` 阻塞读答。
+
+**连锁简化**：MCP 只有编排单面（§2.2 的 19 工具），tools/list 无需按 caller 过滤；角色分发从「MCP 过滤机制」降为「CLI 二进制拆分」（§4.4 worker 安装面 vs 运维面）——S1 复杂度下降一档。
 
 ## 4. CLI 通道：按消费者形态分工（不是 MCP 镜像）
 
@@ -100,7 +99,7 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
 | 消费者 | 形态 | 主通道 |
 |---|---|---|
 | 编排 copilot | 持久会话 | MCP（CLI 反模式：主循环不走 CLI，进程冷启动+无工具发现） |
-| worker | 一次性进程 | **CLI 自举层**（MCP work 视图保留为同动词等价面，给 MCP-native worker） |
+| worker | 一次性进程 | **纯 CLI，永不接触 MCP**（铁律见 §3） |
 | 脚本/cron/CI | 非交互单发 | **CLI 脚本层** |
 | 人类 | — | 看板/飞书（board 只是 shell 里扫板的快捷方式） |
 
@@ -123,6 +122,16 @@ stratix wait <taskId|missionId> [--until <state>] [--timeout <sec>]
 stratix board [--watch]   # 人类可读看板（中文标签）
 ```
 
+**脚本形态专项**（具名消费者：自动驾驶 watcher、进度汇报 dump、回收审计——omakase 双证过关）：
+
+- `stratix events [--since <cursor>] [--json]`——跨对象统一事件流：轮询脚本只看一个口，游标续传；
+- `stratix health --json`——机器探针（一行 JSON + 退出码），与 doctor（人类全文排障）分开；
+- `stratix dump --json`——全板一次拉齐（missions/tasks/drivers/sessions/queues）：进度汇报「mission 全量 dump」的一等化，替代手工拼 REST；
+- `stratix tail <taskId|sessionId>`——task.log 的脚本面（卡单诊断跟随输出）；
+- `stratix gc [--dry-run|--apply]`——终态任务/worktree 回收（用完即清纪律的 CLI 一等化，先 dry-run 后 apply）；
+- `stratix whoami` / `stratix version --json`——环境自检第一步（身份/服务端口/版本兼容）；
+- **管道纪律**：数据写 stdout、进度写 stderr（管道安全）；`--quiet` 只回 id；`--idempotency-key` 透传（脚本重试不重复入队）。
+
 ### 4.3 诊断层（唯一不要求服务在线的入口）
 
 ```
@@ -141,7 +150,7 @@ stratix serve start|stop|status|logs
 ## 5. 旧 87 工具映射（处置汇总）
 
 - **52 个** → 域工具 action（§2.2 全覆盖，映射表逐条对账由映射文件派生）；
-- **14 个** worker 运行时动词 → `stratix_work` + ask_progress；
+- **14 个** worker 运行时动词 → CLI 自举层五动词（§4.1；worker 不接触 MCP，无 MCP worker 视图）；
 - **9 个** camera/character/world 域 → character→team.roster（名册编排）、world_snapshot→field.battlefield_snapshot（态势查询，改名消除与 stratix-world 仓撞名）；**camera（enter_overview/exit_overview/center/focus_unit）= world UI 相机控制的遗留面，不是编排能力也不属于任何域工种——移出主仓 MCP 面（20→19），随订阅机制归 world 侧：主仓不依赖 world，未来若需 agent 控制世界画布，由 stratix-world 仓自行暴露扩展点/插件，主仓有则消费无则跳过**；
 - **12 个** REST 内部化：label_define、eval_confirm、delivery 内部结算、审计 ledger 写面等（Agent 不需要）；
 - 零功能删除。
@@ -168,14 +177,14 @@ stratix serve start|stop|status|logs
 1. **盲测第三轮复测**：同 A2 考卷 + 新增功能缺口场景题（Q4 承接用 task.retry、Q5 用 escalate_wait、Q9 用 goal.close）——5 模型矩阵，摩擦笔记中 §7.3 放行标准同前；
 2. **干净安装 boot**（0.1.4 教训入纪律）：干净目录 npm install → 真起 gateway → /health；
 3. **映射对账**：87 旧工具逐一验证新路径等价（映射表派生用例）；
-4. **越权测试**：worker 视图调编排 action 必须被拒；
+4. **越权测试**：MCP 无 worker 可见面（worker 接线尝试必拒）；worker CLI 安装面无运维命令（serve/doctor/board 不存在于 worker 二进制）。
 5. **红队验收**：恶意 worker 模拟器（kill 服务进程/刷爆任务/越界写文件）——服务分钟级自动恢复、破坏全程留痕、失控 worker 被 watchdog 判死并隔离（§9）。
 
 ## 8. 实施拆分（进自动驾驶，单仓单事）
 
 | 单 | 内容 | 仓 |
 |---|---|---|
-| S1 | 角色视图机制（tools/list 按 caller 过滤）+ 通用返回体 | stratix 主仓 |
+| S1 | 通用返回体规范 + **CLI 二进制拆分**（worker 自举面 vs 运维面；MCP 单面无需角色过滤，见 §3） | stratix 主仓 |
 | S2 | 19 域工具 action 化实现（87 旧实现为内部函数复用；camera 移出） | stratix 主仓 |
 | S3 | 新增能力（§6 必含清单） | stratix 主仓 |
 | S4 | CLI 三层（自举/脚本/诊断，§4；bin/stratix.js，动词表由 MCP schema 同源派生） | stratix 主仓 |
