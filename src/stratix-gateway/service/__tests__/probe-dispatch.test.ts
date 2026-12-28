@@ -369,6 +369,63 @@ describe('失联判据（probe-dispatch）', () => {
 });
 
 // ============================================================================
+// ①-b 工作区进展计入活动判死（@since task_1798433744191_26 · R2 返修 dsh 重试）——
+//   验收钉子①②：活动台账（①级信号源）被工作区进展喂食后，失联探测的 timeout /
+//   stalled 判据**不得**只看 startedAt 基线判 idle；台账无喂食时行为**逐字不变**。
+// ============================================================================
+
+describe('工作区进展计入活动判死（活动台账喂食 × 失联判据）', () => {
+  it('验收① 无输出但台账有工作区进展 mark ⇒ 不判 idle（timeout / stalled 都不出事件）', async () => {
+    const sink = makeSink();
+    // 活动台账替身：markWorkspaceProgress 喂进来的时刻（= boot 标记泵在「工作区有真进展」
+    //   时写的那个数）。探测器吃的就是这份读口（boot 接线：activityFeed: { read }）。
+    const activityByTask = new Map<string, number>();
+    // 首口工作区进展 mark（= boot 标记泵在「HEAD 前移 / 脏状态变化 / 活子进程」时写的时刻）。
+    activityByTask.set('task-1', 1_030_000);
+    const { probe, clock } = makeProbe({
+      tasks: [runningTask({ startedAt: 1_000_000 })],
+      deliver: sink.deliver,
+      activityFeed: { read: () => activityByTask },
+      inactivityTimeoutMs: 60_000,
+      stalledSweeps: 3,
+    });
+
+    await probe.sweep(); // 拍1：基线拍（观测值 = 台账 mark 的 1_030_000，非 startedAt）。
+    expect(sink.events).toHaveLength(0);
+
+    // 拨过 startedAt 基线的 600s 缺省阈值 —— 若判据吃的是 startedAt（旧口径），这里必出 timeout；
+    //   但台账在 1_030_000 被工作区进展喂过一口 ⇒ 距最后活动只有 31s ⇒ 不判。
+    clock.advance(31_000);
+    await probe.sweep(); // detectedAt=1_031_000：距 mark 31s < 60s 阈值。
+    expect(sink.events).toHaveLength(0);
+
+    // stalled 维度同样吃台账：mark 一直推进 ⇒ 观测值逐拍变化 ⇒ silent 计数永不凑满 3。
+    clock.advance(1_000);
+    activityByTask.set('task-1', 1_032_000); // 第二口工作区进展（HEAD 前移 / 脏状态变化）。
+    clock.advance(1_000);
+    await probe.sweep(); // 观测值 1_032_000 ≠ 上一拍 1_030_000 ⇒ 推进 ⇒ silent 清零。
+    expect(sink.events).toHaveLength(0);
+  });
+
+  it('验收② 无输出 + 台账无 mark + 无会话推进 ⇒ 行为逐字不变仍判 idle（timeout）', async () => {
+    const sink = makeSink();
+    const { probe, clock } = makeProbe({
+      tasks: [runningTask({ startedAt: 1_000_000 })],
+      deliver: sink.deliver,
+      activityFeed: { read: () => new Map<string, number>() }, // 空台账：工作区无进展、输出无事件。
+      inactivityTimeoutMs: 60_000,
+    });
+
+    await probe.sweep(); // 基线拍：观测值回落 startedAt = 1_000_000（与既有口径一字不差）。
+    clock.advance(61_000);
+    await probe.sweep(); // detectedAt=1_061_000：距 startedAt 61s ≥ 60s ⇒ timeout（现状行为）。
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]!.type).toBe('timeout');
+    expect(sink.events[0]!.last_activity_at).toBe(1_000_000); // 基线 = startedAt，逐字不变。
+  });
+});
+
+// ============================================================================
 // ② 直投语义 + 失败面（重试 / 死信）
 // ============================================================================
 
