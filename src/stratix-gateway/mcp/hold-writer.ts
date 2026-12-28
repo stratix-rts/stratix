@@ -55,7 +55,7 @@ export interface LifecycleOutcome<T> {
   readonly value?: T;
 }
 
-/** 编组挂起动作的入参（工具层的 halt 增强：reason / 自动恢复策略只进留痕与 haltPolicy 账）。 */
+/** 编组挂起动作的入参（工具层的可逆挂起：reason / 自动恢复策略只进留痕与 haltPolicy 账）。 */
 export interface MissionSuspendInput {
   readonly missionId: string;
   readonly reason?: string;
@@ -63,7 +63,7 @@ export interface MissionSuspendInput {
     readonly maxWaitSec: number;
     readonly onTimeout: 'resume' | 'cancel';
   };
-  readonly source?: 'mission-halt' | 'session-interrupt';
+  readonly source?: 'mission-suspend' | 'session-interrupt';
 }
 
 /** 编组挂起/恢复端口的形状（McpHost.missionLifecycle 的实现面）。 */
@@ -224,7 +224,7 @@ export function createMissionLifecycleWriter(options: {
   const writer: MissionLifecycleWriter = {
     suspendMission: (input) => {
       const at = now();
-      const source = input.source ?? 'mission-halt';
+      const source = input.source ?? 'mission-suspend';
       const outcome: { mission?: MissionView; code?: 'not-found' | 'illegal-transition' | 'checkpoint-rejected' } = {};
       options.store.setState((state) => {
         const index = state.missions.findIndex((mission) => mission.id === input.missionId);
