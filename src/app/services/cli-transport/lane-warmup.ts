@@ -53,6 +53,7 @@
  * @since task_1797921089825_27（冷启动 vs 上游死：ping 超时 ⇒ 一次有界复探；上限按车道可配）
  * @since task_1798047479085_7（探针见 error ⇒ 撤销 ok；拒派原因口径「预热失败:」）
  * @since task_1798142277240_17（qwen 长窗与多次复探；预热失败死因两态）
+ * @since task_1798430768293_14（预热失败 = 池级故障：改道留痕 / 死因聚合的纯函数）
  */
 
 import type { AgentKind } from '../../../core/types';
@@ -755,4 +756,104 @@ export function decideLaneWarmupDisposition(
  */
 export function laneWarmupRejectReason(lane: string, outcome: LaneWarmupOutcome): string {
   return `车道预热失败:${lane}：${outcome.detail}`;
+}
+
+// ============================================================================
+// 预热失败 = 池级故障：改道留痕与死因聚合（纯函数面 · @since task_1798430768293_14）
+// ============================================================================
+
+/**
+ * 改道留痕的**步骤名**（@since task_1798430768293_14）—— 会话面按它 grep 就能数出改道几次。
+ *
+ * why 是机器名而不是中文短语：SPEC 把这条事件钉名 `lane_failover`（与 boot-crash 的
+ *   `启动崩溃改道` 不同类：那边是进程起来后死，这边是进程根本没起 —— 端点死了）。
+ */
+export const LANE_FAILOVER_STEP_LABEL = 'lane_failover';
+
+/**
+ * 同任务改道上限（@since task_1798430768293_14，防雪崩）：原池 + 最多 {@link LANE_FAILOVER_MAX} 次改道
+ * ⇒ 一条任务最多试 3 个池；三个池的预热全死才落 failed（原因聚合三池死因）。
+ */
+export const LANE_FAILOVER_MAX = 2;
+
+/** 一池的死因（改道链上的一环）。 */
+export interface LaneFailoverDeath {
+  /** 死掉的池（车道键）。 */
+  readonly lane: string;
+  /** 探针给的一行人话（原样，不改写）。 */
+  readonly detail: string;
+  /** 死因码（`cold_start_timeout` / `endpoint_unreachable`）；探针没给就不设。 */
+  readonly failureCode?: LaneWarmupFailureCode;
+}
+
+/** 改道目标（留痕用的事实：改给了谁、走什么 CLI、归哪个池 / 车道）。 */
+export interface LaneFailoverTarget {
+  readonly characterId: string;
+  /** 目标承接角色的 CLI 种类（AgentKind；与 CharacterView.agentKind 同型）。 */
+  readonly kind: AgentKind;
+  /** 目标池（派单策略的池名）；判不出（能力登记表没这条 runtime）就不设。 */
+  readonly pool?: string;
+  /** 目标车道键（车道表）；目标不属任何车道 = null。 */
+  readonly lane: string | null;
+}
+
+/** 改道链停止的原因（终态 failed 的原因里点名）。 */
+export type LaneFailoverStop =
+  /** 同任务改道次数到上限（{@link LANE_FAILOVER_MAX}）。 */
+  | 'limit'
+  /** 任务被钉死（显式硬池约束）⇒ 不改道。 */
+  | 'pinned'
+  /** 没有可改道的目标（候选为空 / 全在死掉的池上 / 全试过）。 */
+  | 'no-candidate';
+
+/**
+ * 一池死因的一行（**纯函数**）：`<池>：<detail>` —— 与既有单池拒派原因
+ * {@link laneWarmupRejectReason} 冒号后的那一段**逐字同一格式**。
+ */
+export function laneFailoverDeathLine(death: LaneFailoverDeath): string {
+  return `${death.lane}：${death.detail}`;
+}
+
+/**
+ * 改道留痕文案（**纯函数**，@since task_1798430768293_14）—— 会话 step 的 detail。
+ *
+ * 口径：**原池 + 死因码 + 改道目标**三样齐全（SPEC：`lane_failover` 事件记录原池死因与改道目标）；
+ *   死因只带**码**不带全文 —— step detail 在 core 侧有 200 码点上限，全文（探针的 detail）
+ *   已经由紧邻的上一条「车道预热未完成」步骤如实记下，这里重复全文只会被拦腰截断。
+ */
+export function laneFailoverStepText(input: {
+  readonly from: LaneFailoverDeath;
+  readonly to: LaneFailoverTarget;
+  /** 第几次改道（从 1 起）。 */
+  readonly attempt: number;
+  /** 上限（缺省 {@link LANE_FAILOVER_MAX}）。 */
+  readonly max?: number;
+}): string {
+  const death = input.from.failureCode ?? 'unknown';
+  const poolText = input.to.pool !== undefined ? `池 ${input.to.pool}` : '池未登记';
+  const laneText = input.to.lane !== null ? `车道 ${input.to.lane}` : '无车道';
+  return (
+    `车道 ${input.from.lane} 预热失败（死因=${death}）⇒ 改道角色 ${input.to.characterId}` +
+    `（${input.to.kind}，${poolText}，${laneText}）；第 ${input.attempt}/${input.max ?? LANE_FAILOVER_MAX} 次改道`
+  );
+}
+
+/**
+ * 改道链耗尽的失败原因（**纯函数**，@since task_1798430768293_14）—— 聚合全部死因。
+ *
+ * 口径：
+ *   - **一池**（没改道就停）⇒ 与既有 {@link laneWarmupRejectReason} **逐字相同**
+ *     （`车道预热失败:<池>：<detail>`）—— 既有守卫与值班口径（按 `车道预热失败:` 标记 grep）不动；
+ *   - **多池** ⇒ `车道预热失败:<池1>：<detail1>；<池2>：<detail2>；…（连续 N 池预热全死，改道 M 次；停止=<原因>）`
+ *     —— 失败标记仍是 `车道预热失败:`，值班的人一眼看出是「改到最后一个池才死」还是「第一池就死」。
+ */
+export function laneFailoverExhaustedReason(
+  deaths: readonly LaneFailoverDeath[],
+  stop?: { readonly reroutes: number; readonly stop: LaneFailoverStop }
+): string {
+  if (deaths.length === 0) return '车道预热失败:未知车道：预热探针没有给出回执';
+  const body = deaths.map(laneFailoverDeathLine).join('；');
+  if (deaths.length === 1) return `车道预热失败:${body}`;
+  const stopText = stop === undefined ? '' : `，改道 ${stop.reroutes} 次；停止=${stop.stop}`;
+  return `车道预热失败:${body}（连续 ${deaths.length} 池预热全死${stopText}）`;
 }
