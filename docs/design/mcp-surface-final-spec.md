@@ -132,6 +132,12 @@ stratix serve start|stop|status|logs
 
 **单一面纪律**：CLI 不提供 MCP 没有的编排能力（同一动词表防漂移）；新增 CLI 命令同样过 omakase 双证审计。
 
+### 4.4 CLI 角色化（防误用与越权）
+
+- **worker 安装面**：worker 环境里的 `stratix` 仅含 §4.1 五动词 + `--json` 只读查询；serve/doctor/board 属运维面，worker 面不存在；
+- **实现口径**：拆二进制（worker 环境只装自举面）或运维子命令要求 operator token（worker 环境不注入）；
+- **边界声明**：这防的是 Agent 误用/越权，防不了同机同用户下有 shell 的恶意进程——那是 §9 的韧性命题，不靠 CLI 门禁硬扛。
+
 ## 5. 旧 87 工具映射（处置汇总）
 
 - **52 个** → 域工具 action（§2.2 全覆盖，映射表逐条对账由映射文件派生）；
@@ -162,7 +168,8 @@ stratix serve start|stop|status|logs
 1. **盲测第三轮复测**：同 A2 考卷 + 新增功能缺口场景题（Q4 承接用 task.retry、Q5 用 escalate_wait、Q9 用 goal.close）——5 模型矩阵，摩擦笔记中 §7.3 放行标准同前；
 2. **干净安装 boot**（0.1.4 教训入纪律）：干净目录 npm install → 真起 gateway → /health；
 3. **映射对账**：87 旧工具逐一验证新路径等价（映射表派生用例）；
-4. **越权测试**：worker 视图调编排 action 必须被拒。
+4. **越权测试**：worker 视图调编排 action 必须被拒；
+5. **红队验收**：恶意 worker 模拟器（kill 服务进程/刷爆任务/越界写文件）——服务分钟级自动恢复、破坏全程留痕、失控 worker 被 watchdog 判死并隔离（§9）。
 
 ## 8. 实施拆分（进自动驾驶，单仓单事）
 
@@ -176,7 +183,16 @@ stratix serve start|stop|status|logs
 | S6 | 弱模型选工具实测（qwen 车道） | 评测 |
 | 依赖 | S1→S2→S3/S5 并行→S4/S6 | — |
 
-## 9. 遗留与不做
+## 9. 威胁模型与韧性（单机现实，owner 09:27 红队之问）
+
+**说穿**：worker 是同机同用户的 shell 进程，关服务不需要 stratix CLI（pkill/systemctl/删 DB 均可）。CLI 角色化（§4.4）防误用，防不了本机恶意进程。单机产品的安全目标因此不是「拦住」，是**防失控 + 可恢复**：
+
+- **韧性**：服务 systemd Restart=always（先例：openclaw-gateway）；被杀留 tombstone（时间/信号/来源），重启后自动转 incident；独立 watchdog 进程检测死亡→记录现场→拉起→通知 owner；
+- **破坏半径**：DB 独占写 + WAL + 定时快照（被杀最多丢内存态，盘上数据在）；worktree 隔离（worker 只有自己任务目录的写权限）；master 常推远端（git 是最后恢复层）；
+- **信任边界**：worker 凭据最小化——只有自己 characterId 的车道凭据，无服务管理 token；派单合同限定写范围（合同层）+ worktree/git 隔离（物理层）双轨；
+- **边界声明**：不防「本机 root 级恶意软件」——那需要多用户/容器隔离，违反单机叙事，明确不做。
+
+## 10. 遗留与不做
 
 - 连坐可配置开关：backlog（缺省连坐=安全缺省，omakase）；
 - 引擎 ESM 扩展名缺陷：0.1.1（独立于本设计）；
