@@ -1,0 +1,152 @@
+# Stratix MCP 表面 · 最终版设计规范（v3-final）
+
+> 状态：**定稿，进入开发**。版本：2026-12-28。
+> 依据：盲测三轮（R1 基础 5 模型 / R2 进阶 5 run / A2 调优验证 5 模型）+ 功能缺口访谈 4 场（52 条缺口跨模型合成）。
+> 前置文档：mcp-cli-surface-v2-design.md（架构）、mcp-surface-v2-blindeval-results.md（两轮盲测+访谈全录）。
+> 实施目标版本：**0.2.0**（MCP 面切换 + CLI 树）；0.3.0（legacy 视图退役）。
+
+---
+
+## 0. 设计原则（owner 钦定，全程铁律）
+
+1. **omakase**：最佳实践=默认值。普通 Agent 零参数得全功能；参数只为高阶用户解决真实特殊场景问题（新参数须「具名消费者+触发案例」双证）；
+2. **角色视图**：MCP 是模型的 API。编排者（copilot）/执行 worker/域工种各见其面，服务端按身份过滤 tools/list；worker 视图最小权限（看不到编排面）；
+3. **CLI = Agent 的零配置通道**：与 MCP 同一动词词表、全量能力（git 式全而分层）；人类走看板/飞书，不经 CLI/MCP；
+4. **功能零损失**：旧 87 工具逐一映射，端到端等价用例由映射表派生；
+5. **热扁平、冷成域、描述即文档、金丝雀放行**：高频动词独立扁平工具；低频收域桶；description 逐 action 写全参数；盲测出题放行。
+
+## 1. 消费者分型
+
+| 角色 | 实例 | 通道 | MCP 视图 |
+|---|---|---|---|
+| 编排者 copilot | 副驾/自动驾驶父会话 | MCP | 编排视图（本文 §2，约 20 工具） |
+| 执行 worker | 垒青/试墨/执矩/照野/试锋/dsh | MCP | 运行时视图（§3，2 工具 + 域选配） |
+| 域工种 | 截图评审等 | MCP | +`stratix_camera` |
+| Shell-only agent | 任意 | CLI | §4 命令树 |
+| 人类 | owner | 看板/飞书 | —— |
+
+## 2. 编排视图（copilot）
+
+### 2.0 全局约定（A2 验证已消除全部猜测点）
+
+- **写返回体**：`{ ok:true, id, state, ...具名字段 }`；具名字段并列标注（如 mission.create → `{ok, missionId, state}`，task.enqueue → `{ok, taskId, state}`）。**禁止只用泛型 id**；
+- **错误体**：`{ ok:false, code, message, ...上下文 }`——`lane_busy` 附 `holder:{characterId, taskId?}`；`mission.complete` 前置不满足附 `blockingTasks:[{taskId,state}]`；`pipeline.advance` 被拒附 `blockedBy:[...]`；
+- **幂等**：写操作同参幂等；支持 `idempotencyKey?` 显式去重（G20）；
+- **枚举表**：priority P0-P3；task.state = pending/assigned/running/held/done/failed/rejected/cancelled（failed/held 可恢复，done/done 系终态）；mission.state = pending/running/halted/done/cancelled；character.state = idle/claimed/running；verdict = pass/fail；escalate.level = owner/ops。
+
+### 2.1 状态机
+
+```
+task:   pending→assigned→running→done | running→failed(可 reopen→pending 或 approve→done)
+        running→held(session interrupt；resume 回原态) | pending/assigned→cancelled
+mission: pending→running→done | running⇄halted(resume) | running→cancelled
+        cancelled→reopen→pending
+连坐：worker fail ⇒ mission 置 cancelled（可配：mission.create{coupleOnFail?:bool,缺省 true}；
+      或 task.enqueue{isolated?:true}）；连坐发生时 fail 返回体附 collateral:{missionId,from:taskId}
+```
+
+### 2.2 域工具清单（20）
+
+| 工具 | action 集 | 本轮新增能力（来自缺口访谈） |
+|---|---|---|
+| **stratix_mission** | create{title,priority,brief,coupleOnFail?,autoConfirm?}/confirm/decompose/dualtrack/checkpoint/update/status/ready/complete/halt{maxWaitSec?,onTimeout?}/**resume**/reopen/withdraw/cancel | resume（halt 配对）；halted 态允许 checkpoint/attach_link；halt 支持 maxWaitSec 自动恢复策略；**mission.events{since?}**（状态迁移/checkpoint/连坐/escalate 全留痕可读——G4） |
+| **stratix_task**（编排面） | enqueue{missionId,title,brief?,**repository?**,writeAllowlist?,acceptanceCwd?,**stageId?**,pipelineId?,**wipFrom?**,**baseRef?**,isolated?}/assign{taskId,**characterId**,driverName}/status{taskId?}→**含 full:true 时返回任务全文**/list{filter{missionId,state?,repository?,characterId?,**pausedOn?**}}/result/events{since?}/wait{taskId,timeoutSec,until?}/approve{taskId,notes?}/reject/cancel/fail/steer→{ack,instructionId}/**checkpoint**/attach_link/question{taskId,answer,**escalateId?**}/discard_delivery/**reopen{taskId,reason}(failed/rejected/held/cancelled 均可)**/**update{taskId,patch,reason}**/**verify{taskId,acceptance[]}→{verdict,results[]}**/**get{taskId}→任务全文**/**retry{fromTaskId,characterId,driverName,carryWip?,extraBrief?}→原子承接**/**hold{taskId,reason?}**/**dispatch{missionId,taskIds[],characterId,driverName}→批量** | 全部标注=缺口访谈共识（详见 §5 映射与优先级） |
+| **stratix_pipeline** | create{missionId,stages[]}/advance{pipelineId,**dryRun?**}——被拒附 blockedBy/query→{stages:[{id,state,taskIds,failedTaskIds,readyToAdvance}]} | query 返回阶段任务归属与就绪判定（G3） |
+| **stratix_program** | create{goalId?,missions[]?}/advance/get | |
+| **stratix_goal** | propose{text}/advance/get/**close{summary}**/**link{goalId,missionId}** | close+link（Q9 联动闭环） |
+| **stratix_session** | fork{spec,**fromSessionId?**——继承上下文与 WIP 指针}/get→{state,lastHeartbeatAt,taskId}/interrupt——任务转 held/list{taskId?,executorName?}/**diagnose{sessionId}→{alive,heartbeatAgeSec,resumable,recommendedAction,evidence}**/resume{sessionId,**instruction?**} | diagnose（G6 共识）；fork 继承（flash G10）；resume 带指令防竞态 |
+| **stratix_driver** | claim{characterId,executorName}→**{driverName}**/release{characterId}/status→车道列表{driverName,characterId,taskId?} | claim 返回 driverName（qwen G1 全卷最大卡点） |
+| **stratix_dispatch** | policy_get / policy_set | |
+| **stratix_release** | **create{missionId}**→releaseId / deploy{releaseId} / drift | create（glm G21：无来源则无 releaseId） |
+| **stratix_delivery** | merge{taskId,**dryRun?**}→冲突时 code=merge_conflict+详情 / unmerged | dryRun+冲突路径（flash G7） |
+| **stratix_executor** | probe/verify/capability | |
+| **stratix_team** | bootstrap/create/**roster_create{name,archetype,persona,executorName}**（建档即入战场）/roster_edit/**registry{query?}** | |
+| **stratix_context** | append{scope:{taskId\|missionId},text} / compact / get / **search{scope,q}** | |
+| **stratix_field** | battlefield_snapshot{filter{characterId?,state?,**含 currentTaskId/currentMissionId 联合视图**}} / queue_status / copilot_status{**含看门狗阈值**} | 联合视图（flash G12）+ 阈值可读（glm G17） |
+| **stratix_ledger** | usage_list{filter{missionId?,characterId?,**taskId?**,since?,until?}} / reconcile_report{scope?} | taskId 过滤（三家共识 G6/G8/G13） |
+| **stratix_governance** | review_submit{taskId,verdict(pass/fail),notes} / escalate_report{level,text,taskId?,missionId?}→escalateId / **escalate_get{escalateId}→{state:open/acknowledged/answered,answer?,decidedBy?}** / **escalate_wait{escalateId,timeoutSec}→answered 或 timeout** / eval_confirm{evalId} | escalate 闭环（G2 四家共识） |
+| **stratix_vision** | describe{imagePath,question,model?} | |
+| **stratix_camera** [域工种] | enter_overview/exit_overview/center{x,y}/focus_unit{unitId} | |
+| **stratix_world** [域工种] | snapshot{filters} | |
+| **stratix_label** | define{name,appliesTo} | |
+
+### 2.3 读路径补齐（glm-5.4「写路径已补齐、读路径停留在状态码」专项）
+
+| 缺口 | 新增 |
+|---|---|
+| 停机提问原文读不到（G1，P0） | task.status 返回 `pendingQuestion:{id,text,askedAt,options?}`；events 增 `ask_raised`/`ask_answered` |
+| escalate 有去无回（G2，P0） | escalate_get / escalate_wait / escalate_report 附 taskId 关联（§2.2 governance 行） |
+| 任务全文读不到（G7） | `task.get`（status 保持轻量） |
+| 失败原因/判死来源不可读（G8） | task.status/failed 返回 `failure:{by:worker\|watchdog\|copilot, code, reason, at}`；events 增 `task_failed{by}` |
+| worker 进度不可见（G9） | worker 视图增 `work.progress{taskId,text}`；copilot 增 `task.log{taskId,tail?,since?}` |
+| 管线阶段归属不可查（G3，P0） | pipeline query 返回 stages[].taskIds + enqueue 可带 stageId + attach + advance blockedBy |
+
+## 3. Worker 运行时视图
+
+| 工具 | action |
+|---|---|
+| stratix_work | claim(characterId)→{taskId,任务全文,baseRef?} / heartbeat / **progress{taskId,text}** / status / complete{summary} / fail{reason} |
+| stratix_task_ask_progress | {taskId, question}——任务 pausedOn=ask；**返回 askId**（copilot 读问句的锚点） |
+| 域选配 | stratix_camera（截图评审工种） |
+
+## 4. CLI 命令树（Agent 零配置通道）
+
+```
+stratix mission create|confirm|status|list|complete|halt|resume|reopen|checkpoint|...
+stratix task pull          # omakase 入口：装二进制→领单→干活（=work.claim）
+stratix task status|output|ask|steer|approve|reject|reopen|retry|verify|hold|...
+stratix pipeline create|advance|query      stratix goal propose|advance|close|link
+stratix session list|get|interrupt|resume  stratix team bootstrap|roster ...
+stratix board               # 人类可读看板摘要（唯一面向人眼的命令）
+stratix serve               # 起服务（gateway+MCP）
+```
+
+## 5. 旧 87 工具映射（处置汇总）
+
+- **52 个** → 域工具 action（§2.2 全覆盖，映射表逐条对账由映射文件派生）；
+- **14 个** worker 运行时动词 → `stratix_work` + ask_progress；
+- **9 个** camera/character/world 域 → camera 保留（域工种）、character→team.roster、world_snapshot→field.battlefield_snapshot（改名 battlefield 消除与 stratix-world 仓撞名）；
+- **12 个** REST 内部化：label_define、eval_confirm、delivery 内部结算、审计 ledger 写面等（Agent 不需要）；
+- 零功能删除。
+
+## 6. 新增能力优先级（访谈 52 条合成）
+
+| 级 | 能力 | 版本 | 来源（跨模型共识） |
+|---|---|---|---|
+| **0.2.0 必含** | 返回体具名字段+driver.claim 返 driverName | 0.2.0 | qwen G1（全卷最大卡点） |
+| | 两张状态机表+枚举表+runbook 四条 | 0.2.0 | R1/R2 全员 |
+| | task.reopen（含 cancelled）/task.checkpoint/task.update/task.get | 0.2.0 | glm G4/G6/G7 + R2 共识 |
+| | assign 双参数 + field filter 枚举 | 0.2.0 | R1 全员 |
+| | mission.resume + halt 超时策略 + halted 态留痕 | 0.2.0 | Q7 共识 |
+| | goal.close/link + pipeline query 阶段任务归属 + advance dryRun/blockedBy | 0.2.0 | Q9/Q4 共识 |
+| | task.retry（WIP 原子承接）+ work.progress + task.log | 0.2.0 | 4 模型独立发明同构方案 |
+| | escalate_get/wait + question 关联 escalateId | 0.2.0 | 四家共识 |
+| | task.verify + delivery merge dryRun/冲突路径 + complete 报缺项 + lane_busy 附占用方 | 0.2.0 | glm G5 / flash G7 / qwen G9/G7 |
+| | batch dispatch + idempotencyKey + pausedOn list 过滤 | 0.2.0 | qwen G10/G20/G8 |
+| **0.3.0** | session.diagnose / fork 继承 / battlefield 联合视图 / context search / label REST 化定稿 | 0.3.0 | flash/kimi 第三档 |
+| **backlog** | 连坐可配置开关（缺省保留连坐——安全缺省） | 评估 | glm G11 |
+
+## 7. 验收（复用盲测协议 + 新增 boot 层）
+
+1. **盲测第三轮复测**：同 A2 考卷 + 新增功能缺口场景题（Q4 承接用 task.retry、Q5 用 escalate_wait、Q9 用 goal.close）——5 模型矩阵，摩擦笔记中 §7.3 放行标准同前；
+2. **干净安装 boot**（0.1.4 教训入纪律）：干净目录 npm install → 真起 gateway → /health；
+3. **映射对账**：87 旧工具逐一验证新路径等价（映射表派生用例）；
+4. **越权测试**：worker 视图调编排 action 必须被拒。
+
+## 8. 实施拆分（进自动驾驶，单仓单事）
+
+| 单 | 内容 | 仓 |
+|---|---|---|
+| S1 | 角色视图机制（tools/list 按 caller 过滤）+ 通用返回体 | stratix 主仓 |
+| S2 | 20 域工具 action 化实现（87 旧实现为内部函数复用） | stratix 主仓 |
+| S3 | 新增能力（§6 必含清单） | stratix 主仓 |
+| S4 | CLI 命令树（bin/stratix.js 全量化） | stratix 主仓 |
+| S5 | 门禁重写（MCP-TOOL-MATRIX/compat 由映射表派生） | stratix 主仓 |
+| S6 | 弱模型选工具实测（qwen 车道） | 评测 |
+| 依赖 | S1→S2→S3/S5 并行→S4/S6 | — |
+
+## 9. 遗留与不做
+
+- 连坐可配置开关：backlog（缺省连坐=安全缺省，omakase）；
+- 引擎 ESM 扩展名缺陷：0.1.1（独立于本设计）；
+- mira/kettu/multica 的移动端收件箱/Marketplace：**不做**（单机叙事外的 table stakes，见竞品调研战略判断）。
