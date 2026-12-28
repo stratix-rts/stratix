@@ -999,6 +999,16 @@ curl `/api/health` 对照 `git log` 才发现 ⇒「合并后第一空窗换新�
 
 ## 通道病自动改道（idle_timeout → 待复核/转人工，task_1797464840163_27）
 
+> ⚠️ 终态定谳（task_1798459232087_12 · mission_25，2026-12-28）：本节标题的「待复核/转人工」
+> 是改道扫描面的口径，**不是**任务 failed 那一拍的编组相位终态 —— 定谳为**分形**，两形各有一钉
+> （`src/app/__tests__/mission-failed-cancelled-phase.test.ts`）：**失联判死（idle_timeout）且登记处
+> 留有非空 WIP 快照** ⇒ hold 留**原相位**（running，不连坐、不自动结算；真机
+> mission_1798456835075_1 19:34 实证）；**idle_timeout 零 WIP / 其它非门禁红失败码**（如第四类
+> `rate_limited` 零交付）⇒ `defer_pending` 回 **pending** 可重派，且**不自动结算** —— 显式
+> confirm（accept）才回 running（真机 mission_1798433401976_16 13:03 实证；「failed ⇒ cancelled」
+> 只剩门禁红 / 人为否决与既有兜底）。判据单源
+> `src/core/mission/failed-delivery-disposition.ts` 的 `missionDispositionForFailedTask`。
+
 **问题**：角色任务因 `idle_timeout`（空闲看门狗到点，**执行体判死零产出**）落 failed 时，
 编组任务被既有的 failed → cancelled 连坐语义整单中止 —— 那不是「这单做砸了」，是**通道**死了；
 真机形态见 mission_1797461048160_45（执行体空闲超时判死，编组被连坐取消）。

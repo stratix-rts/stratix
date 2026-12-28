@@ -41,6 +41,7 @@ import {
   type TaskServiceDeps,
   type TaskTransportFactory,
 } from '../services/task-service';
+import { holdMissionForInfrastructureFailure } from '../../stratix-gateway/service/mission-report';
 import type {
   TaskWorkspaceLease,
   TaskWorkspaceLifecycle,
@@ -84,6 +85,14 @@ interface HarnessOptions {
    *   （真机 task_1798406627999_3）⇒ 判据的交付状态维输入恒为 `unknown`。
    */
   readonly hang?: boolean;
+  /**
+   * hold 留痕走**生产缺省接线**（`stratix-gateway/service/stratix-service.ts` 的
+   *   `holdMissionForInfrastructureFailure` 缺省装配）：检查点 + Notice，相位一字不动。
+   *
+   * why 需要它（@since task_1798459232087_12）：定谳「failed 后编组相位终态」要把
+   *   **判死 → 判据 → 留痕**整条生产链走完 —— 用空 stub 会把「检查点里写了什么」藏起来。
+   */
+  readonly productionHoldFace?: boolean;
 }
 
 function makeHarness(options: HarnessOptions) {
@@ -184,7 +193,21 @@ function makeHarness(options: HarnessOptions) {
         },
       );
     },
-    onMissionInfrastructureFailure: () => undefined,
+    onMissionInfrastructureFailure: options.productionHoldFace
+      ? (record) => {
+          // 生产缺省接线（stratix-service.ts:670 的同款形状）：hold 留痕 =
+          //   holdMissionForInfrastructureFailure（missionHoldNote 文案的检查点 + Notice）。
+          holdMissionForInfrastructureFailure(
+            { store, mission: missionManager },
+            {
+              taskId: record.id,
+              status: record.status,
+              missionId: record.missionId ?? null,
+              output: record.output,
+            },
+          );
+        }
+      : () => undefined,
     // 编组域窄口（照生产接线：两个组合根都把整个 core mission manager 当窄口传进来）。
     missionReassign: missionManager,
     workspaceLifecycle,
@@ -196,7 +219,7 @@ function makeHarness(options: HarnessOptions) {
   };
   const service = createTaskService(deps);
   const stop = service.start();
-  return { store, manager, missionReports, stop };
+  return { store, manager, missionManager, missionReports, stop };
 }
 
 function assignWorkspaceTask(manager: ReturnType<typeof createTaskManager>): ReturnType<typeof manager.assignTask> {
@@ -382,6 +405,93 @@ describe('failed ⇒ 编组任务 cancelled（mission_32 · 真机形状回归�
 
       expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('failed');
       expect(h.store.getState().missions[0]?.phase).toBe('cancelled');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('failed 后编组相位终态定谳·running 形（19:34 实证：失联判死 + 非空 WIP）⇒ hold 留原相位 running（生产同款留痕接线）', async () => {
+    // 定谳钉（@since task_1798459232087_12 · 真机 mission_1798456835075_1 / task_1798456908341_1，
+    //   2026-12-28 19:34）：confirm 后任务被失联探测判死（直投 failTask，不经执行环失败收尾；
+    //   失败原因带交付事实信封：工作区有未提交改动 ⇒ 登记处非空 WIP）⇒ 判据 ②-b 档 `hold`
+    //   ⇒ 编组**留原相位 running**（既不 cancelled 也不 pending），只补一条 hold 留痕检查点。
+    //   「未自动结算」不是回归 —— hold 档设计如此（留原相位等父会话重派）；真机两单的 done
+    //   都是父会话随后派发版验收任务、走 completed → awaiting_review → done 关的单。
+    const h = makeHarness({
+      headCommit: BASE_COMMIT,
+      changes: [],
+      events: [],
+      hang: true,
+      productionHoldFace: true,
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('running');
+
+      h.manager.failTask(
+        task!.id,
+        `空闲超时：失联探测判定 timeout（最后活动=1798457340306，判定时刻=1798457640344，任务=${task!.id}）\n` +
+        encodeFailedDeliveryEnvelope({
+          state: 'none',
+          headCommit: BASE_COMMIT,
+          baseCommit: BASE_COMMIT,
+          dirtyPaths: 3,
+        }),
+      );
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('failed');
+      const mission = h.store.getState().missions[0];
+      // 终态断言（三选一定谳：本形态 = running）。
+      expect(mission?.phase).toBe('running');
+      expect(mission?.phase).not.toBe('cancelled');
+      expect(mission?.phase).not.toBe('pending');
+      // hold 留痕：生产缺省接线（holdMissionForInfrastructureFailure → missionHoldNote）的检查点，
+      //   与真机 19:34 检查点同款：「失联探测超时（idle_timeout）… **不连带中止**（留在原相位，可重派）」。
+      expect((mission?.checkpoints ?? []).some((entry) =>
+        entry.note.includes('失联探测超时（idle_timeout）')
+        && entry.note.includes('不连带中止'))).toBe(true);
+      // 宿主 settle 回报面没被叫（hold 档不收尾 ⇒ 不会自动结算成任何终态）。
+      expect(h.missionReports).toHaveLength(0);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('failed 后编组相位终态定谳·pending 形（13:03 实证：minimax 429 ⇒ cli_error 零交付）⇒ 回 pending 可重派，显式 confirm 才回 running', async () => {
+    // 定谳钉（@since task_1798459232087_12 · 真机 mission_1798433401976_16 / task_1798433609919_21，
+    //   2026-12-28 13:03）：brief 预期「应为 cancelled（mission_76 已修语义）」—— 定谳为**不是**：
+    //   mission_76（task_1798308183915_58）的「failed ⇒ cancelled」新口径**只覆盖 idle_timeout 档**
+    //   （task-service.ts 编组处置分流只有那一档接了 cancelMission）；13:03 那一单检查点实录
+    //   死因=cli_error（429 以「CLI 报错」形态落地）+ 零交付 ⇒ 交付状态维 ⑤ 档 `defer_pending`
+    //   ⇒ 编组回 **pending**（可再次确认重派）。pending 也不自动回 running —— 显式 confirm 才回。
+    //   （429 若带「CLI 触发上游限流：」前缀则归 rate_limited 第四类运营死因，同样回 pending
+    //   —— 那一档由 task-service-mission-deferral.test.ts 既有钉子锁死。）
+    const h = makeHarness({
+      headCommit: BASE_COMMIT,
+      changes: [],
+      events: [
+        { type: 'error', code: 'cli_error', message: 'CLI 报错：worker 崩了（minimax 429）' },
+      ],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('failed');
+      const mission = h.store.getState().missions[0];
+      // 终态断言（三选一定谳：本形态 = pending）。
+      expect(mission?.phase).toBe('pending');
+      expect(mission?.phase).not.toBe('cancelled');
+      // 留痕：改道事件名 mission_deferred（运营死因/零交付改道的检查点）。
+      expect((mission?.checkpoints ?? []).some((entry) =>
+        entry.note.includes('mission_deferred'))).toBe(true);
+      // 宿主 settle 回报面没被叫（改道走编组域窄口，不走连坐回报口）。
+      expect(h.missionReports).toHaveLength(0);
+      // 「未自动结算」的另一半定谳：pending 不自动回 running —— 显式 confirm（accept）才回。
+      const confirmed = h.missionManager.decideMission(MISSION_ID, 'accept');
+      expect(confirmed?.phase).toBe('running');
     } finally {
       h.stop();
     }
