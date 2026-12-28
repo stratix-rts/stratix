@@ -201,6 +201,13 @@ stratix serve start|stop|status|logs
 - Quick Start 是运维面 help 的**固定首段**（人类装完工具第一眼看到的就是它，不是 19 个域的命令墙）；
 - help 文案同样从 schema 单一源派生，接口变更自动反映，零手工同步。
 
+**version 与 --help：Node 生态默认命令一等公民**：
+
+- 双形态支持：`--version` / `-v` flags 与 `version` 子命令等价；`--help` / `-h` flags 与 `help` 子命令等价（commander 惯例，装完第一秒就能敲）；
+- **version 离线可用**：`stratix version` 纯本地读包版本（不连服务，服务挂了也能查）；默认一行 `stratix 0.2.0 (worker|ops face)`；
+- `--json` 输出分层：`{cliVersion, face, serverVersion?, apiVersion?, offline?}`——连不上服务时 `offline:true` 且 **exit 0**（查本地版本不是故障）；
+- **apiVersion 是接口契约版本**，独立于 npm 包版本：版本门（§3.1 ④）断言的是 CLI 声明的 semver range 是否覆盖服务 apiVersion；接口破坏性变更 = apiVersion major bump = 旧 worker 被拦。
+
 ## 5. 旧 87 工具映射（处置汇总）
 
 - **52 个** → 域工具 action（§2.2 全覆盖，映射表逐条对账由映射文件派生）；
