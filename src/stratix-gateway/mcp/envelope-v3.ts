@@ -52,6 +52,9 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   'mission.withdraw': 'missionId',
   'mission.cancel': 'missionId',
   'mission.dualtrack': 'missionId',
+  // S3 T4（task_1798476695694_22 · §6 组 5）：resume（挂起恢复，回执顶层 mission_id）/ events
+  //   （挂起插曲读面 —— events 回执主键是 mission 视图，无顶层 mission_id ⇒ 不进表，同 status 口径）。
+  'mission.resume': 'missionId',
   // mission.ready 是聚合读面（readyData 回执无顶层 mission_id）→ 不桥接（S3 核对面）。
   // task 域（registry 实况：domain 'task'，写面 verbs enqueue/assign/claim/heartbeat/complete/
   //   fail/question/review/approve/reject/cancel/steer/discard/merge/attach-link）：
@@ -79,6 +82,9 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   // S3 T2（task_1798466215231_11 · §6 组 7）：retry（WIP 原子承接，新任务号是主键）/ log（只读，同键）。
   'task.retry': 'taskId',
   'task.log': 'taskId',
+  // S3 T4（task_1798476695694_22 · §6 组 7）：hold / hold-resume（回执顶层 task_id，task 家族同一键）。
+  'task.hold': 'taskId',
+  'task.resume': 'taskId',
   // driver 域（registry 实况：verbs status/claim；回执顶层 driver，值即名字不是 id）。
   'driver.claim': 'driverName',
   // driver.status 回执是清单（data 顶层数组）→ 读面不桥接。
@@ -115,6 +121,8 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   'goal.advance': 'taskId',
   // S3 T2（task_1798466215231_11 · §6 组 6）：goal.link 回执顶层 task_id（goal 以任务为键，同上一行口径）。
   'goal.link': 'taskId',
+  // S3 T4（task_1798476695694_22 · §6 组 6）：goal.close 回执顶层 task_id（同上 —— goal 以任务为键）。
+  'goal.close': 'taskId',
   // session 域（registry 实况：verbs list/get/interrupt/resume/fork；interrupt / resume / fork
   //   回执顶层 session_id —— fork 回的是**新会话**的 id；list / get 是读面不进表）。
   //   task_1798435694482_36（S2b）：resume / fork 按回执实况补进表。
@@ -158,6 +166,8 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   ...domainKeySources('mission', 'mission_id', [
     'create', 'confirm', 'checkpoint', 'complete', 'halt', 'reopen',
     'withdraw', 'cancel', 'dualtrack',
+    // S3 T4（task_1798476695694_22）：resume 回执顶层 mission_id（events 是读面不进表）。
+    'resume',
   ]),
   // decompose 的回执主键是 parent_id（拆解回执站在父任务视角）—— 单独指源键。
   'mission.decompose': { source: 'snake', key: 'parent_id' },
@@ -168,6 +178,8 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
     'question', 'attach_link', 'get', 'reopen', 'checkpoint', 'update',
     // S3 T2（task_1798466215231_11）：retry / log 回执顶层 task_id。
     'retry', 'log',
+    // S3 T4（task_1798476695694_22）：hold / hold-resume 回执顶层 task_id。
+    'hold', 'resume',
   ]),
   // steer 的回执主键是 camelCase taskId（历史口径）—— camel 形态的唯一在册实例。
   'task.steer': { source: 'camel', key: 'taskId' },
@@ -186,7 +198,8 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   'governance.eval_confirm': { source: 'snake', key: 'loop_id' },
   ...domainKeySources('program', 'program_id', ['advance']),
   // goal 以任务为键（propose / advance 回执顶层 task_id）—— S3 T1 核对实况。
-  ...domainKeySources('goal', 'task_id', ['propose', 'advance', 'link']),
+  // S3 T4（task_1798476695694_22）：close 显式关单回执顶层 task_id（goal 以任务为键，同族同键）。
+  ...domainKeySources('goal', 'task_id', ['propose', 'advance', 'link', 'close']),
   // create 不进生成器：S2b 已复核的嵌套源修正行（上面的 program.create）是它的源 ——
   //   生成器再列 create 会以同键展开覆盖回 snake/program_id（载荷顶层没有这个键 ⇒ 桥接静默失效，
   //   S2M 合并回归，task_1798439231276_43 修正）。

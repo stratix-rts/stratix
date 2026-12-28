@@ -7,6 +7,7 @@ import {
   type CharacterTask,
   type MissionPriority,
   type ProjectInstanceId,
+  type TaskHoldRecord,
   type TaskArtifacts,
   type TaskDifficulty,
   type TaskFamily,
@@ -121,7 +122,23 @@ export type TaskAction =
    * 租约过期（SAC A1）：**相位不变**（仍 running），只标过期（claim.expiredAt）并递增 epoch ——
    * 旧 epoch 的后续调用据此被拒（fencing）。只对「running、持认领、未标过期、租约已到 at」生效。
    */
-  | { type: 'expireLease'; at: number };
+  | { type: 'expireLease'; at: number }
+  /**
+   * `hold` —— 任务**挂起**（@since task_1798476695694_22 · S3 T4 §6 组 7）：queued / running /
+   *   awaiting_approval → **status 原值不动** + `hold` 留痕（§2.1 的 held 是编排词，非相位词）。
+   *
+   * why 不加第七态：TaskStatus 六值联合是冻结契约（src/core 取值域测试钉它、持久层 CHECK 与
+   *   镜像库 DDL 同构），相位机不为编排词加字 —— 挂起是「冻结在原相位 + 一份可清的账」，
+   *   `hold-resume` 清账即回原态。终态（completed → hold 是任务正文点名的 illegal_transition）、
+   *   已挂起（重复挂起）一律拒；awaiting_approval 也在挂起面内（§6 连坐表「在跑 task」含
+   *   人审挂起 —— 冻结口径按任务正文，与计划挂起两笔账并存：hold 只在 hold 字段，不碰 plan）。
+   */
+  | { type: 'hold'; at: number; reason?: string }
+  /**
+   * `hold-resume` —— 挂起恢复（hold 配对）：只认 `hold` 在位的任务，status 按
+   *   {@link TaskHoldRecord.previousStatus} 原样回退（本来就是原值）并清掉 hold 账。
+   */
+  | { type: 'hold-resume'; at: number };
 
 const TERMINAL_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'cancelled'];
 
@@ -131,6 +148,17 @@ export function isTerminalTaskStatus(status: TaskStatus): boolean {
 
 export function isActiveTaskStatus(status: TaskStatus): boolean {
   return !isTerminalTaskStatus(status);
+}
+
+/**
+ * 挂起冻结判据（@since task_1798476695694_22 · S3 T4 §6 组 7）—— 挂起中的任务对派发/认领面
+ * 是**冻结**的（§2.1/§6：halt → 在跑 task 冻结；resume 解冻回原态）。
+ *
+ * why 是判据单源：挂起不是相位（status 原值不动），派发泵 / 认领闸 / 等待面没法用相位判
+ * 「这条被父会话叫停了没」⇒ 每个消费点都从这份函数拿同一个答案，不各写一份 `hold !== undefined`。
+ */
+export function taskHoldFrozen(task: Pick<CharacterTask, 'hold'>): boolean {
+  return task.hold !== undefined;
 }
 
 function reject(current: CharacterTask): TaskTransition {
@@ -336,6 +364,29 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
         plan: capTaskPlan(action.plan),
         resubmissionCount: (current.resubmissionCount ?? 0) + 1,
       });
+    }
+    // —— 任务挂起 / 恢复（@since task_1798476695694_22 · S3 T4 §6 组 7）——
+    //   挂起是编排词（held），不是第六/第七态：status 原值不动，账记在 `hold` 可选字段；
+    //   派发泵 / 认领面读 hold 在位与否裁决冻结（判据单一出处 = taskHoldFrozen）。
+    case 'hold': {
+      // 终态总闸已挡 completed/failed/cancelled（fail-closed：completed → hold 拒收，
+      //   走这条 return 与既有非法迁移同一出口）—— 这里再挡「重复挂起」（hold 已在位 ⇒ 无处可挂）。
+      if (isTerminalTaskStatus(current.status)) return reject(current);
+      if (current.hold !== undefined) return reject(current);
+      const reason = action.reason?.trim();
+      const record: TaskHoldRecord = {
+        heldAt: action.at,
+        // 终态闸在前 ⇒ current.status ∈ {queued, running, awaiting_approval}（窄化给 TS）。
+        previousStatus: current.status === 'queued' || current.status === 'running'
+          ? current.status
+          : 'awaiting_approval',
+        ...(reason !== undefined && reason.length > 0 ? { reason } : {}),
+      };
+      return move(current, current.status, { hold: record });
+    }
+    case 'hold-resume': {
+      if (current.hold === undefined) return reject(current);
+      return move(current, current.hold.previousStatus, { hold: undefined });
     }
     case 'cancel': {
       // —— 在办撤单（父会话撤单 · @since task_1798237110467_6 · mission_1798089710171_23）——

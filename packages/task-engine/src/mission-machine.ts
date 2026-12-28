@@ -133,10 +133,33 @@ export type MissionAction =
    *   基线血统的交付 commit 数）。
    */
   | { type: 'harvest-complete'; /** 已并回基线血统的交付 commit 数（count > 0 才算有收割事实；缺省 0 = 没喂事实，fail-closed）。 */
-      mergedDeliveryCount?: number };
+      mergedDeliveryCount?: number }
+  /**
+   * `suspend` —— 编组**可逆挂起**（§6 连坐表口径），confirmed / running / awaiting_review → halted
+   * （@since task_1798476695694_22，S3 T4 · §6 组 5）。
+   *
+   * why 是新动作而不是复用 cancel：既有 `stratix_mission_halt` 的语义是「非终态 → cancelled
+   *   留终态墓碑」（不可逆），动作词也是 `cancel` —— 逐字不动（旧回执形状 = 提示词缓存的一部分）。
+   *   挂起是另一件事：**可逆**（halted 非终态，resume 回原相位），所以另开动作、落新相位词
+   *   `halted`，两件事在相位机上分得开（isTerminalPhase 不认 halted ⇒ 检查点照常可追加）。
+   *
+   * why 不开 draft / pending 这两条边：没开工的单没有「现场」可保（§6 连坐表 halt 行冻结的
+   *   是「在跑 task」）；想撤掉它们走既有 cancel / remove 出口。
+   *
+   * `haltPolicy` 给了就原样带上（§2.2 halt{maxWaitSec?,onTimeout?}）；形状校验（maxWaitSec
+   *   正整数 / onTimeout ∈ 词表）在工具入参层，相位机只认「给了就带、没给不带」。
+   */
+  | { type: 'suspend'; at: number; reason?: string; haltPolicy?: MissionView['haltPolicy'] }
+  /**
+   * `resume` —— halted → haltedFrom 记下的原相位（halt 配对动作）。halted 之外的相位一律拒
+   *   （非法迁移）—— resume 只认自己配对的挂起相位，与 reopen 只认 awaiting_review 同款窄边。
+   */
+  | { type: 'resume'; at: number };
 
 /** 终态只有 done / cancelled —— `awaiting_review` 是**在办**相位（等父会话复核，不是 worker 的活在制）。 */
 const TERMINAL_PHASES: readonly MissionPhase[] = ['done', 'cancelled'];
+/** halt 的合法源相位（可逆挂起只认这三格：draft/pending 没有「现场」可保，终态不可动）。 */
+const SUSPENDABLE_PHASES: readonly MissionPhase[] = ['confirmed', 'running', 'awaiting_review'];
 const COMPLETED_STATUSES: readonly string[] = ['completed', 'success', 'finalized', 'done'];
 
 export function isTerminalPhase(phase: MissionPhase): boolean {
@@ -837,6 +860,59 @@ export function missionCancelAuditNote(input: MissionCancelAuditNoteInput): stri
     + `任务=${taskId ? taskId : '-'}；操作者=driver`;
 }
 
+/** 编组**挂起**（可逆 halt）审计正文的最小输入：与取消审计链同构 —— 来源必带，原因 / 任务 id 缺省落默认标注。 */
+export interface MissionHaltedAuditNoteInput {
+  /** 挂起来源：`mission-halt`（父会话显式 halt，带自动恢复策略）/ `session-interrupt`（会话中断连动）。 */
+  readonly source: 'mission-halt' | 'session-interrupt';
+  /** 人类可读原因；缺省（或空白）⇒ 默认标注（不拒绝 —— 与取消审计链同一口径）。 */
+  readonly reason?: string;
+  /** 级联挂起时被 interrupt 的角色任务 id（§6 连坐表：halt → 在跑 task interrupt → held）；无 ⇒ `-`。 */
+  readonly taskId?: string;
+}
+
+/**
+ * 编组**挂起审计链**的检查点正文 —— 与 {@link missionCancelAuditNote} 逐字同构（词差只在
+ * 「取消（cancelled）」→「叫停（halted）」，来源 / 原因 / 任务 / 操作者四段同序同标点）。
+ *
+ * why 与取消链分开一份：挂起是**可逆**事件（resume 回原相位），取消是终态 —— 审计链的
+ *   「相位词」要如实区分（事后看履历才能分清「这单被叫停过又复活」与「这单死在了叫停上」）。
+ *   同构不等于共用：共用一份正文就得拿来源词表区分可逆与不可逆，读账的人要靠备注脑补相位。
+ *
+ * why 进 task-engine：与取消审计正文同一理由 —— 叫停（工具）/ 会话中断（编排面级联）两个
+ *   入口的落痕正文必须逐字同构，判据只有这一份。
+ *
+ * 时间戳不进正文（检查点本体 `{at, note}`，core 盖章）；操作者恒为 `driver` —— 与取消链同款纪律。
+ */
+export function missionHaltedAuditNote(input: MissionHaltedAuditNoteInput): string {
+  const reason = input.reason?.trim();
+  const taskId = input.taskId?.trim();
+  return `叫停（halted）：来源=${input.source}；`
+    + `原因=${reason ? reason : '未提供原因（默认标注：调用方未携带）'}；`
+    + `任务=${taskId ? taskId : '-'}；操作者=driver`;
+}
+
+/**
+ * halt 超时策略的**裁决纯函数**（§2.2 halt{maxWaitSec?,onTimeout?} 的「自动恢复」半边）：
+ * 挂起时长超过 maxWaitSec ⇒ 按策略裁决；没挂策略 / 还没到点 ⇒ `wait`（继续等人）。
+ *
+ * why 是纯函数：裁决只有一份 —— 编排面（工具层 / 泵）都从这里拿同一个答案，不各写一份
+ *   「到点没到点」的判断（两处判迟早漂）。写面仍归 resume 动作（相位机），本函数只答「该不该」。
+ *
+ * 缺省口径（保守）：没挂 haltPolicy = 永远 `wait` —— 治理文档没有「到点自动取消」的拍板，
+ *   onTimeout:'cancel' 本批不裁决（进则如实报 unsupported，不假装自动取消过）。
+ */
+export function missionHaltTimeoutDecision(
+  mission: Pick<MissionView, 'phase' | 'haltedAt' | 'haltPolicy'>,
+  now: number,
+): 'wait' | 'resume' {
+  if (mission.phase !== 'halted' || mission.haltedAt === undefined || mission.haltPolicy === undefined) {
+    return 'wait';
+  }
+  const { maxWaitSec, onTimeout } = mission.haltPolicy;
+  if (onTimeout !== 'resume' || !Number.isFinite(maxWaitSec) || maxWaitSec <= 0) return 'wait';
+  return now - mission.haltedAt >= maxWaitSec * 1000 ? 'resume' : 'wait';
+}
+
 /** 父会话撤单的**编组检查点正文**入参（@since task_1798237110467_6）。 */
 export interface MissionParentCancelNoteInput {
   /** 被撤的任务 id（撤单链点名它）；无 ⇒ `-`。 */
@@ -1134,6 +1210,28 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
     case 'defer': {
       if (current.phase !== 'running') return reject(current);
       return move(current, 'pending');
+    }
+    // 编组可逆挂起（§6 连坐表 halt 行）：confirmed / running / awaiting_review → halted。
+    //   先记后迁的次序由调用方保证（审计检查点对终态拒写，而 halted 非终态 ⇒ 挂起后再补记
+    //   也写得进；写面统一「先检查点后迁移」与取消审计链同款纪律）。
+    case 'suspend': {
+      if (!SUSPENDABLE_PHASES.includes(current.phase)) return reject(current);
+      return move(current, 'halted', {
+        haltedAt: action.at,
+        haltedFrom: current.phase,
+        ...(action.haltPolicy !== undefined ? { haltPolicy: action.haltPolicy } : {}),
+      });
+    }
+    // 挂起恢复（halt 配对）：halted → haltedFrom（原相位原样回退；haltPolicy / haltedAt
+    //   随 move 的补丁清场 —— 挂起是一场已收口的插曲，不留残键）。
+    case 'resume': {
+      if (current.phase !== 'halted') return reject(current);
+      const target = current.haltedFrom ?? 'running';
+      return move(current, target, {
+        haltedAt: undefined,
+        haltedFrom: undefined,
+        haltPolicy: undefined,
+      });
     }
   }
 }

@@ -73,6 +73,12 @@ import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
+// 挂起 / 恢复写面（@since task_1798476695694_22 · S3 T4 §6 组 5/7）：窄口工厂与缺省落库通路。
+import {
+  createDefaultTaskPersist,
+  createMissionLifecycleWriter,
+  createTaskLifecycleWriter,
+} from './hold-writer';
 import { DEFAULT_INSTANCE_ID, type CharacterView, type HudCommand, type ProjectInstanceId } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
@@ -694,6 +700,30 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   //   why 不是 HudCommand：task.fail 不在命令对等账本（失败只能由执行环程序化上报），
   //   与 missionWriter 同一条窄口端口纪律 —— 不改总线契约，不让 MCP 层绕过 core 的写面。
   const taskWriter = createTaskManager({ store });
+  // 挂起 / 恢复写面（@since task_1798476695694_22 · S3 T4 §6 组 5/7）：mission 的 suspend /
+  //   resume 与 task 的 hold / hold-resume 的唯一落点 —— 用**同一份 store** 构造（与
+  //   missionWriter / taskWriter 同一条窄口端口纪律），落库走既有 DAO 缺省通路
+  //   （createDefaultTaskPersist：loadTaskById → 改写 → upsertTask；行不存在不生行，
+  //   抛错只记日志 —— 快照已在 store）。
+  // why 不是 HudCommand：这些动作不在总线命令对等账本（同 taskWriter 的注），走窄口
+  //   既不改总线契约，也不让 MCP 层绕过相位机（裁决单源在 @stratix-rts/task-engine）。
+  // why try/catch：本进程可能没有库（stdio / 测试夹具宿主 —— getDatabase 未初始化即抛）。
+  //   缺库 ⇒ 写面照常装配（裁决照常生效），只是不落第二落点（快照已在 store，落库是
+  //   尽力而为 —— 与 createDefaultTaskPersist 的「抛错只记日志」同一口径）。
+  let persistTaskViaDao: ReturnType<typeof createDefaultTaskPersist> | undefined;
+  try {
+    persistTaskViaDao = createDefaultTaskPersist(getDatabase().getDatabase() as unknown as SqliteDatabaseLike);
+  } catch {
+    persistTaskViaDao = undefined;
+  }
+  const taskLifecycle = createTaskLifecycleWriter({
+    store,
+    ...(persistTaskViaDao !== undefined ? { persistTask: persistTaskViaDao } : {}),
+  });
+  const missionLifecycle = createMissionLifecycleWriter({
+    store,
+    ...(persistTaskViaDao !== undefined ? { persistTask: persistTaskViaDao } : {}),
+  });
   // 孤儿任务受控收尾（@since task_1797792082052_2 · mission_103 SPEC P1）：把「执行体已死、
   // 仍写着 running」的任务落 failed（既有终态，不新增相位）。
   // why 与代位拒收共用 `taskWriter`（core 的 task manager）：失败只能由执行环程序化上报，
@@ -896,6 +926,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 编组任务写入面（方案双轨）：双轨派生的唯一落点（core 的 manager 窄口）。
     missionWriter,
     taskWriter,
+    // 挂起 / 恢复写面（S3 T4 · task_1798476695694_22）：mission 域 resume / events 与
+    //   task 域 hold / resume 的唯一落点（缺省装配 —— stdio 等夹具宿主也拿得到同一份裁决）。
+    missionLifecycle,
+    taskLifecycle,
     // 落盘目录（方案双轨的合成记录 / 审计账本）：缺省与 gateway 一样走 resolveRuntimePaths()。
     dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
   };

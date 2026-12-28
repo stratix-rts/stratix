@@ -322,29 +322,34 @@ describe('S3 T2 组 4 · field filter 枚举（stratix_field battlefield_snapsho
 describe('S3 T2 组 5 · mission.resume / halt 级联：语义裁决面在 core，本批未交付（钉子钉缺席，不造恒败 action）', () => {
   const ctx = useContext([makeMission('mission_h', 'running')]);
 
-  it('stratix_mission 的 action 枚举里没有 resume（不造没有实现的 action）；core 编组七相无 halted；现役 halt 仍是 cancel 留墓碑', async () => {
+  it('stratix_mission 的 action 枚举收了 resume（S3 T4 落地：可逆挂起 suspend → halted + 配对恢复）；core 编组八相含 halted；现役 halt 仍是 cancel 留墓碑', async () => {
     const tools = await listTools(makeMainFaceServer(makeHost(ctx.get())));
     const mission = tools.find((tool) => tool.name === 'stratix_mission');
     const action = ((mission?.inputSchema['properties'] as Structured)['action'] as { enum: readonly string[] }).enum;
-    expect(action).not.toContain('resume');
+    expect(action).toContain('resume');
+    expect(action).toContain('events');
     expect(action).toContain('halt');
-    expect(MISSION_PHASES).not.toContain('halted');
-    expect(MISSION_PHASES).toEqual(['draft', 'pending', 'confirmed', 'running', 'awaiting_review', 'done', 'cancelled']);
-    const result = await callDomain(makeMainFaceServer(makeHost(ctx.get())), 'stratix_mission', 'resume', { missionId: 'mission_h' });
+    expect(MISSION_PHASES).toContain('halted');
+    expect(MISSION_PHASES).toEqual(['draft', 'pending', 'confirmed', 'running', 'halted', 'awaiting_review', 'done', 'cancelled']);
+    // resume 已有真实写面：非 halted 的编组回 illegal_transition（不再是 invalid_arguments 的缺席钉）。
+    const result = await callDomain(makeMainFaceServer(makeHost(ctx.get())), 'stratix_mission', 'resume', { mission_id: 'mission_h' });
     expect(result.isError).toBe(true);
-    expect(((structuredOf(result)['error'] as { code: string }).code)).toBe('invalid_arguments');
+    // v3 信封出口：域工具失败投影成顶层 code（invalid_transition）。
+    expect(String(structuredOf(result)['code'])).toBe('invalid_transition');
     // 现役 halt（旧面语义不动）：running → cancelled 留墓碑；名下在跑任务**不**级联（§2.1 级联表 halt 行「interrupt→held」今天 core 做不到）。
     const halted = await callDomain(makeMainFaceServer(makeHost(ctx.get())), 'stratix_mission', 'halt', { missionId: 'mission_h', reason: '核对现役语义' });
     expect(dataOf(halted)).toMatchObject({ phase: 'cancelled', halted: true });
   });
 
-  it('§2.1 级联语义表逐行对照 core 实况（哪一行今天做不到、证据在哪）—— 任务六态无 held；pending 冻结不派无实现', async () => {
+  it('§2.1 级联语义表逐行对照 core 实况（S3 T4 起可逆挂起的级联已落地：suspend 级联 hold；旧 halt 取消链仍不级联）—— 任务六态无 held；pending 冻结不派无实现', async () => {
     const { applyTaskAction } = await import('@stratix-rts/task-engine');
     expect(TASK_STATES).toEqual(['queued', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled']);
-    // 「在跑 task → held」：状态机没有 hold 动作 —— 任何动作字面量都进不了 TS 类型面，运行期唯一暂停边是 worker 计划门。
-    const held = applyTaskAction(makeTask({ status: 'running' }), { type: 'requestApproval', at: T0, plan: 'hold' });
-    expect(held.next.status).toBe('awaiting_approval'); // hold ≙ awaiting_approval 只是网关层承接假设（S3a），不是 held 态 —— 本批不据此造假。
-    // 「pending 冻结不派」：派发路径不读编组相位 —— 编组 cancelled 后名下 queued 任务原样在队列里（不连锁、也不冻结）。
+    // 「在跑 task → held」已落地：hold 动作进状态机 —— status 原值不动 + hold 留痕（编排词，不是第七相位）。
+    const held = applyTaskAction(makeTask({ status: 'running' }), { type: 'hold', at: T0, reason: '级联核对' });
+    expect(held.next.status).toBe('running');
+    expect(held.next.hold).toEqual({ heldAt: T0, previousStatus: 'running', reason: '级联核对' });
+    // 「pending 冻结不派」：派发路径不读编组相位 —— 旧 halt（取消链）后名下 queued 任务原样在队列里（不连锁、也不冻结）；
+    //   可逆挂起的级联由 suspend 写面投 hold（见 s3-t4-wiring 的级联块）。
     const store = ctx.get().store;
     store.setState((state) => ({ ...state, tasks: [makeTask({ id: 'task_q', status: 'queued', missionId: 'mission_h', startedAt: null, endedAt: null, output: '' })] }));
     await callDomain(makeMainFaceServer(makeHost(ctx.get())), 'stratix_mission', 'halt', { missionId: 'mission_h', reason: '核对冻结语义' });
@@ -397,7 +402,7 @@ describe('S3 T2 组 6 · goal.link + goal.get 联动读回（真 goal 服务 + �
     // goal 域枚举：link 进、close 不进（不立假相位）。
     const tools = await listTools(server);
     const action = (((tools.find((tool) => tool.name === 'stratix_goal')?.inputSchema['properties'] as Structured)['action']) as { enum: readonly string[] }).enum;
-    expect(action).toEqual(['propose', 'advance', 'get', 'link']);
+    expect(action).toEqual(['propose', 'advance', 'get', 'link', 'close']);
   });
 
   it('拒收面：goal 不在任务上 → goal_not_found；编组不在册 → mission_not_found；无落盘目录 → internal_error 且不绑（零台账行）', async () => {

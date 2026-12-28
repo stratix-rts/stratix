@@ -2851,6 +2851,9 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.link !== undefined ? { link: task.link } : {}),
     // program 编组归属（SAC W4）：attach 后的快照经这里落库；旧写方无此键时 COALESCE 不清账。
     ...(task.programId !== undefined ? { programId: task.programId } : {}),
+    // 挂起留痕（S3 T4 · task_1798476695694_22）：hold 在位才带键（status 原值不动 —— 挂起不是
+    //   相位；task_meta.hold JSON 落盘，读口 parseTaskMeta 原样带回，重启后冻结判据还看得到）。
+    ...(task.hold !== undefined ? { hold: task.hold } : {}),
   };
 }
 

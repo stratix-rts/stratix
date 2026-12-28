@@ -173,6 +173,9 @@ export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     ...(record.rejectedAt !== undefined ? { rejectedAt: record.rejectedAt } : {}),
     ...(record.resubmissionCount !== undefined ? { resubmissionCount: record.resubmissionCount } : {}),
     ...(record.dependsOn !== undefined ? { dependsOn: [...record.dependsOn] } : {}),
+    // 挂起留痕（S3 T4 · task_1798476695694_22）：task_meta.hold 的 JSON → hold 键（status 原值
+    //   不动 —— 挂起不是相位；坏形状的行在 DAO 读口 parseTaskMeta 已被丢键，这里只管带回）。
+    ...(record.hold !== undefined ? { hold: record.hold } : {}),
     // 成果物清单（task-214 契约增补⑤）：库里存的是 JSON 串，契约面是结构化对象 ——
     //   这里解析（宽容：坏 JSON / 老行 ⇒ 不带这个键，读口按「无成果物」处理）。
     ...(record.artifacts && parseTaskArtifactsJson(record.artifacts)
