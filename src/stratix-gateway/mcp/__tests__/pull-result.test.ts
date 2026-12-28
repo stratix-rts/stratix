@@ -180,8 +180,9 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     //   task_1797248612698_26 再追加 eval 确认一件（32），task_1797332795253_52 再追加编排原语四件
     //   （task_events 3.45 / delivery_merge 3.55 / release_deploy 33 / escalate_report 34）
     //   task_1797772802273_4 再追加 team 域一件（team_create 36）、task_1798260696683_40 再追加一件（team_bootstrap 36.5，清单末位）
-    //   ⇒ B04 收尾段往后挪十位，段内相对次序不变。
-    expect(names.slice(-22)).toEqual([
+    //   task_1798423742012_33 再追加 team 域一件（team_wizard 36.6，清单末位）
+    //   ⇒ B04 收尾段往后挪十一位，段内相对次序不变。
+    expect(names.slice(-23)).toEqual([
       'stratix_task_heartbeat',
       'stratix_task_complete',
       'stratix_task_fail',
@@ -203,7 +204,8 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
       'stratix_release_drift', // §2.76（task_1797886721654_14）：排序位 33.5
       'stratix_escalate_report', // §2.66（v1.64）：排序位 34
       'stratix_team_create', //     §2.74（task_1797772802273_4）：排序位 36
-      'stratix_team_bootstrap', //   §2.78（task_1798260696683_40）：排序位 36.5，清单末位
+      'stratix_team_bootstrap', //   §2.78（task_1798260696683_40）：排序位 36.5
+      'stratix_team_wizard', //     §2.80（task_1798423742012_33）：行业模板入口，排序位 36.6，清单末位
     ]);
     // 位次是 JS 数：29.10 就是 29.1（会排到 29.2 之前）⇒ 29.9 之后用 29.91 / 29.92。
     expect([taskCompleteTool.order, taskFailTool.order, taskQuestionTool.order]).toEqual([29.9, 29.91, 29.92]);

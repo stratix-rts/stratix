@@ -28,6 +28,11 @@
  * ============ 硬前置（如实说清，不假装零前置）============
  *   建队要有**活跃 driver**（§3.5 的确认者 / 审批拍板者）与**非空名册**（拟名查重 + 绑定 CLI 继承）。
  *
+ * ============ 组合入口（M2-M1 · task_1798423742012_33）============
+ *   一次建队调用的全部实现收在 `runTeamBootstrap`（文件末尾）：本工具的 handler 只做入参门，
+ *   `stratix_team_wizard`（一句话建队向导 · 行业模板）经它**组合**本件 —— 注入行业模板与定死的队形，
+ *   队形装配 / 拟名 / 护栏 / 写面 / 幂等台账仍只在这里有一份（不另起炉灶）。
+ *
  * 禁止事项：
  *   1. 绕过 core 总线直接写状态；
  *   2. 编造护栏数值（全部引用既有事实源）、编造 id（没落地就如实报错）；
@@ -87,13 +92,35 @@ const TEMPLATE_CHOICES = [
 type BootstrapTemplateId = (typeof TEMPLATE_CHOICES)[number];
 
 /** 队形来源标注（如实说清队形是怎么来的 —— 「说了算了」是本仓反复点名的缺口）。 */
-type TemplateSource = 'explicit' | 'goal-signal' | 'default-combined';
+type TemplateSource = 'explicit' | 'goal-signal' | 'default-combined' | 'wizard-fixed';
 
 const TEMPLATE_SOURCE_LABEL: Readonly<Record<TemplateSource, string>> = Object.freeze({
   explicit: '调用方指定',
   'goal-signal': '从这句话里认出来的',
   'default-combined': '默认组合（这句话里没认出建队方式）',
+  // 向导（stratix_team_wizard）经 runTeamBootstrap 组合本件时：队形由向导定死、不从句中认
+  //（行业模板不改队形 —— 两类行业模板恒为「编排者-工人 + 评估-优化循环」）。
+  'wizard-fixed': '向导固定队形（行业模板不改队形，不从这句话里认）',
 });
+
+/**
+ * 向导注入的**行业模板**（`stratix_team_wizard` 经 `runTeamBootstrap` 传入；本件单独调用时恒无）。
+ *
+ * why 是一份注入而不是本件自己认：行业（游戏开发 / 通用工程）与队形（顺序链 / 并行 / …）是
+ *   **两个正交的轴** —— 本件只管队形，行业归向导的关键词模板表管；两轴各自单源，不互相抄。
+ */
+export interface TeamBootstrapDomain {
+  /** 行业模板 id（进回执的 `wizard.template`；本件不消费）。 */
+  readonly id: string;
+  /** 行业模板标签（进 persona / 编组任务标题 / brief / 选队形检查点）。 */
+  readonly label: string;
+  /** 这支队为谁活的一句话（进 persona 与 brief 需求段）。 */
+  readonly focus: string;
+  /** 句子里没点名职责时，工人位的缺省职责（顺序即落位顺序；多出工人数的截掉）。 */
+  readonly defaultDuties: readonly string[];
+  /** 追加到编组 brief 验收段的行业验收口径。 */
+  readonly acceptanceAddendum: string;
+}
 
 /**
  * 认不出建队方式时的**默认模板**：编排者-工人（§2「你看着分工」）。
@@ -189,6 +216,8 @@ interface BootstrapPlan {
   readonly teamContract: TeamGuardrailContract;
   /** 模板特有护栏条目（chainGate / parallelBatchLimit / dispatchPolicy / reworkStopPolicy）。 */
   readonly templateExtras: Readonly<Record<string, string | number>>;
+  /** 行业模板标签（向导注入时有；本件单独调用 = null）。 */
+  readonly domainLabel: string | null;
   readonly missionTitle: string;
   readonly missionBrief: MissionBrief;
 }
@@ -308,8 +337,13 @@ type WorkerCountSource = 'explicit-param' | 'goal-headcount' | 'goal-duties' | '
 interface WorkerCountPlan {
   readonly workers: number;
   readonly source: WorkerCountSource;
-  /** 用户点名的职责（顺序即出现顺序）。 */
+  /** 落到成员位上的职责（顺序即落位顺序）。缺省路径 = 用户在句子里点名的职责。 */
   readonly duties: readonly string[];
+  /**
+   * 每项职责的来路（与 duties 同长）。缺省（undefined）= 全部「用户指定」—— 本件单独调用时的既有口径；
+   * 向导注入行业模板时，句子里没点名的职责如实标「模板缺省」（不把模板补位说成用户说的）。
+   */
+  readonly dutyOrigins?: readonly ('user-specified' | 'template-default')[];
   /** 人数依据的人话。 */
   readonly note: string;
 }
@@ -410,9 +444,12 @@ function buildPlan(
   driver: string,
   agentKind: AgentKind,
   guardrailOverrides: { readonly timeoutMs?: number; readonly budgetTokens?: number },
+  domain?: TeamBootstrapDomain,
 ): BootstrapPlan {
   const goal = goalRaw.trim();
   const spec = teamTemplateSpec(template);
+  // 人设与编组任务里「按哪个模板」的标签：向导注入行业模板时写行业标签（队形标签仍在 formation.summary 里）。
+  const templateLabel = domain?.label ?? spec.label;
   const roster = rosterOf(host, instanceId);
   const taken = new Set(roster.map((character) => character.name.toLowerCase()));
 
@@ -455,17 +492,21 @@ function buildPlan(
   }
 
   // 职责落位：用户点名的职责先落在**工人位**（干活的就是工人），名额不够再落到其余角色位。
+  // 来路跟着职责走（与职责同一个 cursor），不按成员下标取 —— 否则「工人二」会错拿成「用户指定」。
   const dutySlots: (string | null)[] = planned.map(() => null);
+  const dutyOriginSlots: ('user-specified' | 'template-default')[] = planned.map(() => 'user-specified');
   let cursor = 0;
   for (let i = 0; i < dutySlots.length && cursor < workerCount.duties.length; i += 1) {
     if (planned[i]?.role === 'worker') {
       dutySlots[i] = workerCount.duties[cursor] ?? null;
+      dutyOriginSlots[i] = workerCount.dutyOrigins?.[cursor] ?? 'user-specified';
       cursor += 1;
     }
   }
   for (let i = 0; i < dutySlots.length && cursor < workerCount.duties.length; i += 1) {
     if (dutySlots[i] === null) {
       dutySlots[i] = workerCount.duties[cursor] ?? null;
+      dutyOriginSlots[i] = workerCount.dutyOrigins?.[cursor] ?? 'user-specified';
       cursor += 1;
     }
   }
@@ -473,17 +514,20 @@ function buildPlan(
   const summary = formationSummary(template, workers);
   const hasNamedDuty = workerCount.duties.length > 0;
   const members: BootstrapMember[] = planned.map((member, i) => {
+    // 来路按成员下标取（dutyOriginSlots 在落位时已按职责 cursor 填好）。
     const duty = dutySlots[i] ?? null;
+    const dutyOrigin = dutyOriginSlots[i] ?? 'user-specified';
     const dutyClause = duty
-      ? `职责：${duty}（用户指定）。`
+      ? `职责：${duty}（${dutyOrigin === 'template-default' ? '模板缺省' : '用户指定'}）。`
       : (hasNamedDuty ? '职责：通用成员（用户未点名，按模板补位）。' : '');
+    const domainClause = domain ? `行业侧重：${domain.focus}` : '';
     return {
       role: member.role,
       roleLabel: member.label,
       name: member.name,
       agentKind,
       skinId: SKIN_IDS[(roster.length + i) % SKIN_IDS.length],
-      persona: `【${member.label}】围绕目标「${goal}」按「${spec.label}」模板协作：${ROLE_DUTY[member.role]}。队形：${summary}。${dutyClause}`,
+      persona: `【${member.label}】围绕目标「${goal}」按「${templateLabel}」模板协作：${ROLE_DUTY[member.role]}。队形：${summary}。${domainClause}${dutyClause}`,
       duty,
     };
   });
@@ -507,8 +551,8 @@ function buildPlan(
     .join('；');
 
   const missionBrief: MissionBrief = {
-    requirements: `围绕目标「${goal}」组建一支队并完成交付：${summary}。`,
-    acceptance: `${TEAM_GUARDRAIL_FACTS.verificationStopCondition}${spec.verificationNote} 验收命令（${teamContract.verificationCommands.length} 条）：${teamContract.verificationCommands.map((item) => item.name).join(' / ')} —— 逐条 exit 0 才算通过。`,
+    requirements: `围绕目标「${goal}」${domain ? `按「${domain.label}」行业模板` : ''}组建一支队并完成交付：${summary}。${domain ? `${domain.focus}` : ''}`,
+    acceptance: `${TEAM_GUARDRAIL_FACTS.verificationStopCondition}${spec.verificationNote} 验收命令（${teamContract.verificationCommands.length} 条）：${teamContract.verificationCommands.map((item) => item.name).join(' / ')} —— 逐条 exit 0 才算通过。${domain ? domain.acceptanceAddendum : ''}`,
     deliverables: `${members.length} 个新角色档案（${members.map((member) => member.name).join('、')}）+ 一条指派给全队的父任务。`,
     constraints: `确认由活跃 driver ${driver} 执行（§3.5 确认者恒是副驾，不是自循环自己）；队形：${summary}；${spec.constraint}；模板护栏：${extrasText}；返修 ≤${guardrails.maxReworkRounds} 轮（达上限转副驾确认）；超时 ${guardrails.timeoutMs}ms；共享预算 ${guardrails.budgetTokens} token（跨轮共享，不每轮重置）；输出事件 ≤${guardrails.maxOutputEvents}；在制品 ≤${guardrails.wipLimit}；单 driver；可经 ${TEAM_GUARDRAIL_FACTS.haltEndpoint} 一键停止。${guardrailHumanLine}
 ${guardrailBlock}
@@ -527,7 +571,10 @@ ${bootstrapBlock}`,
     guardrails,
     teamContract,
     templateExtras,
-    missionTitle: `一句话建队 · ${spec.label} · ${goal}`,
+    domainLabel: domain?.label ?? null,
+    missionTitle: domain
+      ? `一句话建队 · ${spec.label} · ${domain.label} · ${goal}`
+      : `一句话建队 · ${spec.label} · ${goal}`,
     missionBrief,
   };
 }
@@ -586,7 +633,7 @@ function executeBootstrap(host: McpHost, plan: BootstrapPlan): BootstrapOutcome 
   checkpoint(
     host,
     missionId,
-    `选队形：${plan.templateLabel}（来源：${TEMPLATE_SOURCE_LABEL[plan.templateSource]}${plan.templateSignals.length > 0 ? ` · 命中信号 ${plan.templateSignals.join('、')}` : ''}）· 队形：${plan.formation.summary}`,
+    `选队形：${plan.templateLabel}（来源：${TEMPLATE_SOURCE_LABEL[plan.templateSource]}${plan.templateSignals.length > 0 ? ` · 命中信号 ${plan.templateSignals.join('、')}` : ''}）· 队形：${plan.formation.summary}${plan.domainLabel ? ` · 行业模板：${plan.domainLabel}` : ''}`,
   );
 
   // ② 建档（每建一个记一条 —— 名册与战场单位同步长出来）。
@@ -872,85 +919,168 @@ export const teamBootstrapTool: ToolSpec = {
   handler: async (args, host) => {
     // —— 入参（形状与范围）——
     const goal = requireString(args, 'goal');
-    if (countCodePoints(goal) > MAX_PREVIEW_GOAL_CODEPOINTS) {
-      throw new McpToolError('invalid_arguments', `目标超过 ${MAX_PREVIEW_GOAL_CODEPOINTS} 码点上限`, {
-        hint: '写短一点，一句话说清建队方式与目标',
-      });
-    }
-    const templateArg = optionalEnum(args, 'template', TEMPLATE_CHOICES);
-    const workerCountArg = optionalInteger(args, 'workerCount', { min: 1, max: MAX_TEAM_MEMBERS - 2 });
-    const timeoutArg = optionalInteger(args, 'timeoutMs', { min: 1000, max: 24 * 60 * 60 * 1000 });
-    const budgetArg = optionalInteger(args, 'budgetTokens', { min: 1000, max: 100_000_000 });
-    const approvalByArg = optionalString(args, 'approvalBy');
-    const confirm = optionalBoolean(args, 'confirm', true);
-    const instanceId = optionalString(args, 'instanceId') ?? DEFAULT_INSTANCE_ID;
-    const idempotencyKey = optionalString(args, 'idempotencyKey');
-
-    // —— 幂等回放（写面才消耗台账；计划面不消耗）——
-    if (confirm && idempotencyKey !== undefined) {
-      const replay = idempotencyRecords.get(idempotencyKey);
-      if (replay) {
-        return toToolResult({ ok: true, data: { ...replay, idempotent_replay: true } });
-      }
-    }
-
-    // —— 队形选择 + 人数 + 前置守门 + 计划 ——
-    const choice = resolveTemplate(goal, templateArg);
-    const driver = activeDriverOf(host, instanceId);
-    if (!driver) {
-      throw new McpToolError(
-        'driver_not_active',
-        '当前项目没有活跃 driver（确认者缺位）· 请先接管 driver 再建队',
-        { hint: '用 stratix_driver_claim 接管本项目的驱动权后再建队' },
-      );
-    }
-    if (approvalByArg !== undefined && approvalByArg !== driver) {
-      throw new McpToolError(
-        'invalid_arguments',
-        `审批拍板者写的是「${approvalByArg}」，但当前活跃 driver 是「${driver}」· 两者不一致`,
-        { hint: '§3.5 单 driver：确认者恒是当前活跃 driver，不能自选 —— 改成本项目的活跃 driver 或不传' },
-      );
-    }
-    const roster = rosterOf(host, instanceId);
-    if (roster.length === 0) {
-      throw new McpToolError(
-        'invalid_arguments',
-        '当前项目名册为空，没有可派生拟名的既有角色 · 请先建档一个角色',
-        { hint: '用 stratix_character_create 建一个角色再建队（建队的硬前置，与界面向导同一套）' },
-      );
-    }
-    const workerCount = resolveWorkerCount(goal, workerCountArg, choice.template);
-    const plan = buildPlan(
-      host,
-      instanceId,
+    const run = await runTeamBootstrap(host, {
       goal,
-      choice.template,
-      choice.source,
-      choice.signals,
-      workerCount,
-      driver,
-      agentKindFor(host, instanceId, driver),
-      { ...(timeoutArg !== undefined ? { timeoutMs: timeoutArg } : {}), ...(budgetArg !== undefined ? { budgetTokens: budgetArg } : {}) },
-    );
-    if (roster.length + plan.formation.size > MAX_CHARACTERS_PER_INSTANCE) {
-      throw new McpToolError(
-        'invalid_arguments',
-        `名册 ${roster.length} + 本队 ${plan.formation.size} 超上限 ${MAX_CHARACTERS_PER_INSTANCE}，建不下这个队`,
-      );
-    }
-
-    // —— 零写面 / 写面 ——
-    if (!confirm) {
-      return toToolResult({ ok: true, data: planData(plan) });
-    }
-    const outcome = executeBootstrap(host, plan);
-    const data = buildData(plan, outcome, host);
-    if (idempotencyKey !== undefined) {
-      rememberIdempotency(idempotencyKey, data);
-    }
-    return toToolResult({ ok: true, data });
+      template: optionalEnum(args, 'template', TEMPLATE_CHOICES),
+      workerCount: optionalInteger(args, 'workerCount', { min: 1, max: MAX_TEAM_MEMBERS - 2 }),
+      timeoutMs: optionalInteger(args, 'timeoutMs', { min: 1000, max: 24 * 60 * 60 * 1000 }),
+      budgetTokens: optionalInteger(args, 'budgetTokens', { min: 1000, max: 100_000_000 }),
+      approvalBy: optionalString(args, 'approvalBy'),
+      confirm: optionalBoolean(args, 'confirm', true),
+      instanceId: optionalString(args, 'instanceId') ?? DEFAULT_INSTANCE_ID,
+      idempotencyKey: optionalString(args, 'idempotencyKey'),
+    });
+    return toToolResult({ ok: true, data: run.data });
   },
 };
+
+// ============================================================================
+// 一次建队调用（工具 handler 与向导共用的组合入口）
+// ============================================================================
+
+/** 一次建队调用的入参（已过入参门的值；工具 handler 与 `stratix_team_wizard` 共用这一份）。 */
+export interface TeamBootstrapRunInput {
+  readonly goal: string;
+  /** 队形模板（缺省 = 从这句话里认；认不出落默认组合）。 */
+  readonly template?: BootstrapTemplateId;
+  /**
+   * 队形定死、不从句中认（向导用）：行业模板不改队形 ⇒ 句子里有没有别的建队方式信号都不影响，
+   * 歧义句也不拒（向导替用户定了队形 —— 来源如实标 wizard-fixed）。缺省 false = 既有口径。
+   */
+  readonly formationLocked?: boolean;
+  /** 工人数（显式给定 ⇒ 人数由它定，不从句子里认）。 */
+  readonly workerCount?: number;
+  readonly timeoutMs?: number;
+  readonly budgetTokens?: number;
+  readonly approvalBy?: string;
+  readonly confirm: boolean;
+  readonly instanceId: string;
+  readonly idempotencyKey?: string;
+  /** 向导注入的行业模板（本件单独调用 = undefined）。 */
+  readonly domain?: TeamBootstrapDomain;
+}
+
+/** 一次建队调用的结果：回执数据段 + 是否幂等回放（回放时不再建队、不派任何命令）。 */
+export interface TeamBootstrapRunResult {
+  readonly data: BootstrapData;
+  readonly replayed: boolean;
+}
+
+/**
+ * 句子里点名的职责（「负责 X 和 Y」）；解析层拒了但认得出成员的（如「做一个…队，负责设计和测试」被人数冲突拒），
+ * 认出来的照用（与 resolveWorkerCount 对人数的口径一致：认得出来的不丢）；什么都认不出 = 没点名（不猜）。
+ */
+function goalDutiesOf(goal: string): readonly string[] {
+  const parsed = parseTeamRequest(goal);
+  const members = parsed.ok ? parsed.request.members : (parsed.members ?? []);
+  return members.filter((member) => !member.generic).map((member) => member.role);
+}
+
+/**
+ * 人数计划叠加行业模板的缺省职责（向导路径）：句子里点名的职责照旧优先，没点名才用模板缺省 ——
+ * 来路逐项如实标（模板补位不冒充用户说的）；缺省职责多出工人数的截掉（编排者 / 复核者位不接行业缺省职责）。
+ */
+function withDomainDuties(plan: WorkerCountPlan, goal: string, domain: TeamBootstrapDomain): WorkerCountPlan {
+  if (plan.duties.length > 0) return plan;
+  const named = goalDutiesOf(goal);
+  if (named.length > 0) {
+    return { ...plan, duties: named, dutyOrigins: named.map(() => 'user-specified' as const) };
+  }
+  const defaults = domain.defaultDuties.slice(0, plan.workers);
+  return {
+    ...plan,
+    duties: defaults,
+    dutyOrigins: defaults.map(() => 'template-default' as const),
+    note: `${plan.note}；职责取「${domain.label}」模板缺省（${defaults.length} 项）`,
+  };
+}
+
+/**
+ * 一次建队调用（队形选择 + 人数 + 前置守门 + 计划 + 可选写面）—— 工具 handler 与向导共用的**唯一**实现。
+ *
+ * why 抽成函数：`stratix_team_wizard`（M2-M1）要「组合」本件而不是再抄一份建队链 ——
+ *   队形装配 / 拟名 / 护栏 / 写面 / 幂等台账都只在这里有一份，向导只注入行业模板与定死的队形。
+ */
+export async function runTeamBootstrap(host: McpHost, input: TeamBootstrapRunInput): Promise<TeamBootstrapRunResult> {
+  const { goal, confirm, instanceId, idempotencyKey } = input;
+
+  if (countCodePoints(goal) > MAX_PREVIEW_GOAL_CODEPOINTS) {
+    throw new McpToolError('invalid_arguments', `目标超过 ${MAX_PREVIEW_GOAL_CODEPOINTS} 码点上限`, {
+      hint: '写短一点，一句话说清建队方式与目标',
+    });
+  }
+
+  // —— 幂等回放（写面才消耗台账；计划面不消耗）——
+  if (confirm && idempotencyKey !== undefined) {
+    const replay = idempotencyRecords.get(idempotencyKey);
+    if (replay) {
+      return { data: { ...replay, idempotent_replay: true }, replayed: true };
+    }
+  }
+
+  // —— 队形选择 + 人数 + 前置守门 + 计划 ——
+  const choice: TemplateChoice = input.formationLocked
+    ? { template: input.template ?? DEFAULT_TEMPLATE_ID, source: 'wizard-fixed', signals: [] }
+    : resolveTemplate(goal, input.template);
+  const driver = activeDriverOf(host, instanceId);
+  if (!driver) {
+    throw new McpToolError(
+      'driver_not_active',
+      '当前项目没有活跃 driver（确认者缺位）· 请先接管 driver 再建队',
+      { hint: '用 stratix_driver_claim 接管本项目的驱动权后再建队' },
+    );
+  }
+  if (input.approvalBy !== undefined && input.approvalBy !== driver) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `审批拍板者写的是「${input.approvalBy}」，但当前活跃 driver 是「${driver}」· 两者不一致`,
+      { hint: '§3.5 单 driver：确认者恒是当前活跃 driver，不能自选 —— 改成本项目的活跃 driver 或不传' },
+    );
+  }
+  const roster = rosterOf(host, instanceId);
+  if (roster.length === 0) {
+    throw new McpToolError(
+      'invalid_arguments',
+      '当前项目名册为空，没有可派生拟名的既有角色 · 请先建档一个角色',
+      { hint: '用 stratix_character_create 建一个角色再建队（建队的硬前置，与界面向导同一套）' },
+    );
+  }
+  const baseWorkerCount = resolveWorkerCount(goal, input.workerCount, choice.template);
+  const workerCount = input.domain ? withDomainDuties(baseWorkerCount, goal, input.domain) : baseWorkerCount;
+  const plan = buildPlan(
+    host,
+    instanceId,
+    goal,
+    choice.template,
+    choice.source,
+    choice.signals,
+    workerCount,
+    driver,
+    agentKindFor(host, instanceId, driver),
+    {
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(input.budgetTokens !== undefined ? { budgetTokens: input.budgetTokens } : {}),
+    },
+    input.domain,
+  );
+  if (roster.length + plan.formation.size > MAX_CHARACTERS_PER_INSTANCE) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `名册 ${roster.length} + 本队 ${plan.formation.size} 超上限 ${MAX_CHARACTERS_PER_INSTANCE}，建不下这个队`,
+    );
+  }
+
+  // —— 零写面 / 写面 ——
+  if (!confirm) {
+    return { data: planData(plan), replayed: false };
+  }
+  const outcome = executeBootstrap(host, plan);
+  const data = buildData(plan, outcome, host);
+  if (idempotencyKey !== undefined) {
+    rememberIdempotency(idempotencyKey, data);
+  }
+  return { data, replayed: false };
+}
 
 /** 绑定 CLI：从活跃 driver 对应的名册角色读 kind，认不得回落 claude-code（与既有链同口径）。 */
 function agentKindFor(host: McpHost, instanceId: string, driver: string): AgentKind {
