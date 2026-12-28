@@ -104,6 +104,14 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   //   **worker 面一个字都不加**（worker.ts 的白名单不动 —— 那是硬约束）。
   //   顺序 = 注册表里的排序位（35 / 35.1 / 35.2 / 35.3）。
   ...MEMO_MCP_TOOL_NAMES,
+  // S2a 域工具化第一批（task_1798433676158_24 · docs/design/mcp-surface-final-spec.md §2.2 编排视图）：
+  //   mission / task / pipeline / goal 四域工具进副驾面 —— 编排者是域工具的目标消费者（action 选动作，
+  //   描述即文档）。旧面逐动作工具**一个不撤**（金丝雀并存：上列白名单原样保留，两面回执同形）。
+  //   顺序 = 注册表里的排序位（37 / 37.1 / 37.2 / 37.3，清单末位）。
+  'stratix_mission',
+  'stratix_task',
+  'stratix_pipeline',
+  'stratix_goal',
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

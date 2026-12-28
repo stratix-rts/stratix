@@ -198,7 +198,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **排序位 ≠ 本文档的条目号**：两者**不再逐一对应**，是两套编号。条目号按「只加不删」递增（新条目永远追加在末尾，如 §2.9）；排序位按**域聚拢**（`mission` 域的工具挨在一起）。新增工具时：条目号取当前最大条目号 +1，排序位插进自己域的位置 —— 既有工具之间的相对次序不变。
 
-**注册工具矩阵（79 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
+**注册工具矩阵（87 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
 
 ```bash
 npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'; import { buildToolRegistry } from './src/stratix-gateway/mcp/registry'; const tools = buildToolRegistry(DEFAULT_MCP_TOOLS).listTools(); console.log('| 位次 | MCP 工具 | 域 | 动作 | 排序位 | 读写 |'); console.log('|---:|---|---|---|---:|---|'); tools.forEach((tool, index) => console.log('| ' + (index + 1) + ' | \`' + tool.name + '\` | ' + (tool.domain ?? '—') + ' | ' + (tool.verb ?? '—') + ' | ' + (tool.order ?? '—') + ' | ' + (tool.readOnly ? '只读' : '写') + ' |'));"
@@ -290,6 +290,10 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 | 81 | `stratix_team_create` | team | create | 36 | 写 |
 | 82 | `stratix_team_bootstrap` | team | bootstrap | 36.5 | 写 |
 | 83 | `stratix_team_wizard` | team | wizard | 36.6 | 写 |
+| 84 | `stratix_mission` | mission | create/confirm/decompose/dualtrack/synthesize/status/update/checkpoint/ready/complete/halt/reopen/withdraw/cancel | 37 | 写 |
+| 85 | `stratix_task` | task | enqueue/assign/status/list/result/events/wait/approve/reject/steer/ask_progress/attach_link/discard_delivery/cancel/fail/question | 37.1 | 写 |
+| 86 | `stratix_pipeline` | pipeline | create/query/advance | 37.2 | 写 |
+| 87 | `stratix_goal` | goal | propose/advance/get | 37.3 | 写 |
 <!-- MCP-TOOL-MATRIX:END -->
 
 
@@ -360,7 +364,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
   （`status=resolved` + 逐条 `conflicts`：驼峰键 / 下划线键 / 参数路径 / `chosen=camel`）——
   静默取一个 = 调用方以为自己改的那份生效了。
 
-**落在协议边界，不落在 80 份工具实现里**：对外广播的 schema（`tools/list`）与运行期 schema 门用的是**同一份驼峰 schema**
+**落在协议边界，不落在 87 份工具实现里**：对外广播的 schema（`tools/list`）与运行期 schema 门用的是**同一份驼峰 schema**
 （`src/stratix-gateway/mcp/dialect.ts` 的 `planDialect`）；工具实现内部读什么键是实现细节（core 侧的数据面本来就是 camelCase）。
 门放行之后，方言层把驼峰键转回实现内部的键（`toInternal`），业务代码一个字不动 —— 换契约不必换 21k 行工具代码。
 归一层（协议边界另一侧）负责把下划线拼写收进驼峰口径 —— 一处覆盖全部契约驱动工具，不逐工具打补丁。
@@ -380,15 +384,17 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 以及值为 `null` 的字段（"没这个事实"不必占一个键）。去掉的是**键**，不是事实：同一件事在 `debug: true` 下仍能取到。
 
 **`debug: true` 取全量**：每件工具都接受可选的 `debug` 布尔入参（写进广播的 schema，调用方看得见），带它就回全量投影。
-投影做在**协议层一处**（`src/stratix-gateway/mcp/compact.ts`），不是逐工具各写一套 —— 80 份口径必然漂移。
+投影做在**协议层一处**（`src/stratix-gateway/mcp/compact.ts`），不是逐工具各写一套 —— 87 份口径必然漂移。
 
 ### 2.0.3 双视图（tools/list 按调用方身份分面）
 
 | 面 | 入口 | 工具集 | 面向 |
 |---|---|---|---|
 | worker 面 | stdio（`src/stratix-gateway/mcp/bin/stratix-mcp.ts`） | 10 件 worker 协议工具（`WORKER_MCP_TOOL_NAMES`） | 拉一条活、干完、报结局的 worker |
-| 副驾面 | HTTP `/mcp/copilot` | 副驾白名单 63 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | 编排者：派单 / 编组 / 收尾 |
-| 主面 | HTTP `/mcp` | 全量（`DEFAULT_MCP_TOOLS`，80 件） | 开发与父会话 |
+| 副驾面 | HTTP `/mcp/copilot` | 副驾白名单 67 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot 与 S2a 四域工具） | 编排者：派单 / 编组 / 收尾 |
+| 主面 | HTTP `/mcp` | 全量（`DEFAULT_MCP_TOOLS`，87 件）；该端点另挂管线三件 `PIPELINE_MCP_TOOLS` 与执行体上架两件 `EXECUTOR_ONBOARD_MCP_TOOLS`，`/mcp` 的 tools/list 实际 92 件 | 开发与父会话 |
+
+> 件数口径（task_1798433676158_24 纠偏）：本文与 `scripts/design/compat-matrix-check.mjs` 的「主面件数」一律指 **`DEFAULT_MCP_TOOLS` 注册表件数**（87 = 83 件逐动作工具 + S2a 四域工具）；`/mcp` 端点在组合根另挂管线三件与执行体上架两件，实际 tools/list 为 92 件 —— 两套数字不混写。副驾白名单 67 = 63 + S2a 四域工具。
 
 worker 面的可见集是**显式白名单**（不是"全量减去黑名单"）：新增工具默认**不**给 worker 看，要开是人显式开一条。
 worker 看不见：编组任务面（`stratix_mission_*`）、世界快照、用量台账、驱动者状态、调度策略、编排写面
@@ -446,7 +452,7 @@ vendored 产物（如 ply2d 的 `dist/`，task_1797591970648_7 实证 48 文件�
 
 { "ok": true, "data": {
   "taken_at": 1754000000000, "totals": { "units": 6, "missions": 2, "tasks": 3, "characters": 4 },
-  "server": { "build": "df1069a9", "started_at": 1754000000000, "tool_count": 80 },
+  "server": { "build": "df1069a9", "started_at": 1754000000000, "tool_count": 87 },
   "units": { "returned": 6, "total": 6, "truncated": false, "items": [
     { "id": "unit_kimi", "name": "Kimi", "status": "busy", "online": true, "character_id": "ch_kimi", "mission_id": "mission_1753..._1" } ] },
   "missions": { "returned": 2, "total": 2, "truncated": false, "items": [
@@ -4765,6 +4771,38 @@ why 撤回不是撤掉也不是叫停：`remove` 一律拒绝已开工相位、`
 
 **错误**：`invalid_arguments`（目标为空 / 超长 / 名册为空 / 名册已满 / 拟名被拒 / 传了没有的覆盖入参）、`driver_not_active`（没有活跃 driver）、`internal_error`（core 没接管命令；写后失败带 `failed_step` / `error` / 已落地的 `characters` / `mission_id`）。program 建档失败**不抛**（团队已建成，回执 `program: null` + `program_note`）。**零新增错误码**（全在附录 A 总表内）。
 
+### 2.81 `stratix_mission` / §2.82 `stratix_task` / §2.83 `stratix_pipeline` / §2.84 `stratix_goal`（S2a 域工具化第一批 · task_1798433676158_24 · v1.103）
+
+> 四件同批、同一机制，合写一节；条目号仍按「只加不删」各占一个（§2.81–§2.84），排序位 37 / 37.1 / 37.2 / 37.3 追加在清单末位（既有 83 件的位次不动）。设计依据：`docs/design/mcp-surface-final-spec.md` §2.2「编排视图（copilot）」与 §8 S2。
+
+**一句话**：把 mission / task / pipeline / goal 四域的 **36 件逐动作旧工具收进 4 个域工具** —— 一个工具 + `action` 参数选动作。**新旧并存金丝雀**：旧工具一个不删、签名与行为逐字不变；域工具的回执 = 对应旧工具的回执（经同一道方言层 + schema 门 + handler，JSON-RPC 整帧逐字节一致，`src/stratix-gateway/mcp/__tests__/domain-tools.test.ts` 的对账表钉住）。
+
+**机制**（`src/stratix-gateway/mcp/tools/domain.ts`）：
+
+- 路由：`DOMAIN_ROUTES_BY_TOOL` = 域工具名 → { `action` → 旧 `ToolSpec` }，是测试对账与战报映射表的**唯一来源**（不手抄第二份）；
+- 域级 `inputSchema` = `action`（enum = 本域 action 清单，必填）+ 各 action 入参的**并集**（类型 / 枚举取最宽并集、必填只剩 `action`、驼峰 / 下划线双拼写归一到驼峰一键）—— 全部由旧工具的 `inputSchema` **派生**（旧工具改参数，域工具自动跟随）；逐 action 的必填 / 边界 / 「别的 action 的参数」仍由**旧工具自己的 schema 门**裁决：分发前摘掉 `action`，其余入参原样交给旧工具的全套包装，拒收文案与旧面同一份；
+- 描述即文档：工具描述逐 action 一段（一句话语义 + 必填 / 可选清单 + 旧面正文）；每个参数的说明写明「用于哪些 action、哪些必填」并逐字带旧面说明；`action` 枚举自己的说明也逐 action 写了一句话语义；
+- `verb` 字段 = 整张 action 清单（`create/confirm/…`，矩阵「动作」列照此显示），不是单词动词；v3 信封（§2.4）的具名主键按**本次** `action` 桥接（`domainActionOfCall`：`stratix_mission{action:"create"}` → `mission.create`）；
+- 作用域：域工具**不进** worker 作用域白名单（`TASK_SCOPE_WHITELIST`）—— 带作用域令牌调域工具按越界（`task_scope_violation`）拒收；worker 运行时动词（`claim` / `heartbeat` / `complete` / `review_submit`）按设计 §5 归 CLI 自举层，不进域工具（旧面金丝雀期照常可调）；
+- 面可见性：主面 `/mcp` 与副驾面 `/mcp/copilot`（`ATLAS_COPILOT_MCP_TOOL_NAMES` 追加四件）都看得见；worker 面（stdio）看不见。
+
+**action → 旧工具映射**（§2.2 列了但旧面没有实现的 action —— `mission.resume` / `events`、`task.checkpoint` / `reopen` / `update` / `verify` / `get` / `retry` / `hold` / `dispatch`、`goal.close` / `link` —— 不进枚举，留给新增能力批 §6，不造没有实现的 action）：
+
+| 域工具 | action → 旧工具（规范条目） |
+| --- | --- |
+| `stratix_mission`（14） | `create` → `stratix_mission_create`（§2.5）· `confirm` → §2.14 · `decompose` → §2.21 · `dualtrack` → §2.56 · `synthesize` → `stratix_dualtrack_synthesize`（§2.57；§2.2 未列，按 §0.4「功能零损失」收编）· `status` → §2.6 · `update` → §2.59 · `checkpoint` → §2.9 · `ready` → `stratix_mission_ready` · `complete` → §2.22 · `halt` → §2.45 · `reopen` → §2.72 · `withdraw` → §2.71 · `cancel` → §2.15 |
+| `stratix_task`（16） | `enqueue` → §2.31 · `assign` → §2.2 · `status` → §2.3 · `list` → §2.53 · `result` → §2.52 · `events` → §2.63 · `wait` → §2.54 · `approve` → §2.46 · `reject` → §2.47 · `steer` → §2.44 · `ask_progress` → §2.77（§2.2 未列，同上收编）· `attach_link` → `stratix_task_attach_link` · `discard_delivery` → `stratix_task_discard_delivery`（§2.62）· `cancel` → §2.4 · `fail` → §2.35 · `question` → §2.36 |
+| `stratix_pipeline`（3） | `create` / `query` / `advance` → `stratix_pipeline_create` / `_query` / `_advance`（`PIPELINE_MCP_TOOLS`，task_1798220727984_47；注册在 gateway 组合根，不在 `DEFAULT_MCP_TOOLS`） |
+| `stratix_goal`（3） | `propose` → §2.39 · `advance` → §2.40 · `get` → §2.38 |
+
+**入参**：`action`（必填，enum 见上表）；其余参数**与旧面逐动作工具同名同义**（广播面同一套驼峰拼写）—— 逐参数说明（用于哪些 action、是否必填、旧面说明）以 `tools/list` 广播的 `inputSchema.properties[].description` 为准，本文不手抄第二份。
+
+**回执**：与对应旧工具**同形**（含 `next` / `poll` 下一跳与 `links` 装饰）。`readOnly=false`（四件都含写动作）；`errors` = 各 action 错误码的并集（零新增错误码，全在附录 A 总表内）。
+
+**已知的两面差异（仅此一类，如实记）**：**未知字段**的拒收 —— 两面同为 `invalid_arguments`、message 同为「参数 X 不是已知字段」；但 hint 列出的「本工具这一层只接受这些参数」在域面是**域级并集键集**、在旧面是该旧工具的键集（域级门先于旧工具的门拒收）。其它路径（必填缺失 / 类型 / 边界 / 不存在 / 相位）文案逐字一致。
+
+**错误**：`invalid_arguments`（缺 `action` / 未知 `action` / 未知字段 / 旧工具门的全部拒收）+ 各 action 旧工具的错误码并集。
+
 ## 3. 一致性铁律
 
 ### 3.1 投影而非新功能层
@@ -4803,6 +4841,7 @@ why 撤回不是撤掉也不是叫停：`remove` 一律拒绝已开工相位、`
 | `stratix_mission_halt`（v1.48） | `HudCommand.mission.cancel` | core 状态机裁决（任意**非终态** → `cancelled` 留墓碑）；与界面顶栏「停止任务」同一个动作；叫停**不停**挂载任务（回执报出还在跑的挂载任务），见 §2.45 |
 | `stratix_mission_withdraw`（v1.68） | `HudCommand.mission.withdraw-confirm` | core 两层守门：相位机只认 `confirmed`（→ `pending`，可逆回退）；manager 另挡「名下挂载未结算」（core 码 `withdraw-mount-not-settled`，映射 `illegal_transition` 并报清单）；工具回读核对前后相位，见 §2.71 |
 | `stratix_mission_reopen`（v1.69） | core 的 `MissionManager.reopenMission`（**窄口端口** `McpHost.missionWriter`，非 `HudCommand`） | MCP 层先查相位做**显式拒绝**（非 `awaiting_review` ⇒ `illegal_transition`，终态 ⇒ `mission_terminal`，不静默）；写之后回读核对（core 没落地 ⇒ `illegal_transition`；检查点没记上 ⇒ `internal_error`）；达限人工评审单经 release-manual-review 显式放行，见 §2.72 |
+| `stratix_mission` / `stratix_task` / `stratix_pipeline` / `stratix_goal`（v1.103） | **不新增落点**：`action` → 上列 36 件旧工具的 handler（`tools/domain.ts` 的 `DOMAIN_ROUTES_BY_TOOL`；分发前摘掉 `action`，其余入参原样交给旧工具的「方言层 + schema 门 + handler」全套包装） | S2a 域工具化第一批：四域工具只是**路由层**，写面 / 读面 / 状态机 / 服务口全部是上列旧工具自己的落点；回执与旧面整帧逐字节一致，见 §2.81–§2.84 |
 | `stratix_task_approve` / `stratix_task_reject`（v1.48） | `HudCommand.task.approve` / `HudCommand.task.reject` | core 状态机裁决（只认 `awaiting_approval`）；批准后 app 层 task-service 听 core 的 `task.approved` 事件接手续执行（工具不自己起执行环），见 §2.46 / §2.47 |
 | `stratix_task_ask_progress`（v1.99） | 无（读面 + 既有 app 层端口） | **问进度是一个动作、不是一条命令** —— 读面 = 会话库投影（`session_tail` 事件 / 既有 `output_tail`）；投喂支路 = app 层 `TaskService.steerTask`（经宿主端口 `McpHost.steerTask`，与 `stratix_task_steer` 同一份语义）；分派规则在 core（`planAskProgress`）⇒ **不发 HudCommand**、不改任务相位；回执带**分派留证**（能力判定 + 支路 + 内容来源），见 §2.77 |
 | `stratix_camera_enter_overview` / `stratix_camera_exit_overview` / `stratix_camera_center` / `stratix_camera_focus_unit`（v1.48） | `HudCommand.camera.overview` / `.exit-overview` / `.center` / `HudCommand.unit.focus` | core **只转发同名 WorldEvent**，世界层落位（core 不持有相机状态，`WorldState` 里没有相机字段）；回执只报「命令已投递」，见 §2.48–§2.51 |
@@ -5177,6 +5216,8 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
+**v1.103 增量（S2a 域工具化第一批 · task_1798433676158_24）**：新增**域工具**命名形态 `stratix_<域>`（不带动词段）—— `mission` 域 `stratix_mission`（§2.81）、`task` 域 `stratix_task`（§2.82）、`pipeline` 域 `stratix_pipeline`（§2.83）、`goal` 域 `stratix_goal`（§2.84）。动词由入参 `action` 给出（设计 §2.2「一个工具 + action 参数化分发」），`ToolSpec.verb` 因此是整张 action 清单（`create/confirm/…`）而不是单词动词；逐 action 的落点与语义**仍以各旧工具的条目为准**（§2.81–§2.84 的映射表），不另立第二份动词定义。金丝雀期两种形态并存；legacy 形态的退役归 0.3.0（设计 §0 实施目标）。
+
 **已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_result` / `_list` / `_wait` / `_unmerged_deliveries`（§2.55 —— 未并回交付只读清单，v1.53） / `_reconcile_report`（§2.73，v1.74 —— **跨重启对账报告只读快照**：最近一次 restore 对账的四桶判定 + 回收建议 + 统计，只读不触发对账）/ `_discard_delivery`（§2.62，v1.62 —— **交付废弃受控标记口**：把一条已完成但还没并回基线的交付宣告作废，留痕 + 可重标 + 能被续 WIP 预检读到；**只作废交付这一层**，不改任务相位）/ `_cancel` / `_steer` / `_approve` / `_reject` / `_ask_progress`（§2.77，v1.99 —— **标准问进度动作**：活体问进度 / 死后验尸的**一个动作**，按执行体能力分派到投喂 / 只读尾 / 验尸 / 兜底四条支路之一，回执带**分派留证**）等，完整清单见 §2.0；`_steer` 见 §2.44 —— **运行中追加指令**：给一条正在跑的任务追加一条新指令，中止当前轮后续一轮，任务相位不变）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_withdraw` / `_cancel` / `_complete` / `_reopen`（v1.69），§2.5 / §2.6 / §2.9 / §2.14 / §2.71 / §2.15 / §2.22 / §2.72 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、**撤回确认（confirmed → pending 受控回退，v1.68）**、撤掉没开工的、人工关单、**受控重开（awaiting_review → running 返修回路，v1.69）**；`_dualtrack`，§2.56 —— **双轨派生**：把同一份需求派给 2–3 个不同模型族的角色独立解题，一次原子落库）、`dualtrack`（`_synthesize`，§2.57 —— **合成记录落盘与审计**：把双轨两条轨道的对比结论固化成一份合成记录并追加一行 append-only 审计账本；**不做语义合成** —— 结论是调用方裁好的，工具只做确定性的事）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、`camera`（`_enter_overview` / `_exit_overview` / `_center` / `_focus_unit`，§2.48–§2.51 —— **镜头面**：把镜头对到要看的地方；core 只转发同名 WorldEvent、世界层落位（**不持有相机状态** —— `WorldState` 里没有相机字段）、回执只报「命令已投递」；`unit` 域**仍空着** —— `unit.move` / `unit.select` 等留给次批 `mission_1796679285548_11`，本批不预占它）、`vision`（`_describe`，§2.58 —— **视觉面**：把白名单内的截图交给视觉模型看，回一段描述文本；**只读**、无副作用，且**不取代真看图** —— 描述是模型说的，不是已核对的事实）、`usage`（`_list`，§2.60，v1.60 —— **token 用量台账聚合只读面**：总计 + 实例 / 角色 / 任务三维分组，只回聚合不回明细；动词取既有受控词表的 `list`，不新增扩展动词）、`eval`（`_confirm`，§2.61，v1.61 —— **自循环确认面**：给停在 `needs_driver` 的评估-优化自循环交活跃副驾的显式裁决；域内仅此一件 —— 自循环裁决不是任务域的结局申报、也不是编组域的相位操作，归独立域）、`team`（`_create` / `_bootstrap`，§2.74 / §2.78 —— **一句话建队服务端工具面**：一句人话目标 ⇒ 自动选队形模板 ⇒ 批量生成角色 + 落带护栏合同的编组任务；队形 / 拟名 / 人设 / 护栏由既有团队预览服务产出，工具层只做翻译与宿主适配；`_bootstrap` 是**一键式向导入口** —— 组合队形（1 编排者 + N 工人 + 1 复核者）+ 超时/预算/审批三档自循环护栏 + 建队事件流）、无域（`stratix_registry`）。
 
 **预留命名位**：
@@ -5544,7 +5585,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
      不落配置明文）⇒ **逐字用注入值**（部署指纹优先于 git 推断）；没注入 ⇒ 回**组合根启动时捕获的 git
      commit**；两者都拿不到 ⇒ `unknown`（与 `/api/health` 的 version `unknown` 同口径，不编造指纹）。
    - `started_at` —— 进程启动时刻（epoch ms，`captureRuntimeIdentity` 的 `startedAt`）。
-   - `tool_count` —— 注册表件数（= `tools/list` 会列出的件数，当前 80）。
+   - `tool_count` —— 注册表件数（= `tools/list` 会列出的件数，当前 87；口径见 §2.0.3 件数说明）。
    端口缺席形态只有一种：宿主没挂 `McpHost.serverIdentity`（可选端口）⇒ 回执不发 `server` 键；
    挂了端口则三字段**全部在场**（build 拿不到兜 `unknown`，绝不丢字段 —— compact 投影丢 null 值键）。
 2. **initialize 的 `serverInfo`**：MCP 握手回执的 `serverInfo`（`MCP_SERVER_NAME` / `MCP_SERVER_VERSION`）——
@@ -5565,8 +5606,8 @@ why：协议版本只随协议演进变、不随发版变，放进「跑的是�
 
 | 入口 | 传输 | 工具面 | world_snapshot 版本面 |
 | --- | --- | --- | --- |
-| `/mcp`（主面） | HTTP `POST` JSON（Streamable HTTP；GET 回 405） | 全套 80 件 | ✅ 有 `server` 段（挂了取值器） |
-| `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单 63 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | ✅ 有 `server` 段（同一个取值器） |
+| `/mcp`（主面） | HTTP `POST` JSON（Streamable HTTP；GET 回 405） | 全套 87 件 | ✅ 有 `server` 段（挂了取值器） |
+| `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单 67 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot 与 S2a 四域工具） | ✅ 有 `server` 段（同一个取值器） |
 | `stratix-mcp --transport stdio`（worker 面） | stdio | worker 白名单 10 件 | ——（白名单不含 world_snapshot，看不见这段） |
 
 三种入口共享同一份 handler（server.ts 单一分发），工具语义完全一致；worker stdio 面的版本事实走
@@ -5574,7 +5615,7 @@ why：协议版本只随协议演进变、不随发版变，放进「跑的是�
 
 **验收面**：`src/stratix-gateway/mcp/__tests__/server-version.test.ts` —— 指纹判定三态（注入跟随 / 回
 commit / 双缺回 null）、server 段形状与 `unknown` 兜底、端口缺席不发键、compact 后三键存活、
-tool_count 恒等注册表件数（80）、结果面唯一性（result 动词只有一件，无第二个读结果工具）。
+tool_count 恒等注册表件数（87）、结果面唯一性（result 动词只有一件，无第二个读结果工具）。
 
 ### 5.5 版本演进记录（只加不删）
 
@@ -5582,6 +5623,7 @@ tool_count 恒等注册表件数（80）、结果面唯一性（result 动词只
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.103 | 2026-12-28 | **S2a 域工具化第一批：mission / task / pipeline / goal 四域工具（§2.81–§2.84 新增 · tools/list 八十三件 → 八十七件）**（task_1798433676158_24 · mission_1798423016232_22 · 设计 `docs/design/mcp-surface-final-spec.md` §2.2/§8 S2）：① **四件域工具** `stratix_mission`（14 action）/ `stratix_task`（16 action）/ `stratix_pipeline`（3 action）/ `stratix_goal`（3 action），排序位 37 / 37.1 / 37.2 / 37.3 追加在清单末位 —— 一个工具 + `action` 参数分发到 36 件旧面逐动作工具（`tools/domain.ts` 的 `DOMAIN_ROUTES_BY_TOOL` 是路由与对账的唯一来源）。② **新旧并存金丝雀**：旧 83 件一个不删、签名与行为逐字不变；域级 schema 由旧工具 `inputSchema` **派生**（各 action 入参的并集，必填只剩 `action`），逐 action 的必填 / 边界 / 未知字段仍由旧工具自己的 schema 门裁决（分发前摘掉 `action`，其余入参原样交给旧工具的方言层 + 门 + handler）；回执经 JSON-RPC 整帧**逐字节一致**（读面 / 拒收面同宿主对账 18 例 + 写面孪生宿主 5 例，`domain-tools.test.ts`）。③ **描述即文档**：工具描述逐 action 一段（语义 + 必填 / 可选清单 + 旧面正文），每个参数的说明写明用于哪些 action、是否必填并逐字带旧面说明；`verb` 字段 = 整张 action 清单，v3 信封具名主键按本次 `action` 桥接（`domainActionOfCall`）。④ **门禁数字纠偏到注册表真值**：`MCP_SERVER_VERSION` 0.1.3 → 0.1.5（= `package.json`，发版未同 PR 同改的存量债）；本文 7 处 80 件 → 87 件、副驾白名单 63 → 67；`docs/agent-compat-matrix.md` §1 主面 80 → 87 / 副驾面 63 → 67 / 包版本与 server 版本 0.1.3 → 0.1.5，§3 codex 行补齐 `codex.ts` 声明里已有的 `codex-0.179.0-output-schema-turn.jsonl`（76d649a8 入仓时文档未同步）—— `compat-matrix-check` 由 11 处红 → 0 处（脚本比较逻辑未改）。⑤ **范围口径**：§2.2 列了但旧面无实现的 action（mission.resume / events、task.checkpoint / reopen / update / verify / get / retry / hold / dispatch、goal.close / link）不进枚举（留给 §6 新增能力批）；§2.2 未列的两件旧面动作 `synthesize` / `ask_progress` 按「功能零损失」收编并在测试里点名；worker 运行时动词（claim / heartbeat / complete / review_submit）不进域工具 | ⚠ **新增四件工具**：tools/list 八十三件 → 八十七件，既有八十三件的名字 / 入参 / 语义 / 次序**逐字未变**；⚠ **新增命名形态** `stratix_<域>`（§4.2 已登记）与 `verb` = action 清单的写法；⚠ **副驾白名单 63 → 67**（四域工具进编排面；worker 面不变，带作用域令牌调域工具按越界拒收）；⚠ **已知两面差异仅一类**：未知字段拒收的 hint 在域面列的是域级并集键集（错误码与 message 同旧面）；⚠ **tools/list 字节增长**（描述即文档：四件描述合计约 5.4 万字符，金丝雀期与旧面描述并存 —— legacy 退役归 0.3.0）；✅ **零新增错误码 / HudCommand / 持久化表 / 状态机**；✅ **未动既有工具签名**；守卫新增 `domain-tools.test.ts`（20 例：可见面 / action 清单与 §2.2 对齐 / 并集 schema / 描述即文档 / 新旧等价对账 / 作用域与 v3 信封），`registry.test.ts` / `transport.test.ts` / `bearer-auth.test.ts` / `character-edit.test.ts` / `server-version.test.ts` / `pull-result.test.ts` / `review-submit.test.ts` 件数与位次钉同步到 87，报告见 `reports/weak-model/task_1798433676158_24.md` |
 | v1.102 | 2026-12-28 | **一句话建队向导的行业模板入口（§2.80 新增 · tools/list 八十二件 → 八十三件）**（task_1798423742012_33 · mission_1798421041674_3）：① **背景**：M2 已有 `stratix_team_create`（§2.74，两段式）与 `stratix_team_bootstrap`（§2.78，一键式、可调队形 / 人数 / 护栏）—— 两者都要求调用方**懂队形**，AGENT-LOOPS §2 的小白路径「一句话、不解释」仍缺一个**没有覆盖位**的入口，且「这支队为谁活、验收看什么」（行业）此前没有任何一张表在管。② **新工具 `stratix_team_wizard`**（domain `team` / verb `wizard` / 排序位 36.6，紧跟 `stratix_team_bootstrap`）：**内置行业模板表两类**（游戏开发队 / 通用工程队），按**命中的不同关键词个数**选（两类不同 ⇒ 多者胜；零命中或打平 ⇒ 落通用工程队并带 `wizard.note` 注明 —— 不替用户选、不装作认出来）；CJK 关键词子串命中、纯 ASCII 词按词边界命中；**队形与人数定死**（编排者-工人 + 评估-优化循环 = 1 编排者 + 2 工人 + 1 复核者），**护栏默认值硬编码**（最大返修 3 轮 / 在制品上限 / 真实验证停止条件 —— 数值只引用既有事实源，守卫钉住）；句子里点名的职责照旧优先、没点名用行业模板的缺省工人职责（来路如实标 `模板缺省`）。③ **不重造**：建队链经 §2.78 的 `runTeamBootstrap`（本单把它从 handler 抽成可组合入口，`stratix_team_bootstrap` 的 handler 行为逐字不变，既有 17 例守卫照旧全绿）—— 队形装配 / 拟名 / 人设 / 护栏合同 / 写面 / 幂等台账只有一份；**program** 走 §2.41 同一个口（队建成后立目标层编组，id 记一条编组任务检查点；服务未接入 / 被拒 / 零写 / 回放 ⇒ `program: null` + `program_note`，不拖累建队、不编造 id）。④ **零回归**：既有 82 件工具的名字 / 入参 / 语义 / 次序**逐字未变**；**未新增状态通道 / 持久化表 / 状态机 / HudCommand**；§2.78 回执的 `template_source` 多一档 `wizard-fixed`（仅经向导调用时出现；单独调用 `stratix_team_bootstrap` 的取值不变） | ⚠ **新增一件工具**：tools/list 八十二件 → 八十三件，既有八十二件的名字 / 入参 / 语义 / 次序**逐字未变**；⚠ **新增动词 `wizard`**（§4.2 已登记）；⚠ **默认写面**：`confirm` 缺省 **true**（一键式，与 §2.78 同款；传 `confirm=false` 即零写计划面）；⚠ **没有覆盖位**（刻意）：队形 / 人数 / 超时 / 预算 / 审批一概不收，给了被 schema 门拒收；⚠ **幂等台账在进程内**（与 §2.78 同款边界），回放不带 program 段；✅ **零新增错误码**（复用 `invalid_arguments` / `driver_not_active` / `internal_error`，全在附录 A 总表内）；✅ **未动既有工具签名**；守卫新增 `team-wizard.test.ts`（16 例：命中 / 未命中 / 命中通用 / 打平 / ASCII 词边界 / 护栏硬编码与事实源钉住 / 入参面无覆盖位 / 看板读面可见性 / program 三种缺位 / 零写 / 幂等回放 / driver 缺位 / 组合守卫 —— 同一句话下角色名与职责句与 `stratix_team_bootstrap` 逐字一致），报告见 `reports/weak-model/task_1798423742012_33.md` |
 | v1.101 | 2026-12-27 | **任务合同的目标仓 target_repo（§2.1 schema 增补 / §2.2 补边界 · tools/list 八十一件不变）**（task_1798354347777_3）：① **背景**：HUD 的真源已在 stratix-world 仓（主仓 `src/hud/**` 已随拆仓删除），code 仓这条派单通道此前只能把 world 侧改动塞进 `workspace.extraRwPaths` 旁路（worker 沙箱对 world 仓开可写洞）—— 改动落不进 world 分支交付审计，也没法声明「这条单的 worktree 就物化在 world 检出」。② **新可选入参 `workspace.target_repo`**（广播拼写 `workspace.targetRepo`；下划线 / 驼峰两拼都收 —— 拼写归一层归一后进实现）：取值 `server`（缺省语义）/ `world`，词表外取值 `invalid_arguments` **零副作用拒收**（schema 门 `optionalEnum(value, 'target_repo', TARGET_REPO_VALUES)`，与 `origin` 同款）。③ **受理校验**（仅显式声明时进入）：按拆仓归属清单 `scripts/repo-split/manifest.json`（2361 条 `files[].path → ownership`）交叉校验派单方声明的 `allowedPaths`（只校验声明面、尾缀 `/**` 折成前缀；组合根接线缺省白名单 `DEFAULT_WIRING_SCOPE_PATHS`（拆仓后 8 文件）**不并入**）—— **纯其它归属**的精确路径或前缀判 `invalid_arguments`（details `reason=write_scope_outside_target_repo`，含仓归属 / 冲突样例 / 改派建议，零副作用：不建任务）；world 仓是整仓镜像 ⇒ 混合归属的前缀不判死、清单外路径放行不猜；清单判不了（缺文件 / 不可读 / 坏 JSON / 词表外归属）⇒ **fail-open** 放行并 `console.warn` 留痕（派单链照走）。④ **派单根**：world 单的 worktree 物化在 projectRegistry 按 projectId **直登**的 world 项目检出 —— 派单根解析先按**原始实例 id 字面量**直查注册表，未命中再回落 `canonicalProjectId` 旧映射（旧 `wsp_*` 迁移映射会把 world 实例误吸进宿主仓 ⇒ 直查压过它）。⑤ **回执**：顶层 `target_repo` 键**显式声明才出现**（缺省单回执形状与本字段引入前逐字相同，无 target_repo / instance_id 键）；instance 透传时照旧带 `instance_id`。⑥ **脚本贯通**：`stratix-dispatch.py` 新增 `--target-repo`（argparse choices server|world；不传则请求键不出现），显式声明时透传为请求键 `workspace.target_repo`（kebab 参数名 / snake 请求键零映射），stdout 回显仅显式时打印。⑦ **零回归**：缺省（键不出现）不物化 ⇒ 受理校验、派单根解析、落库 spec、回执与本字段引入前**逐字相同**（不读归属清单、不做归属判定）；world 侧基线采集（派单时拍基线 / 交付时算差集）不在此单受理面内，仍由附加仓改动审计按仓留痕 | ⚠️ **行为变更（显式声明才触发）**：显式 target_repo ⇒ 归属交叉校验 + worktree 物化 world 检出 + 回执回显；✅ **缺省逐字不变**：键不出现 ⇒ 全链零变化（受理测试钉住回执形状逐字相同）；✅ **纯增量**：新增**一个可选入参**，既有八十一件工具的名字 / 入参 / 语义 / 次序**逐字未变**；⚠️ **未新增工具**（tools/list 八十一件不变）/ **未新增错误码**（复用 `invalid_arguments`）/ HudCommand / 状态通道 / 持久化表；✅ 写范围审计（G2）与门禁 forbidden 优先语义一字不动；守卫新增 `src/stratix-gateway/mcp/__tests__/task-target-repo.test.ts` 4 例（缺省回执形状不变 / world+instance 回执回显 / world+纯 server 前缀拒收带 details / 词表外 invalid_arguments）、`src/stratix-gateway/service/__tests__/repo-ownership.test.ts` 8 例、`src/stratix-gateway/service/__tests__/project-dispatch-routing.test.ts` 增 1 例（world 项目按实例 id 字面量直登 ⇒ 派单根命中登记检出）、`scripts/tests/test_stratix_dispatch_target_repo.py` 10 例；报告见 `reports/weak-model/task_1798359827164_21.md`（实现方 R1 = task_1798354347777_3 被 output_budget_exceeded 看门狗终止于交付前，实现已收割为 WIP `8980efc9` 并回 master `0958db63`；本行由 R2 task_1798359827164_21 补记） |
 | v1.100 | 2026-12-26 | **一句话建队向导的 MCP 一键入口（§2.78 新增 · tools/list 八十件 → 八十一件）**（task_1798260696683_40 · mission_1798259005995_30）：① **背景**：M2 的「一句话建队」此前只有**界面向导**（HUD）与**两段式**工具面（`stratix_team_create`，§2.74 —— 队形四选一、护栏只落队形合同三项、建档过程留不进任务事件流）⇒ 外部 agent 拿不到「一句话 ⇒ 建好队并给编组任务 id」这一步，也拿不到 §3 的**超时 / 预算 / 审批**三档护栏。② **新工具 `stratix_team_bootstrap`**（domain `team` / verb `bootstrap` / 排序位 36.5，紧跟 `stratix_team_create`）：**组合队形** —— §2 四类模板各给一半（编排者-工人无复核者位、评估-优化无编排者位），向导产物恒为 **1 编排者 + N 工人 + 1 复核者**（编排者-工人 + 评估-优化循环合成）；**模板选择**复用既有意图匹配器，显式模板与句中信号不一致就拒、认不出落默认组合（来源如实标 `template_source`）；**人数**优先级 = 入参 › 句中明说人数 − 2 › 句中点名职责数 › 模板缺省；**护栏三档默认值**（超时 / 预算 / 审批）全部引用既有事实源（评估-优化自循环超时口径、编组任务 token 预算缺省、§3.5 副驾确认点），随编组任务 brief 落进世界态；**建队事件流**逐步记进 `mission.checkpoints[]`（编组任务先立草稿态 ⇒ 每步都有载体可记）⇒ 看板可回放。③ **不复用**：队形装配与拟名自带一份最小实现（既有生成链的队形只由意图匹配器认、拟名与职责句是模块私有常量）⇒ 口径与既有链**逐字对齐并由漂移守卫钉住**。④ **零回归**：既有 80 件工具的名字 / 入参 / 语义 / 次序**逐字未变**；**未新增状态通道 / 持久化表 / 状态机 / HudCommand**（写面全走既有 `mission.create` / `character.create` / `mission.assign` / `mission.checkpoint` / `mission.confirm`） | ⚠ **新增一件工具**：tools/list 八十件 → 八十一件，既有八十件的名字 / 入参 / 语义 / 次序**逐字未变**；⚠ **新增动词 `bootstrap`**（§4.2 已登记）；⚠ **默认写面**：本工具 `confirm` 缺省 **true**（一键式，与 §2.74 的两段式相反；传 `confirm=false` 即零写计划面）；⚠ **幂等台账在进程内**（32 条 FIFO）—— 网关重启后同键会再建一队，边界已写进工具描述与入参说明；⚠ **两块护栏合同并存**：既有队形合同块 `[team-guardrails-v1]`（读回口照旧）+ 新增自循环护栏块 `[team-bootstrap-guardrails-v1]`（字段不重叠，**刻意不改既有合同的形状与版本号**）；✅ **零新增错误码**（复用 `invalid_arguments` / `driver_not_active` / `internal_error`，全在附录 A 总表内）；✅ **未动既有工具签名**；守卫新增 `team-bootstrap.test.ts`（17 例：三个真实用例端到端 / 队形与模板匹配 / 护栏默认值与覆盖 / 建队事件序列 / 零写面 / 歧义与不一致拒收 / 名册空拒收 / 幂等回放 / 角色职责句漂移守卫），报告见 `reports/weak-model/task_1798260696683_40.md` |

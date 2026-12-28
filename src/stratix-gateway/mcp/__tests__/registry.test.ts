@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（八十二件，顺序固定）', () => {
+  it('工具面按清单位次返回（八十七件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -149,7 +149,11 @@ describe('MCP 工具注册表', () => {
       'stratix_escalate_report', //        §2.66（task_1797332795253_52：escalate 域新开 —— 升级上报受控投递，排序位 34）
       'stratix_team_create', //              §2.74（task_1797772802273_4：team 域新开 —— 一句话建队，排序位 36）
       'stratix_team_bootstrap', //            §2.78（task_1798260696683_40：一句话建队向导一键入口，排序位 36.5）
-      'stratix_team_wizard', //                §2.80（task_1798423742012_33：一句话建队向导行业模板入口 —— 关键词选行业模板 + 定死 1+2+1 + 硬编码护栏 + 目标层 program，排序位 36.6，清单末位）
+      'stratix_team_wizard', //                §2.80（task_1798423742012_33：一句话建队向导行业模板入口 —— 关键词选行业模板 + 定死 1+2+1 + 硬编码护栏 + 目标层 program，排序位 36.6）
+      'stratix_mission', //                §2.81（task_1798433676158_24 · S2a 域工具化第一批：mission 域工具 —— action 分发到上列 mission 域逐动作工具，排序位 37）
+      'stratix_task', //                  §2.82（task_1798433676158_24 · S2a：task 域工具 —— action 分发到上列 task 域逐动作工具，排序位 37.1）
+      'stratix_pipeline', //              §2.83（task_1798433676158_24 · S2a：pipeline 域工具 —— action 分发到管线三件（PIPELINE_MCP_TOOLS，注册在 gateway 组合根），排序位 37.2）
+      'stratix_goal', //                   §2.84（task_1798433676158_24 · S2a：goal 域工具 —— action 分发到 goal 三件，排序位 37.3，清单末位）
     ]);
   });
 
