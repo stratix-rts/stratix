@@ -93,6 +93,15 @@ mission: pending→running→done | running⇄halted(resume) | running→cancell
 
 **预设计方法：消费者决策反推字段**（防闭门造车）——每个 action 先答「编排者拿到返回后要做的下一步决策是什么」，返回体必须支撑那个决策；旧实现的真实返回是**素材不是标准**（有什么数据 ≠ 该返回什么）。例：assign 的决策是「派给谁、占哪条车道」→ 返回体必含 characterId+driverName，缺了就是设计缺陷而不是实现细节。
 
+### 2.5 MCP server instructions：copilot 的 help（冷启动心智模型）
+
+**copilot 冷启动无人工指引**：tools/list 只给工具名+description，全局心智模型（这是什么系统/从哪开始）没有着落。MCP initialize 响应的 instructions 字段就是 copilot 的 help，随 schema 单一源同源生成，四段：
+
+1. **模型**：task/mission/character 三层关系 + 两张状态机表 + 终态/可翻案口径；
+2. **起步**：第一次编排的推荐动词序列（建队→建组→建 mission→enqueue→assign→wait→验收→delivery）；
+3. **约定**：返回体信封/错误码语义/幂等/读路径（pendingQuestion、failure 结构在哪看）；
+4. **边界**：哪些事不在此面（人类沟通走飞书、worker 走 CLI、域工种不在此仓）。
+
 ## 3. Worker 通道：纯 CLI，不接触 MCP（owner 09:33 铁律）
 
 **现状即铁律**：worker 通道无 MCP 客户端接线（AGENT-LOOPS.md 成文）；worker 是 spawn 出来的一次性 CLI 进程，零引导只能靠零配置通道。定死：**worker 永不接触 MCP**——MCP 面不设 worker 视图（不服务不存在的消费者，omakase 零使用不下线）；服务端同一套 worker handler，唯一暴露面是 CLI 自举层五动词（§4.1）：pull=claim / progress=heartbeat+progress / ask=question→askId / done=complete / fail=fail。提问回复经 pendingQuestions 记账，worker 用 `stratix ask` 阻塞读答。
@@ -177,6 +186,20 @@ stratix serve start|stop|status|logs
 - **help 即能力边界（S4 验收项）**：每个安装面的顶层 `--help` 必须恰好等于该角色的全部能力面——worker 二进制顶层 help 只见五动词+version，不见 serve/doctor/board；配合 §3.1 指路句「help 没列的不属于你」，即使环境配置错误混入完整二进制，worker 也不会尝试越面命令；
 - **实现口径**：拆二进制（worker 环境只装自举面）或运维子命令要求 operator token（worker 环境不注入）；
 - **边界声明**：这防的是 Agent 误用/越权，防不了同机同用户下有 shell 的恶意进程——那是 §9 的韧性命题，不靠 CLI 门禁硬扛。
+
+### 4.5 help 分层：三个冷启动入口（owner 09:43 之问）
+
+「人类不碰 CLI」只对**日常操作**成立；安装后第一次 `--help` 是人类必经时刻。help 矩阵按安装面×消费者分层，git 式渐进披露（顶层→域→动词→参数）：
+
+| 安装面 | 消费者 | 顶层 help 内容 |
+|---|---|---|
+| 运维面（完整版，人类安装即得） | 人类 / 运维脚本 | **中文 Quick Start 三步**（serve start → team roster_create → mission create+enqueue）+ 三段命令树 + 「看板 board / 排障 doctor」指路 |
+| worker 面（§4.4 拆分） | worker 进程 | 五动词 + version + 能力边界声明（§3.1/§4.4）；参数级用 `stratix pull --help` |
+| MCP instructions + tools/list | 编排 copilot | 心智模型四段（§2.5）+ 19 工具 schema |
+
+- **人类面中文**纪律延伸到 help：说明文字中文，命令/参数保持英文；
+- Quick Start 是运维面 help 的**固定首段**（人类装完工具第一眼看到的就是它，不是 19 个域的命令墙）；
+- help 文案同样从 schema 单一源派生，接口变更自动反映，零手工同步。
 
 ## 5. 旧 87 工具映射（处置汇总）
 
