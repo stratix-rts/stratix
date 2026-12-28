@@ -403,6 +403,9 @@ export function decorateTaskResultServiceWithLinks<S extends TaskResultServicePo
     value: T,
     pickTaskId: (item: T) => string | null,
   ): T => {
+    // 任务已消失/回收 ⇒ 读口如实回 null（task-result-node：record 查无 return null）——
+    // 不许在 null 上找 taskId（那是 -32603 服务端崩溃，task_1798448674822_3）。
+    if (value === null || value === undefined) return value;
     const taskId = pickTaskId(value);
     if (!taskId) return value;
     const prUrl = readPrUrl(taskId);
@@ -434,6 +437,8 @@ export function decorateTaskResultServiceWithLinks<S extends TaskResultServicePo
       }
       if (!ledger) return page;
       const tasks = (page.tasks ?? []).map((envelope) => {
+        // 页里也允许 null（信封恰好被清走的竞态）—— 原样跳过，不投影不折叠（同上不炸纪律）。
+        if (envelope === null || envelope === undefined) return envelope;
         const taskId = typeof (envelope as { taskId?: unknown }).taskId === 'string'
           ? (envelope as { taskId: string }).taskId
           : null;
