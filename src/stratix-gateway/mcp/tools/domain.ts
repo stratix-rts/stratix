@@ -27,6 +27,12 @@
  *   （checkpoint / reopen / update / get，实现件 tools/task-s3.ts —— 路由目标是新增件而非旧面工具，
  *   见 S3_NEW_CAPABILITY_ROUTE_TARGETS）；两张状态机表 + 枚举表 + runbook 四条从 mcp/surface-model.ts
  *   逐字拼进 stratix_task / stratix_mission 的说明面（组 2）。装配框架一字不改。
+ * @since task_1798466215231_11（S3 T2 · §6 必含清单组 4–7）：stratix_task 收 assign（增强：双参数
+ *   characterId + driverName，路由目标换成 tools/task-s3-t2.ts 的包装件）/ retry / log；stratix_pipeline 的
+ *   query / advance 换成 tools/pipeline-s3.ts 的增强件（阶段任务归属 / dryRun + blockedBy）；stratix_goal 收
+ *   link 并把 get 换成 tools/goal-s3.ts 的增强件（绑定读回）。增强件的共同口径：**委托旧面 handler、回执只增键**，
+ *   旧面 87 件一字不动（金丝雀）。装配框架仍一字不改；stratix_field 的 battlefield_snapshot 正文补
+ *   「filter 字段表 + 枚举」（组 4「field filter 枚举」，从 schema 的 enum 派生，不手抄）。
  */
 
 import { collectSnakeArgKeys, isSnakeCaseKey, toCamelCaseKey, withDialect } from '../dialect';
@@ -47,6 +53,7 @@ import { driverClaimTool, driverStatusTool } from './driver';
 import { executorProbeTool } from './executor-probe';
 import { executorVerifyTool } from './executor-verify';
 import { GOAL_MCP_TOOLS } from './goal';
+import { goalGetS3Tool, goalLinkTool } from './goal-s3';
 import { characterCreateTool, characterEditTool } from './character';
 import { contextAppendTool, contextCompactTool, contextGetTool } from './context-file';
 import { evalConfirmTool } from './eval';
@@ -69,6 +76,7 @@ import {
 } from './mission';
 import { deliveryMergeTool, escalateReportTool, releaseDeployTool, taskEventsTool } from './orchestration';
 import { PIPELINE_MCP_TOOLS } from './pipeline';
+import { pipelineAdvanceS3Tool, pipelineQueryS3Tool } from './pipeline-s3';
 import { PROGRAM_MCP_TOOLS } from './program';
 import { reviewSubmitTool, taskEnqueueTool, taskFailTool, taskQuestionTool } from './pull';
 import { releaseDriftTool } from './release';
@@ -78,7 +86,6 @@ import { reconcileReportTool } from './reconcile';
 import { registryTool } from './registry';
 import {
   taskApproveTool,
-  taskAssignTool,
   taskAttachLinkTool,
   taskCancelTool,
   taskListTool,
@@ -89,6 +96,7 @@ import {
   taskWaitTool,
 } from './task';
 import { taskCheckpointTool, taskGetTool, taskReopenTool, taskUpdateTool } from './task-s3';
+import { taskAssignS3Tool, taskLogTool, taskRetryTool } from './task-s3-t2';
 import { teamCreateTool } from './team';
 import { teamBootstrapTool } from './team-bootstrap';
 import { teamWizardTool } from './team-wizard';
@@ -103,16 +111,27 @@ export const DOMAIN_ACTION_ARG_KEY = 'action';
 export type DomainRoutes = Readonly<Record<string, ToolSpec>>;
 
 /**
- * S3 新增能力 action 的**路由目标**（§6 必含清单）：它们是**新增实现件**而不是旧面逐动作工具 ——
+ * S3 新增能力 action 的**路由目标**（§6 必含清单）：它们是**新增 / 增强实现件**而不是旧面逐动作工具 ——
  * 不进 DEFAULT_MCP_TOOLS（tools/list 工具数不变），只经域工具的 action 分发到达。
- * 键 = 路由件的 ToolSpec.name（stratix_<域>_<动作>）。导出给守卫对账用：S2a 的「每个 action 路由到
- * 注册在册的旧面工具」不变量对这组不适用（见 domain-tools.test / domain-tools-s2b.test）。
+ * 键 = 路由件的 ToolSpec.name（stratix_<域>_<动作>；增强件因旧面已占同名，加 `_s3` 后缀区分 —— 这个名字不对外广播）。
+ * 导出给守卫对账用：S2a 的「每个 action 路由到注册在册的旧面工具」不变量对这组不适用
+ * （见 domain-tools.test / domain-tools-s2b.test）。
+ *   S3 T1（task_1798458602204_9）：task_checkpoint / reopen / update / get。
+ *   S3 T2（task_1798466215231_11）：task_assign_s3（双参数增强）/ task_retry / task_log；
+ *     pipeline_query_s3（阶段归属）/ pipeline_advance_s3（dryRun + blockedBy）；goal_get_s3（绑定读回）/ goal_link。
  */
 export const S3_NEW_CAPABILITY_ROUTE_TARGETS: ReadonlySet<string> = new Set([
   'stratix_task_checkpoint',
   'stratix_task_reopen',
   'stratix_task_update',
   'stratix_task_get',
+  'stratix_task_assign_s3',
+  'stratix_task_retry',
+  'stratix_task_log',
+  'stratix_pipeline_query_s3',
+  'stratix_pipeline_advance_s3',
+  'stratix_goal_get_s3',
+  'stratix_goal_link',
 ]);
 type FixedLegacyArgs = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 
@@ -159,7 +178,9 @@ const MISSION_ROUTES: DomainRoutes = {
 
 const TASK_ROUTES: DomainRoutes = {
   enqueue: taskEnqueueTool,
-  assign: taskAssignTool,
+  // S3 T2（task_1798466215231_11 · §6 组 4「assign 双参数」）：路由目标换成增强件（委托旧面 stratix_task_assign，
+  //   多认 characterId / driverName，回执增 character_id / driver_name）；旧面工具本身一字不动。
+  assign: taskAssignS3Tool,
   status: taskStatusTool,
   list: taskListTool,
   result: taskResultTool,
@@ -179,18 +200,24 @@ const TASK_ROUTES: DomainRoutes = {
   reopen: taskReopenTool,
   update: taskUpdateTool,
   get: taskGetTool,
+  // S3 T2（task_1798466215231_11 · §6 组 7）：WIP 原子承接重试 + 进度读面（hold / dispatch / verify 不在本批，见 notes）。
+  retry: taskRetryTool,
+  log: taskLogTool,
 };
 
 const PIPELINE_ROUTES: DomainRoutes = {
   create: PIPELINE_MCP_TOOLS[0],
-  query: PIPELINE_MCP_TOOLS[1],
-  advance: PIPELINE_MCP_TOOLS[2],
+  // S3 T2（task_1798466215231_11 · §6 组 6）：query 带阶段任务归属、advance 带 dryRun + blockedBy（增强件委托旧面）。
+  query: pipelineQueryS3Tool,
+  advance: pipelineAdvanceS3Tool,
 };
 
 const GOAL_ROUTES: DomainRoutes = {
   propose: GOAL_MCP_TOOLS[1],
   advance: GOAL_MCP_TOOLS[2],
-  get: GOAL_MCP_TOOLS[0],
+  // S3 T2（task_1798466215231_11 · §6 组 6）：get 增绑定读回（增强件委托旧面）、link 为新增件；close 不在本批。
+  get: goalGetS3Tool,
+  link: goalLinkTool,
 };
 
 /* ── S2b 第二批（task_1798435694482_36）：七域路由，键序 = 派单 / 设计 §2.2 的 action 序 ── */
@@ -402,6 +429,34 @@ function firstLine(description: string): string {
 }
 
 /**
+ * 「filter 字段表」正文行（§6 组 4「field filter 枚举」· task_1798466215231_11；R1 共识摩擦 #5「filter 参数全黑盒」）——
+ * 从旧面 inputSchema 的 filters 段**派生**：每个键的类型、说明首句、枚举取值，末尾一个最小示例 JSON。
+ * why 派生不手抄：枚举词表在旧工具的 schema 里（它自己从 core 的词表常量来）；手抄一份 = 两份漂移。
+ */
+function filterEnumLines(legacy: ToolSpec, filterKey = 'filters'): string[] {
+  const filters = legacy.inputSchema.properties?.[filterKey];
+  if (!filters || !filters.properties) return [];
+  const lines = [`filter 字段表（${filterKey} 的每个键、类型与枚举取值 —— 从本工具 inputSchema 派生）：`];
+  const example: Record<string, unknown> = {};
+  for (const [key, prop] of Object.entries(filters.properties)) {
+    const items = prop.items;
+    const item = items !== undefined && !Array.isArray(items) ? items : undefined;
+    const enumValues = (prop.enum ?? item?.enum) as readonly string[] | undefined;
+    const type = Array.isArray(prop.type) ? prop.type.join('|') : (prop.type ?? '—');
+    lines.push(
+      `- ${filterKey}.${key}（${type}${item?.type ? `<${item.type}>` : ''}）：${firstLine(prop.description ?? '')}`
+        + (enumValues !== undefined && enumValues.length > 0 ? `｜枚举：${enumValues.join(' / ')}` : ''),
+    );
+    if (enumValues !== undefined && enumValues.length > 0) example[key] = [enumValues[0]];
+    else if (item?.type === 'string') example[key] = ['<id>'];
+    else if (typeof prop.default !== 'undefined') example[key] = prop.default;
+    else if (type === 'integer') example[key] = 20;
+  }
+  lines.push(`示例：{"${filterKey}":${JSON.stringify(example)}}（只传用得到的键；每个键都是可选）`);
+  return lines;
+}
+
+/**
  * 不进域级 schema 的旧面入参键：作用域令牌的第二载体是 **worker 凭据**的参数，
  * 域工具不在作用域白名单里（带令牌调域工具按越界拒收，且拒收发生在 schema 门之前）——
  * 把它广播给编排面只会误导调用方。
@@ -553,7 +608,7 @@ export const stratixMissionTool: ToolSpec = createDomainTool({
   headline: '编组任务（mission）是委托容器：建单 / 拆解 / 双轨 / 查改 / 确认 / 叫停 / 收尾 / 重开，一个入口按 action 选动作。',
   routes: MISSION_ROUTES,
   notes: [
-    '相位流转与连坐语义见 docs/design/mcp-surface-final-spec.md §2.1（状态机）；本批只收旧面已有动作，resume / events 留给新增能力批（§6）。',
+    '相位流转与连坐语义见 docs/design/mcp-surface-final-spec.md §2.1（状态机）；本批只收旧面已有动作，resume / events 留给后续批（§6；resume 的配对语义裁决面在 core，见 §2.1 注记）。',
     // 组 2（§6 必含清单 · task_1798458602204_9）：编组状态机表 + runbook 四条，相位词全是 core 实况
     //   （surface-model.ts 单一源；设计词以「≙」映射行给出）。
     ...MISSION_STATE_MACHINE_LINES,
@@ -570,6 +625,11 @@ export const stratixTaskTool: ToolSpec = createDomainTool({
   notes: [
     'worker 运行时动词（认领 claim / 心跳 heartbeat / 显式交付 complete / 评审提交 review_submit）不在本工具 —— worker 走 CLI 自举层（设计 §3）；带作用域令牌调本工具按越界（task_scope_violation）拒收。',
     'fail / question 两个 action 是 worker 协议出口的编排面写法（按任务号 + driver 鉴权），与旧面同名工具同一道门。',
+    // 组 4 / 组 7（§6 必含清单 · task_1798466215231_11）：assign 双参数、retry 承接、log 进度读面。
+    'assign 双参数：characterId = 派给谁、driverName = 以哪个 driver 身份派（两键各与旧面 character / driver 同义，给一个即可）—— 回执带 character_id / driver_name。',
+    'retry = 换代不换组的**新单承接**（带上一轮 WIP，旧单留终态，承接事实进重试台账）；reopen = 同一任务号原位复活 —— 两件事别混。',
+    'log 是只读进度面（worker 进度台账 + 检查点 + 重试记录 + 会话事件尾部）；worker 侧写进度走 CLI 自举层（设计 §3），不经本工具。',
+    'hold / dispatch / verify 不在本批：hold 的 held 态裁决面在 core（§2.1 注记），dispatch / verify 留给后续批。',
     // 组 2（§6 必含清单 · task_1798458602204_9）：任务状态机表 + 枚举表，相位词全是 core 实况
     //   （surface-model.ts 单一源；done≙completed 唯一不可逆终态，failed / cancelled 可 reopen）。
     ...TASK_STATE_MACHINE_LINES,
@@ -605,6 +665,9 @@ export const stratixPipelineTool: ToolSpec = createDomainTool({
   },
   notes: [
     '管线是编排层不是旁路：激活永远走编组任务 confirm 的正常路径（在制闸 / 依赖门不绕）；段无失败态 —— 段挂的编组任务被叫停时管线停在该段，处置权在人。',
+    // 组 6（§6 必含清单 · task_1798466215231_11）：阶段归属 + dryRun + blockedBy。
+    'query 的每段带阶段任务归属（task_ids / failed_task_ids / ready_to_advance / blockers，按 task.missionId 归属）；advance 的 dry_run=true 只算不激活（纯归约预览），真推被闸挡时 blocked_by 逐条给拒因（dependency_unmet / wip_full / stage_has_failed_tasks / mission_missing）。',
+    '阶段与任务的绑定只读 task.missionId 这一根既有绑定；pipeline.attach / detach（显式挂段）与 stages[].kind 不在本批。',
   ],
 });
 
@@ -615,7 +678,9 @@ export const stratixGoalTool: ToolSpec = createDomainTool({
   headline: 'goal 爬山循环：按任务号读现状 / 提提案（只提案不采纳）/ 推进一轮（交证据、打分、状态机裁决）。',
   routes: GOAL_ROUTES,
   notes: [
-    '采纳权在状态机：提案只在下一轮严格更优时被采纳（version + 1）；close / link 留给新增能力批（§6）。',
+    '采纳权在状态机：提案只在下一轮严格更优时被采纳（version + 1）。',
+    // 组 6（§6 必含清单 · task_1798466215231_11）：link 已收（绑定台账），close 未收。
+    'link = goal ↔ 编组任务显式绑定（一任务一 goal、一 goal 可绑多编组；绑定台账落盘，get 读回 linked_mission_ids）；close 不在本批 —— core 的 GoalPhase 无 closed、closed 后拒 propose / advance 的裁决在 app 层 goal-service，语义裁决面在 core/app，不立假相位。',
   ],
 });
 
@@ -745,9 +810,14 @@ export const stratixFieldTool: ToolSpec = createDomainTool({
   headline: '战场与编排读面：战场快照、派单队列与池容量、项目副驾进度摘要。',
   routes: FIELD_ROUTES,
   actionSummaries: {
-    battlefield_snapshot: '原 world_snapshot 的域面名称：读取单位 / 编组任务 / 角色任务 / 角色的有界快照。',
+    battlefield_snapshot: '原 world_snapshot 的域面名称：读取单位 / 编组任务 / 角色任务 / 角色的有界快照（filter 字段表与枚举见正文）。',
     queue_status: '读取排队任务、排队原因与各池在办数 / 并发上限。',
     copilot_status: '读取 ready/running/blocked/done、在制、driver、交付与风险摘要。',
+  },
+  // 组 4「field filter 枚举」（§6 · task_1798466215231_11）：battlefield_snapshot 的正文在旧面说明之后追加
+  //   「filter 字段表 + 枚举 + 示例」，从旧面 inputSchema 派生（R1 共识摩擦 #5：filter 参数全黑盒）。
+  actionBodies: {
+    battlefield_snapshot: [...worldSnapshotTool.description.split('\n'), '', ...filterEnumLines(worldSnapshotTool)],
   },
   readOnly: true,
   notes: [

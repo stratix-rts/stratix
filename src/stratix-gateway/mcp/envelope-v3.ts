@@ -76,6 +76,9 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   'task.reopen': 'taskId',
   'task.checkpoint': 'taskId',
   'task.update': 'taskId',
+  // S3 T2（task_1798466215231_11 · §6 组 7）：retry（WIP 原子承接，新任务号是主键）/ log（只读，同键）。
+  'task.retry': 'taskId',
+  'task.log': 'taskId',
   // driver 域（registry 实况：verbs status/claim；回执顶层 driver，值即名字不是 id）。
   'driver.claim': 'driverName',
   // driver.status 回执是清单（data 顶层数组）→ 读面不桥接。
@@ -105,6 +108,8 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   //   task_1798458602204_9（S3 T1）核对：goal 以任务为键（一个任务一份 goal，goalViewOf 无 id）⇒ 桥接 taskId。
   'goal.propose': 'taskId',
   'goal.advance': 'taskId',
+  // S3 T2（task_1798466215231_11 · §6 组 6）：goal.link 回执顶层 task_id（goal 以任务为键，同上一行口径）。
+  'goal.link': 'taskId',
   // session 域（registry 实况：verbs list/get/interrupt/resume/fork；interrupt / resume / fork
   //   回执顶层 session_id —— fork 回的是**新会话**的 id；list / get 是读面不进表）。
   //   task_1798435694482_36（S2b）：resume / fork 按回执实况补进表。
@@ -156,6 +161,8 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
     'approve', 'reject', 'cancel', 'discard',
     // S3 T1（task_1798458602204_9）：question / attach_link 回执顶层 task_id 已核对；T1 新增四 action 同键。
     'question', 'attach_link', 'get', 'reopen', 'checkpoint', 'update',
+    // S3 T2（task_1798466215231_11）：retry / log 回执顶层 task_id。
+    'retry', 'log',
   ]),
   // steer 的回执主键是 camelCase taskId（历史口径）—— camel 形态的唯一在册实例。
   'task.steer': { source: 'camel', key: 'taskId' },
@@ -174,7 +181,7 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   'governance.eval_confirm': { source: 'snake', key: 'loop_id' },
   ...domainKeySources('program', 'program_id', ['advance']),
   // goal 以任务为键（propose / advance 回执顶层 task_id）—— S3 T1 核对实况。
-  ...domainKeySources('goal', 'task_id', ['propose', 'advance']),
+  ...domainKeySources('goal', 'task_id', ['propose', 'advance', 'link']),
   // create 不进生成器：S2b 已复核的嵌套源修正行（上面的 program.create）是它的源 ——
   //   生成器再列 create 会以同键展开覆盖回 snake/program_id（载荷顶层没有这个键 ⇒ 桥接静默失效，
   //   S2M 合并回归，task_1798439231276_43 修正）。

@@ -217,12 +217,13 @@ const S2A_DOMAIN_ROUTES = Object.fromEntries(
 );
 
 /**
- * S3 T1（task_1798458602204_9）：stratix_task 的四件新增能力 action 路由到**新增实现件**
- * （S3_NEW_CAPABILITY_ROUTE_TARGETS，tools/task-s3.ts）—— 它们不进组合根注册清单（tools/list 工具数不变）。
- * 本文件对账「域级 schema = 各 action 入参并集」与「描述逐 action 一段」时，要把这四件也装进测试本地
- * 注册表走同一道方言层（驼峰化后的 schema / 描述才是广播面口径），否则拿原始 snake 件对驼峰件必红。
+ * S3 新增能力 action 路由到**新增 / 增强实现件**（S3_NEW_CAPABILITY_ROUTE_TARGETS）—— 它们不进组合根注册清单
+ * （tools/list 工具数不变）。本文件对账「域级 schema = 各 action 入参并集」与「描述逐 action 一段」时，要把这些件
+ * 也装进测试本地注册表走同一道方言层（驼峰化后的 schema / 描述才是广播面口径），否则拿原始 snake 件对驼峰件必红。
+ * S3 T1：task_checkpoint / reopen / update / get；S3 T2（task_1798466215231_11）：task_assign_s3 / retry / log、
+ *   pipeline_query_s3 / advance_s3、goal_get_s3 / link（四域都有，不只在 stratix_task）。
  */
-const S3_ROUTE_TARGETS = Object.values(DOMAIN_ROUTES_BY_TOOL['stratix_task'])
+const S3_ROUTE_TARGETS = S2A_DOMAIN_NAMES.flatMap((name) => Object.values(DOMAIN_ROUTES_BY_TOOL[name]))
   .filter((legacy) => S3_NEW_CAPABILITY_ROUTE_TARGETS.has(legacy.name));
 const S2A_TEST_REGISTRY_SPECS = [...LEGACY_REGISTRY_SPECS, ...S3_ROUTE_TARGETS];
 
@@ -257,11 +258,14 @@ describe('S2a 域工具 · 可见面（tools/list）', () => {
 describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
   /**
    * §2.2 列出的 action 里，**旧面已有实现**的进本批；新增能力（§6：mission.resume / events、
-   * task.verify / retry / hold / dispatch、goal.close / link、pipeline advance 的 dryRun）没有旧实现
+   * task.verify / hold / dispatch、goal.close、pipeline attach 与 stages[].kind）没有旧实现
    * ⇒ 不进枚举（不造没有实现的 action）。
    * task_1798458602204_9（S3 T1 · §6 必含清单组 3）：task.checkpoint / reopen / update / get 四件有了实现件
    * （tools/task-s3.ts）⇒ 按本注释自己的口径进枚举；它们的路由目标是**新增件**而不是注册在册的旧面工具
    * （S3_NEW_CAPABILITY_ROUTE_TARGETS），「路由到旧面工具」的不变量对这组按「自成的 domain/verb 对得上」对账。
+   * task_1798466215231_11（S3 T2 · §6 必含清单组 4–7）：task.retry / log、goal.link 三件新增件 + assign /
+   *   pipeline.query / pipeline.advance / goal.get 四件增强件（换位）进枚举；mission.resume+halt 级联、task.hold、
+   *   goal.close 的语义裁决面在 core/app（合同外，父会话裁决不扩域）⇒ 本批不交付、不造恒败 action，缺列见 missing 清单。
    * 两个 §2.2 未列、按 §0.4「功能零损失」收编的旧面动作：mission.synthesize（双轨合成）、
    * task.ask_progress（标准问进度）—— 都不是 worker 运行时动词，留在编排面。
    */
@@ -273,10 +277,10 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     stratix_task: [
       'enqueue', 'assign', 'status', 'list', 'result', 'events', 'wait', 'approve', 'reject', 'steer',
       'ask_progress', 'attach_link', 'discard_delivery', 'cancel', 'fail', 'question',
-      'checkpoint', 'reopen', 'update', 'get',
+      'checkpoint', 'reopen', 'update', 'get', 'retry', 'log',
     ],
     stratix_pipeline: ['create', 'query', 'advance'],
-    stratix_goal: ['propose', 'advance', 'get'],
+    stratix_goal: ['propose', 'advance', 'get', 'link'],
   };
   const SPEC_2_2_ACTIONS: Readonly<Record<string, readonly string[]>> = {
     stratix_mission: [
@@ -287,6 +291,8 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       'enqueue', 'assign', 'status', 'list', 'result', 'events', 'wait', 'approve', 'reject', 'cancel',
       'fail', 'steer', 'checkpoint', 'attach_link', 'question', 'discard_delivery', 'reopen', 'update',
       'verify', 'get', 'retry', 'hold', 'dispatch',
+      // task.log 在设计 §2.3（读路径补齐 G9「worker 进度不可见」），不在 §2.2 的 action 行 —— 按 §2.3 收。
+      'log',
     ],
     stratix_pipeline: ['create', 'query', 'advance'],
     stratix_goal: ['propose', 'advance', 'get', 'close', 'link'],
@@ -311,8 +317,8 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       const missing = SPEC_2_2_ACTIONS[name].filter((action) => !actions.includes(action));
       expect(missing).toEqual(
         name === 'stratix_mission' ? ['resume', 'events']
-          : name === 'stratix_task' ? ['verify', 'retry', 'hold', 'dispatch']
-            : name === 'stratix_goal' ? ['close', 'link'] : [],
+          : name === 'stratix_task' ? ['verify', 'hold', 'dispatch']
+            : name === 'stratix_goal' ? ['close'] : [],
       );
     }
   });
@@ -342,11 +348,15 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
         claimed.set(legacy.name, owner);
       }
     }
-    // S2a 四域的认领总数：mission 14 + task 16 + pipeline 3 + goal 3 = 36；S3 T1 给 task 加四件（各自成名）⇒ 40。
-    //   （S2b 十九件与 S2c 十九件的认领各自由 domain-tools-s2b / -s2c 详测文件守卫）。
-    expect(claimed.size).toBe(40);
+    // S2a 四域的认领总数：mission 14 + task 16 + pipeline 3 + goal 3 = 36；S3 T1 给 task 加四件（各自成名）⇒ 40；
+    //   S3 T2（task_1798466215231_11）再加三件新成名（retry / log / link）⇒ 43；
+    //   assign / pipeline.query / pipeline.advance / goal.get 四件是**增强件换位**（同名替换，认领数不变）。
+    expect(claimed.size).toBe(43);
     expect([...claimed.keys()].filter((toolName) => S3_NEW_CAPABILITY_ROUTE_TARGETS.has(toolName))).toEqual([
-      'stratix_task_checkpoint', 'stratix_task_reopen', 'stratix_task_update', 'stratix_task_get',
+      'stratix_task_assign_s3', 'stratix_task_checkpoint', 'stratix_task_reopen', 'stratix_task_update', 'stratix_task_get',
+      'stratix_task_retry', 'stratix_task_log',
+      'stratix_pipeline_query_s3', 'stratix_pipeline_advance_s3',
+      'stratix_goal_get_s3', 'stratix_goal_link',
     ]);
   });
 });
@@ -439,6 +449,8 @@ describe('S2a 域工具 · 新旧等价对账（端到端，JSON-RPC 整帧逐�
     readonly legacy: string;
     readonly args: Record<string, unknown>;
     readonly note: string;
+    /** 设计内的增键（S3 增强面）：该侧不比字节，改比「旧面回执 + 这些键」的深等（旧面键一个不许少）。 */
+    readonly adds?: Readonly<Record<string, unknown>>;
   }
 
   const CASES: readonly Case[] = [
@@ -462,16 +474,26 @@ describe('S2a 域工具 · 新旧等价对账（端到端，JSON-RPC 整帧逐�
     { no: 18, kind: '拒收', domain: 'stratix_task', action: 'fail', legacy: 'stratix_task_fail', args: { taskId: 'task_1', detail: 'x' }, note: '缺 reasonCode' },
     { no: 19, kind: '读面', domain: 'stratix_pipeline', action: 'query', legacy: 'stratix_pipeline_query', args: {}, note: '管线清单（空）' },
     { no: 20, kind: '拒收', domain: 'stratix_pipeline', action: 'advance', legacy: 'stratix_pipeline_advance', args: { pipelineId: 'pipe_ghost' }, note: 'pipeline_not_found' },
-    { no: 21, kind: '读面', domain: 'stratix_goal', action: 'get', legacy: 'stratix_goal_get', args: { taskId: 'task_1' }, note: 'goal 快照' },
+    { no: 21, kind: '读面', domain: 'stratix_goal', action: 'get', legacy: 'stratix_goal_get', args: { taskId: 'task_1' }, note: 'goal 快照（增强件增两键：绑定读回，无绑定 = 空数组 —— 设计 §4.3 联动；旧面键全保留）', adds: { linked_mission_ids: [], linked_missions: [] } },
     { no: 22, kind: '拒收', domain: 'stratix_goal', action: 'propose', legacy: 'stratix_goal_propose', args: { taskId: 'task_1' }, note: '缺 proposedText' },
     { no: 23, kind: '拒收', domain: 'stratix_goal', action: 'advance', legacy: 'stratix_goal_advance', args: { taskId: 'task_1', gateResultRef: 'gates.json' }, note: 'goal_evidence_unreadable（带 details.ref）' },
     { no: 24, kind: '写面', domain: 'stratix_pipeline', action: 'create', legacy: 'stratix_pipeline_create', args: { missionIds: ['mission_draft', 'mission_pending'], title: '先骨架' }, note: '建一条管线' },
   ];
 
-  it('读面 / 拒收面：同一宿主两侧各跑一遍，回执逐字节一致', async () => {
+  it('读面 / 拒收面：同一宿主两侧各跑一遍，回执逐字节一致（设计内增键的增强面除外 —— 那侧比「旧面 + 增键」深等）', async () => {
     for (const testCase of CASES.filter((c) => c.kind !== '写面')) {
       const viaLegacy = await callTool(legacyServer(), testCase.legacy, testCase.args);
       const viaDomain = await callTool(domainServer(), testCase.domain, { action: testCase.action, ...testCase.args });
+      if (testCase.adds !== undefined) {
+        // 增强面（task_1798466215231_11 · S3 T2）：旧面键全保留 + data 段内增键；structuredContent 与 content 文本块同一份。
+        const legacyFrame = JSON.parse(viaLegacy) as { result: { structuredContent: { data?: Record<string, unknown> } } };
+        const domainFrame = JSON.parse(viaDomain) as { result: { structuredContent: Record<string, unknown> } };
+        expect(domainFrame.result.structuredContent).toEqual({
+          ...legacyFrame.result.structuredContent,
+          data: { ...(legacyFrame.result.structuredContent['data'] ?? {}), ...testCase.adds },
+        });
+        continue;
+      }
       expect(`${testCase.no}: ${viaDomain}`).toBe(`${testCase.no}: ${viaLegacy}`);
     }
   });
