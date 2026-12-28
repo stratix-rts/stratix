@@ -233,8 +233,9 @@ describe('S2a 域工具 · 可见面（tools/list）', () => {
     const legacyNames = buildToolRegistry(LEGACY_REGISTRY_SPECS.filter((tool) => !DOMAIN_NAMES.includes(tool.name))).listTools().map((tool) => tool.name);
     expect(names.slice(0, legacyNames.length)).toEqual(legacyNames);
     expect(names.slice(legacyNames.length)).toEqual(DOMAIN_NAMES);
-    // S2M 合并后：DEFAULT 101 = 83 旧面 + 18 域工具；组合根另装管线 3 + 执行体上架 2 ⇒ tools/list = 106。
-    expect(names).toHaveLength(83 + 5 + DOMAIN_NAMES.length);
+    // S2M 合并后：DEFAULT 103 = 83 旧面 + 18 域工具 + S3 T3 escalate get/wait 两件；
+    //   组合根另装管线 3 + 执行体上架 2 ⇒ tools/list = 108。
+    expect(names).toHaveLength(83 + 5 + 2 + DOMAIN_NAMES.length);
   });
 
   it('副驾白名单含全部域工具；worker 白名单一件都不含（worker 永不接触编排面域工具）', async () => {
@@ -248,8 +249,8 @@ describe('S2a 域工具 · 可见面（tools/list）', () => {
     for (const name of DOMAIN_NAMES) expect(copilotNames).toContain(name);
   });
 
-  it('DEFAULT_MCP_TOOLS 恰好追加十八件（83 → 101：S2a 四件 + S2b 七件 + S2c 七件）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序', () => {
-    expect(DEFAULT_MCP_TOOLS.length).toBe(101);
+  it('DEFAULT_MCP_TOOLS 恰好追加二十件（83 → 103：S2a 四件 + S2b 七件 + S2c 七件 + S3 T3 escalate get/wait 两件）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序', () => {
+    expect(DEFAULT_MCP_TOOLS.length).toBe(103);
     expect(DOMAIN_MCP_TOOLS.map((tool) => tool.name)).toEqual([...S2A_DOMAIN_NAMES, ...S2B_DOMAIN_NAMES, ...S2C_DOMAIN_NAMES]);
     expect(Object.keys(DOMAIN_ROUTES_BY_TOOL)).toEqual([...S2A_DOMAIN_NAMES, ...S2B_DOMAIN_NAMES, ...S2C_DOMAIN_NAMES]);
   });
@@ -278,6 +279,9 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       'enqueue', 'assign', 'status', 'list', 'result', 'events', 'wait', 'approve', 'reject', 'steer',
       'ask_progress', 'attach_link', 'discard_delivery', 'cancel', 'fail', 'question',
       'checkpoint', 'reopen', 'update', 'get', 'retry', 'log',
+      // S3 T3（task_1798470703170_16 · §6 组 9/10）：verify 证据裁决 / dispatch 批量承接派发进枚举
+      //   （路由目标 = 新实现件 stratix_task_verify / stratix_task_dispatch；追加在路由表尾，键序同表）。
+      'verify', 'dispatch',
     ],
     stratix_pipeline: ['create', 'query', 'advance'],
     stratix_goal: ['propose', 'advance', 'get', 'link'],
@@ -317,7 +321,8 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
       const missing = SPEC_2_2_ACTIONS[name].filter((action) => !actions.includes(action));
       expect(missing).toEqual(
         name === 'stratix_mission' ? ['resume', 'events']
-          : name === 'stratix_task' ? ['verify', 'hold', 'dispatch']
+          // S3 T3 后只剩 hold（held 态裁决面在 core，§2.1 注记 —— 不造恒败 action）。
+          : name === 'stratix_task' ? ['hold']
             : name === 'stratix_goal' ? ['close'] : [],
       );
     }
@@ -351,10 +356,11 @@ describe('S2a 域工具 · action 清单与 §2.2 对齐口径', () => {
     // S2a 四域的认领总数：mission 14 + task 16 + pipeline 3 + goal 3 = 36；S3 T1 给 task 加四件（各自成名）⇒ 40；
     //   S3 T2（task_1798466215231_11）再加三件新成名（retry / log / link）⇒ 43；
     //   assign / pipeline.query / pipeline.advance / goal.get 四件是**增强件换位**（同名替换，认领数不变）。
-    expect(claimed.size).toBe(43);
+    // S3 T3（task_1798470703170_16）再加两件新成名（verify / dispatch）⇒ 45。
+    expect(claimed.size).toBe(45);
     expect([...claimed.keys()].filter((toolName) => S3_NEW_CAPABILITY_ROUTE_TARGETS.has(toolName))).toEqual([
       'stratix_task_assign_s3', 'stratix_task_checkpoint', 'stratix_task_reopen', 'stratix_task_update', 'stratix_task_get',
-      'stratix_task_retry', 'stratix_task_log',
+      'stratix_task_retry', 'stratix_task_log', 'stratix_task_verify', 'stratix_task_dispatch',
       'stratix_pipeline_query_s3', 'stratix_pipeline_advance_s3',
       'stratix_goal_get_s3', 'stratix_goal_link',
     ]);

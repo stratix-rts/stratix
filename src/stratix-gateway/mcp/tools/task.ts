@@ -128,7 +128,7 @@ import os from 'os';
 import path from 'path';
 
 // M1-a：契约类型改从 @stratix/contracts 读。
-import type { TaskResultListPage, TaskWaitResult } from '@stratix/contracts';
+import type { TaskResultEnvelope, TaskResultListPage, TaskWaitResult } from '@stratix/contracts';
 import {
   dropSettledTasks,
   GOAL_TITLE_MAX,
@@ -476,6 +476,25 @@ function capacityReached(state: WorldState, scope: ProjectInstanceId): boolean {
   const scopedTasks = filterInstanceScope(state.tasks ?? [], scope);
   const keptTasks = dropSettledTasks(scopedTasks, MAX_TASKS - 1);
   return keptTasks.length >= MAX_TASKS;
+}
+
+/**
+ * 信封的「停在哪」读数（@since task_1798470703170_16 · S3 T3 组 10「list pausedOn」）：
+ *   'approval' = 等人批准（awaiting_approval）；'question' = 挂着阻塞提问（running +
+ *   pipeline.stage=needs_copilot + 非空问题）；两者都不是 = null（没停，或在跑）。
+ *
+ * why 判据单源：approval 就是信封自己的 status；question 是「挂着阻塞提问」的**信封读数**
+ *   —— 投影层（task-result-node.ts）恒写 pendingQuestions 键（空数组兜底），取它里面
+ *   blocking === true 的条目（同一份口径的另一半：stratix_task_status 的 pending_questions
+ *   也是这个读数）。类型面按 contracts（不重声明投影键）⇒ 经只读窄口取，不拿 as any。
+ */
+export function pausedOnOfEnvelope(envelope: TaskResultEnvelope): 'approval' | 'question' | null {
+  if (envelope.status === 'awaiting_approval') return 'approval';
+  const pending = (envelope as { readonly pendingQuestions?: unknown })['pendingQuestions'];
+  if (Array.isArray(pending) && pending.some((item) => (item as { blocking?: unknown })?.blocking === true)) {
+    return 'question';
+  }
+  return null;
 }
 
 /**
@@ -4007,8 +4026,16 @@ const taskAssignToolBase: ToolSpec = {
     //   副本口径：上限是**每副本**的 —— 别的副本的任务不占本副本的位子（design §1.4 B4a）。
     //   显式 instance 时按那一本副本计（写路径参数化：容量跟「这条单要落在哪本」走）。
     if (capacityReached(state, capacityScope)) {
+      // lane_busy holder（@since task_1798470703170_16 · S3 T3 组 9）：拒收带 occupants —— 谁占着
+      //   本副本的执行位（id + 相位，至多 20 条防回执爆炸），人不用再发一遍 list 就知道等谁收尾。
+      const scoped = filterInstanceScope(state.tasks ?? [], capacityScope);
+      const kept = dropSettledTasks(scoped, MAX_TASKS - 1);
       throw new McpToolError('task_capacity_exceeded', `任务队列已满（上限 ${MAX_TASKS}）`, {
         hint: '等在办任务收尾后重试',
+        details: {
+          occupants: kept.slice(0, 20).map((task) => ({ id: task.id, status: task.status })),
+          occupants_total: kept.length,
+        },
       });
     }
 
@@ -4592,6 +4619,12 @@ export const taskListTool: ToolSpec = {
           '项目是规范名，instance 只是迁移期的内部兼容别名（旧 wsp_ 前缀自动映射到项目 stratix）。',
       },
       driver: { type: 'string', description: '可选：只读指定来源发起的任务。' },
+      paused_on: {
+        type: 'string',
+        enum: ['approval', 'question'],
+        description:
+          "可选：只读停在某处的在办条目（仅 view=active 生效）—— 'approval' = 等人批准（awaiting_approval）；'question' = 挂着阻塞提问（等人回答，pipeline.stage=needs_copilot）。给两组都关心的过滤时按缺省翻页后逐条判断。",
+      },
       limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
     }, additionalProperties: false,
   },
@@ -4608,6 +4641,9 @@ export const taskListTool: ToolSpec = {
     //   （给两个矛盾的过滤条件 = 读到空集还以为是「没有任务」）。
     const projectId = optionalString(args, 'project');
     const driver = optionalString(args, 'driver');
+    // paused_on 过滤（@since task_1798470703170_16 · S3 T3 组 10「list pausedOn」）：只看停在
+    //   approval（等人批准）/ question（挂着阻塞提问）的在办条目 —— 只在 view=active 生效。
+    const pausedOn = optionalEnum(args, 'paused_on', ['approval', 'question'] as const);
     const cursor = optionalString(args, 'cursor');
     // 本端点服务的那本副本（大厅态 ⇒ 默认沙盒）—— 与收编（adoptResidualTask）同一套归一口径。
     const endpointScope = scopeOf(host.getWorldState().activeInstanceId);
@@ -4729,10 +4765,20 @@ export const taskListTool: ToolSpec = {
       const cancelReachable = view === 'active'
         && effectiveInstance === endpointScope
         && host.adoptResidualTask !== undefined;
+      // paused_on 过滤（@since task_1798470703170_16 · S3 T3 组 10）：在**信封页**上过滤（读库
+      //   分页不动 —— 判据住在信封投影里，库行没有这个投影）。过滤后会不满一页（如实，
+      //   next_cursor 照旧可用：把过滤条件带上继续翻就是）。命中条目的投影加 paused_on 键
+      //   （机器事实：approval / question），工具层加键，信封投影一字不动。
+      const filteredTasks = pausedOn === undefined || view !== 'active'
+        ? page.tasks
+        : page.tasks.filter((item) => pausedOnOfEnvelope(item) === pausedOn);
+      const projectedTasks = pausedOn === undefined
+        ? page.tasks
+        : filteredTasks.map((item) => ({ ...item, paused_on: pausedOnOfEnvelope(item) }));
       return toToolResult({
         ok: true,
         data: {
-          tasks: page.tasks,
+          tasks: projectedTasks,
           next_cursor: page.nextCursor,
           read_scope: {
             instance: effectiveInstance,

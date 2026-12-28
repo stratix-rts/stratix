@@ -352,7 +352,8 @@ describe('S2b 域工具 · 可见面（tools/list）', () => {
     //   改断言「S2b 七域 + S2c 七域」十四件收尾（相对次序 S2a → S2b → S2c 不变）。
     expect(names.slice(0, legacyNames.length)).toEqual(legacyNames);
     expect(names.slice(legacyNames.length)).toEqual([...S2B_NAMES, ...S2C_NAMES]);
-    expect(names).toHaveLength(92 + S2B_NAMES.length + S2C_NAMES.length);
+    // S3 T3（task_1798470703170_16）escalate get/wait 两件小工具（34.1/34.2）⇒ 非 S2b/S2c 段 92 → 94。
+    expect(names).toHaveLength(94 + S2B_NAMES.length + S2C_NAMES.length);
   });
 
   it('副驾白名单含七域工具（S2b 七件全部在列）；worker 白名单一件都不含（worker 永不接触编排面域工具）', async () => {
@@ -367,8 +368,8 @@ describe('S2b 域工具 · 可见面（tools/list）', () => {
     expect(copilotNames).toHaveLength(81);
   });
 
-  it('DEFAULT_MCP_TOOLS 含七域工具（S2b 与 S2c 并行批合并后注册 101 件）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序（S2a 四件在前）', () => {
-    expect(DEFAULT_MCP_TOOLS.length).toBe(101);
+  it('DEFAULT_MCP_TOOLS 含七域工具（S2b 与 S2c 并行批合并后注册 103 件 —— S3 T3 加 escalate get/wait 两件）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序（S2a 四件在前）', () => {
+    expect(DEFAULT_MCP_TOOLS.length).toBe(103);
     expect(DOMAIN_MCP_TOOLS.map((tool) => tool.name)).toEqual([...S2A_NAMES, ...S2B_NAMES, ...S2C_NAMES]);
     expect(Object.keys(DOMAIN_ROUTES_BY_TOOL)).toEqual([...S2A_NAMES, ...S2B_NAMES, ...S2C_NAMES]);
     for (const tool of DOMAIN_MCP_TOOLS.slice(4)) expect(tool.order).toBeGreaterThanOrEqual(37.4);
@@ -427,7 +428,7 @@ describe('S2b 域工具 · action 清单与 §2.2 对齐口径', () => {
     }
   });
 
-  it('每个 action 路由到真实存在的旧面工具；18 域 81 个 action 认领 81 件互不重复的路由件，且不与 S2a 四域撞车（S3 新增 / 增强能力 action 路由到自成的实现件）', () => {
+  it('每个 action 路由到真实存在的旧面工具；18 域 83 个 action 认领 83 件互不重复的路由件，且不与 S2a 四域撞车（S3 新增 / 增强能力 action 路由到自成的实现件）', () => {
     const legacyNames = new Set(LEGACY_REGISTRY_SPECS.map((tool) => tool.name));
     const claimed = new Map<string, string>();
     for (const [name, routes] of Object.entries(DOMAIN_ROUTES_BY_TOOL)) {
@@ -451,8 +452,9 @@ describe('S2b 域工具 · action 清单与 §2.2 对齐口径', () => {
     }
     // S2M 合并后 18 域全集：S2a 36 + S2b 19 + S2c 19 = 74 个 action，认领互不重复（label.define 也在内）；
     //   S3 T1 给 stratix_task 加四件自成一件 ⇒ 78；S3 T2（task_1798466215231_11）再加三件新成名
-    //   （task.retry / log / goal.link）⇒ 81（assign / pipeline.query / pipeline.advance / goal.get 四件增强件换位，数量不变）。
-    expect(claimed.size).toBe(81);
+    //   （task.retry / log / goal.link）⇒ 81（assign / pipeline.query / pipeline.advance / goal.get 四件增强件换位，数量不变）；
+    //   S3 T3（task_1798470703170_16）再加两件新成名（task.verify / dispatch）⇒ 83。
+    expect(claimed.size).toBe(83);
     for (const name of S2B_NAMES) expect(claimed.size).toBeGreaterThan(0);
     const s2bClaimed = [...claimed.values()].filter((owner) => (S2B_NAMES as readonly string[]).some((n) => owner.startsWith(`${n}.`)));
     expect(s2bClaimed).toHaveLength(19);

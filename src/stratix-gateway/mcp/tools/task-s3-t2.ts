@@ -114,6 +114,27 @@ export const taskAssignS3Tool: ToolSpec = {
         hint: 'characterId = 角色 id（stratix_team registry 可列名册）',
       });
     }
+    // 幂等重放（@since task_1798470703170_16 · S3 T3 组 10「idempotencyKey 幂等」）：带 idempotencyKey
+    //   且宿主挂了跨重启反查口 ⇒ 先查账，同键已有单 ⇒ 直接回原单（**零调用旧面** —— 不二次占执行位）。
+    //   账上没有 / 反查口缺席 ⇒ 照旧走派单（幂等键在旧面受理链上照旧生效：撞键由唯一索引兜底）。
+    const idempotencyKey = optionalString(args, 'idempotencyKey');
+    if (idempotencyKey !== undefined && host.findTaskByIdempotencyKey) {
+      const replayed = await host.findTaskByIdempotencyKey(idempotencyKey);
+      if (replayed) {
+        const replayDriver = resolveIdentity(args, ['driverName', 'driver']);
+        return toToolResult({
+          ok: true,
+          data: {
+            task_id: replayed.id,
+            idempotent_replay: true,
+            status: replayed.status,
+            character_id: replayed.characterId,
+            driver_name: replayDriver ?? host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER,
+            created_at: replayed.createdAt,
+          },
+        });
+      }
+    }
     const driverName = resolveIdentity(args, ['driverName', 'driver']);
     const rest: Record<string, unknown> = { ...args };
     for (const key of ['characterId', 'character', 'driverName', 'driver']) delete rest[key];

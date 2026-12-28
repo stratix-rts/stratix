@@ -96,6 +96,7 @@ import {
   taskWaitTool,
 } from './task';
 import { taskCheckpointTool, taskGetTool, taskReopenTool, taskUpdateTool } from './task-s3';
+import { taskVerifyTool, taskDispatchTool } from './task-s3-t3';
 import { taskAssignS3Tool, taskLogTool, taskRetryTool } from './task-s3-t2';
 import { teamCreateTool } from './team';
 import { teamBootstrapTool } from './team-bootstrap';
@@ -132,6 +133,9 @@ export const S3_NEW_CAPABILITY_ROUTE_TARGETS: ReadonlySet<string> = new Set([
   'stratix_pipeline_advance_s3',
   'stratix_goal_get_s3',
   'stratix_goal_link',
+  // S3 T3（task_1798470703170_16 · §6 组 9/10）：task.verify / task.dispatch 两件新增实现件。
+  'stratix_task_verify',
+  'stratix_task_dispatch',
 ]);
 type FixedLegacyArgs = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 
@@ -200,9 +204,14 @@ const TASK_ROUTES: DomainRoutes = {
   reopen: taskReopenTool,
   update: taskUpdateTool,
   get: taskGetTool,
-  // S3 T2（task_1798466215231_11 · §6 组 7）：WIP 原子承接重试 + 进度读面（hold / dispatch / verify 不在本批，见 notes）。
+  // S3 T2（task_1798466215231_11 · §6 组 7）：WIP 原子承接重试 + 进度读面（hold 不在本批，见 notes）。
   retry: taskRetryTool,
   log: taskLogTool,
+  // S3 T3（task_1798470703170_16 · §6 组 9/10）：证据裁决读面 + 批量承接派发 —— 路由目标都是
+  //   新增实现件（tools/task-s3-t3.ts，经 tools/escalate-s3.ts 转出），不注册独立工具（tools/list
+  //   工具数不变）；hold 的 held 态裁决面在 core，仍不在本批（见 notes）。
+  verify: taskVerifyTool,
+  dispatch: taskDispatchTool,
 };
 
 const PIPELINE_ROUTES: DomainRoutes = {
@@ -620,7 +629,7 @@ export const stratixTaskTool: ToolSpec = createDomainTool({
   name: 'stratix_task',
   domain: 'task',
   order: 37.1,
-  headline: '角色任务（task）是执行单元：入队 / 派定 / 查状态·结果·事件 / 等待 / 批准·驳回 / 追加指令 / 问进度 / 回填外链 / 废弃交付 / 撤单 / 报失败 / 提问 / 记检查点 / 重开 / 受控改单 / 读全文，一个入口按 action 选动作。',
+  headline: '角色任务（task）是执行单元：入队 / 派定 / 查状态·结果·事件 / 等待 / 批准·驳回 / 追加指令 / 问进度 / 回填外链 / 废弃交付 / 撤单 / 报失败 / 提问 / 记检查点 / 重开 / 受控改单 / 读全文 / 证据裁决 / 批量承接派发，一个入口按 action 选动作。',
   routes: TASK_ROUTES,
   notes: [
     'worker 运行时动词（认领 claim / 心跳 heartbeat / 显式交付 complete / 评审提交 review_submit）不在本工具 —— worker 走 CLI 自举层（设计 §3）；带作用域令牌调本工具按越界（task_scope_violation）拒收。',
@@ -629,7 +638,11 @@ export const stratixTaskTool: ToolSpec = createDomainTool({
     'assign 双参数：characterId = 派给谁、driverName = 以哪个 driver 身份派（两键各与旧面 character / driver 同义，给一个即可）—— 回执带 character_id / driver_name。',
     'retry = 换代不换组的**新单承接**（带上一轮 WIP，旧单留终态，承接事实进重试台账）；reopen = 同一任务号原位复活 —— 两件事别混。',
     'log 是只读进度面（worker 进度台账 + 检查点 + 重试记录 + 会话事件尾部）；worker 侧写进度走 CLI 自举层（设计 §3），不经本工具。',
-    'hold / dispatch / verify 不在本批：hold 的 held 态裁决面在 core（§2.1 注记），dispatch / verify 留给后续批。',
+    // 组 9/10（§6 必含清单 · task_1798470703170_16）：verify 证据裁决读面 + dispatch 批量承接派发。
+    'verify = **证据裁决读面**（读结果信封里的现成门禁证据逐条对验收清单，回 passed / failed / no_evidence —— 零子进程，不重跑命令）；',
+    'dispatch = **批量承接派发**（missionId + taskIds 逐条按旧任务合同重建派单，先全量预检零副作用，单项失败不中断整批，逐项回执 + counts）；',
+    'hold 不在本批：held 态裁决面在 core（§2.1 注记），本批不造恒败 action。',
+
     // 组 2（§6 必含清单 · task_1798458602204_9）：任务状态机表 + 枚举表，相位词全是 core 实况
     //   （surface-model.ts 单一源；done≙completed 唯一不可逆终态，failed / cancelled 可 reopen）。
     ...TASK_STATE_MACHINE_LINES,
@@ -845,7 +858,10 @@ export const stratixGovernanceTool: ToolSpec = createDomainTool({
   routes: GOVERNANCE_ROUTES,
   notes: [
     'review_submit 按 S2c 派单点名收编，是 S2a worker 动词排除规则的例外；claim / heartbeat / complete 仍不进域工具。',
-    'escalate_get / escalate_wait 是 S3 新能力，旧面没有实现，不进枚举；升级上报沿用旧回执，不虚构 escalateId。',
+    // S3 T3（task_1798470703170_16 · 组 8）：escalate_get / wait 落地成 escalate 域的独立小工具
+    //   （DEFAULT 面直调，不进本域枚举 —— 治理枚举保持三动词）；上报回执带 escalate_id 可关联。
+    'escalate_get / escalate_wait 是 escalate 域的独立小工具（DEFAULT 面直调），不进本域枚举；escalate_report 回执带 escalate_id（台账行同键），question 可带它关联，get / wait 按任务实况读回裁决（open / answered）。',
+
   ],
 });
 
