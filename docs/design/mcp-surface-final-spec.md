@@ -137,6 +137,9 @@ stratix board [--watch]   # 人类可读看板（中文标签）
 ```
 stratix doctor     # 服务进程/端口/DB/MCP 握手/worktree 残留/孤儿会话全链自检
 stratix serve start|stop|status|logs
+    # stop = 树停机协议（§9.1）：drain→通知 worker→等待→落盘 tombstone→退出
+    # start = 拉起服务 + 孤儿对账（上次非正常退出的 spawn registry 收编）
+    # stop [--force]=跳过 drain 直接杀树（紧急用，任务全转 held 留痕）
 ```
 
 **单一面纪律**：CLI 不提供 MCP 没有的编排能力（同一动词表防漂移）；新增 CLI 命令同样过 omakase 双证审计。
@@ -200,6 +203,16 @@ stratix serve start|stop|status|logs
 - **破坏半径**：DB 独占写 + WAL + 定时快照（被杀最多丢内存态，盘上数据在）；worktree 隔离（worker 只有自己任务目录的写权限）；master 常推远端（git 是最后恢复层）；
 - **信任边界**：worker 凭据最小化——只有自己 characterId 的车道凭据，无服务管理 token；派单合同限定写范围（合同层）+ worktree/git 隔离（物理层）双轨；
 - **边界声明**：不防「本机 root 级恶意软件」——那需要多用户/容器隔离，违反单机叙事，明确不做。
+
+### 9.1 生命周期所有权：用户语义单位是整棵树（owner 09:35）
+
+**对用户来说，Stratix = 服务进程 + 它唤醒的所有 Agent 进程**。停/重启/状态的计量单位因此是**进程树**，不是服务进程。
+
+- **树账本（spawn registry）**：服务 spawn 每个 worker 时登记 {pid, 进程组, 任务号, 启动时刻}；这是树停机、孤儿对账、树状态呈现的唯一依据；
+- **树停机协议（serve stop 默认路径）**：① drain——不再接新单/不再 spawn；② 逐个通知在跑 worker（进程组 SIGTERM，会话转 held 留现场）；③ 等待退出（带超时，超时 killTree）；④ tombstone 落盘（停机原因/受影响任务清单）；⑤ 服务退出前写 maintenance 标记，watchdog/systemd 看到标记不拉起（防「想停停不住」）；`--force` 跳过 drain；
+- **孤儿对账（serve start / boot 时）**：spawn registry 里 pid 仍活但服务已死（上次被硬杀/崩溃遗留）——任务转 held、孤儿进程 killTree 收尸，纳入 incident；不静默收养失控进程；
+- **硬杀不丢过程的三层兜底**（被 SIGKILL/断电时）：① 服务侧真相全在盘（SQLite WAL，无内存-only 状态——「真相唯一」铁律的自然推论）；② worker 侧产出在 worktree + checkpoint（P0 保存现场）；③ 重启侧 abandoned 对账收编（P0 已落地）——最多丢「飞行中协调态」，由 held+resume 兜底，不丢事实；
+- **status 报树**：`serve status`/board 呈现「服务 + N 个 worker（各在什么任务/什么状态）」——用户看到的 Stratix 健康就是整棵树的健康。
 
 ## 10. 遗留与不做
 
