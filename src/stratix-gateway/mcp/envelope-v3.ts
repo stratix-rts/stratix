@@ -82,8 +82,13 @@ export const STRATIX_V3_DOMAIN_ACTIONS: Readonly<Record<string, string>> = Objec
   // driver 域（registry 实况：verbs status/claim；回执顶层 driver，值即名字不是 id）。
   'driver.claim': 'driverName',
   // driver.status 回执是清单（data 顶层数组）→ 读面不桥接。
-  // escalate 域（registry 实况只有 report；escalate_report 回实 `{status:'delivered',…}`
-  //   无 escalate_id —— 主键桥接归 S3 核对面，本单不立假契约）。
+  // escalate 域（registry 实况：report / get / wait —— get / wait 是 S3 T3 新增小工具
+  //   task_1798470703170_16 组 8）。S3 T3 起上报回执带 escalate_id（台账行同键）⇒
+  //   report / get / wait 三动都桥接 escalateId（读回与等待的具名主键；老台账行没有
+  //   这个键，get/wait 如实报 task_not_found —— 不回填历史）。
+  'escalate.report': 'escalateId',
+  'escalate.get': 'escalateId',
+  'escalate.wait': 'escalateId',
   // pipeline 域（registry 实况：verbs create/query/advance；create/advance 回执顶层都是
   //   pipeline 视图（无 id 字符串）—— 主键桥接归 S3 核对面，本单不立假契约）。
   //   task_1798458602204_9（S3 T1）核对：视图里 id 嵌在 pipeline.id（pipelineViewOf 首键）⇒ 嵌套源桥接 pipelineId。
@@ -190,6 +195,10 @@ export const STRATIX_V3_KEY_SOURCES: Readonly<Record<string, V3KeySource>> = Obj
   'session.fork': { source: 'snake', key: 'session_id' },
   'delivery.merge': { source: 'snake', key: 'task_id' },
   'project.register': { source: 'snake', key: 'project_id' },
+  // escalate 域（S3 T3 · task_1798470703170_16 组 8）：report / get / wait 回执顶层都是 escalate_id。
+  'escalate.report': { source: 'snake', key: 'escalate_id' },
+  'escalate.get': { source: 'snake', key: 'escalate_id' },
+  'escalate.wait': { source: 'snake', key: 'escalate_id' },
 });
 
 /** 通用域源表生成器：`域.动词 → { source:'snake', key }`。 */

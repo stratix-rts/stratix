@@ -134,7 +134,7 @@ const SUBMIT_ARGS = {
 // ============================================================================
 
 describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
-  it('在默认清单的 B04 段末尾（位次 29.93，排在 question 之后；其后只有 E15 的三件 goal 工具、W4 的三件 program 工具、相机域四件、vision / eval 各一件、release 两件、escalate 一件、team 域三件与 S2a 四域 + S2b 七域 + S2c 七域共十四件域工具）；task 域写工具；声明的错误码都在目录里', () => {
+  it('在默认清单的 B04 段末尾（位次 29.93，排在 question 之后；其后只有 E15 的三件 goal 工具、W4 的三件 program 工具、相机域四件、vision / eval 各一件、release 两件、escalate 三件、team 域三件与 S2a 四域 + S2b 七域 + S2c 七域共十四件域工具）；task 域写工具；声明的错误码都在目录里', () => {
     const names = DEFAULT_MCP_TOOLS.map((tool) => tool.name);
     // SAC E15 在 B04 段之后追加了三件 goal 工具（29.94–29.96）、W4 又追加三件 program 工具（29.97–29.99）、
     //   mission_1796679285548_11 首批在清单末尾追加相机四件（30–30.3），task_1797212020026_48 再追加 vision 一件（31）
@@ -145,8 +145,9 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
     //   task_1798433676158_24 再追加 S2a 四域工具（37 / 37.1 / 37.2 / 37.3）⇒ 段尾再后移四位；
     //   task_1798435694482_36 再追加 S2b 七域工具（37.4–37.91）⇒ 段尾再后移七位；
     //   task_1798436504035_39 再追加 S2c 七域工具（38–38.6）⇒ 段尾再后移七位（S2M 合并后清单末位共 14 件域工具）。
-    expect(names.indexOf('stratix_review_submit')).toBe(names.length - 37);
-    expect(names.slice(-36)).toEqual([
+    //   S3 T3（task_1798470703170_16）再追加 escalate get / wait 两件（34.1 / 34.2）⇒ 段尾再后移两位。
+    expect(names.indexOf('stratix_review_submit')).toBe(names.length - 39);
+    expect(names.slice(-38)).toEqual([
       'stratix_goal_get',
       'stratix_goal_propose',
       'stratix_goal_advance',
@@ -162,6 +163,8 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
       'stratix_release_deploy',
       'stratix_release_drift', // §2.76（task_1797886721654_14：release 域只读面 —— 排序位 33.5）
       'stratix_escalate_report',
+      'stratix_escalate_get', // §2.2 governance（S3 T3 · task_1798470703170_16 组 8：升级读回，排序位 34.1）
+      'stratix_escalate_wait', // §2.2 governance（S3 T3 · task_1798470703170_16 组 8：升级等待，排序位 34.2）
       'stratix_team_create', // task_1797772802273_4（team 域：排序位 36）
       'stratix_team_bootstrap', // task_1798260696683_40（team 域：排序位 36.5）
       'stratix_team_wizard', // task_1798423742012_33（team 域：行业模板入口，排序位 36.6）

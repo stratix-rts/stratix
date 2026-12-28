@@ -806,6 +806,9 @@ export const deliveryMergeTool: ToolSpec = {
       //   快照已成形 + 门禁证据绿 ⇒ 本产品自己把交付并回基线（取代「父会话手工 merge +
       //   rescue=true 补台账」两步绕路）。缺省 false（既有调用方行为逐字不变）。
       merge_failed: { type: 'boolean', description: '可选：true = failed 交付的原生并回（这次失败留下了交付快照 ⇒ 直接并回基线并记台账；没快照 / 门禁判死 / 失败码被门禁或人工否决一律拒）。缺省（false）且任务已 failed ⇒ 走正门默认档：快照成形 ⇒ 并回（回执 source=delivered-from-failed、台账带 deliveredFromFailed:true、checkpoint 留痕）；快照未成形 ⇒ 拒（报错写明没有可并回的交付）', default: false },
+      // dry_run 入参（@since task_1798470703170_16 · S3 T3 组 9「merge dryRun」）：零 git 动作的预检 ——
+      //   过一遍并回前的全部读闸（信封 / 副本作用域 / 门禁证据 / 血统探针），回 mergeable 与逐闸结论。
+      dry_run: { type: 'boolean', description: '可选：true = 只预检不并回（零 git 动作、零台账行）：过一遍信封 / 副本作用域 / 门禁证据 / 血统探针各道读闸，回 mergeable 与逐闸结论（gate_evidence / lineage_probe / workspace / checks）。completed / failed 两路同一份预检；真并回去掉 dry_run 再调一次', default: false },
       instance: { type: 'string', description: '可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）' },
       // driver 入参（@since task_1797399499333_14）：身份取「driver 入参 → 端点缺省」——
       //   端点缺省身份是**端点属性**，不是调用方属性（公共端点 external:mcp 被外部 agent 复用时，
@@ -840,6 +843,57 @@ export const deliveryMergeTool: ToolSpec = {
       throw new McpToolError('task_not_found', `任务 ${taskId} 不在当前副本作用域 —— 没有可合并的交付`, {
         hint: '切到那条交付所属的副本再并；本工具不跨副本动手',
       });
+    }
+    // ── dry_run 预检（@since task_1798470703170_16 · S3 T3 组 9）：到这里（信封在 + 作用域对）之后
+    //   全是**读**闸 —— 不派 git、不写台账，逐闸给结论。放在 completed / failed 两路的分岔之前 ⇒
+    //   两路同一份预检；探针判不了（false/null 且探针缺席）如实报 unknown（判不了 ≠ 判没了，不猜）。
+    if (optionalBoolean(args, 'dry_run', false) === true) {
+      const record = envelope as JsonRecord;
+      const workspace = record.workspace as JsonRecord | null | undefined;
+      const branch = typeof workspace?.branch === 'string' && workspace.branch.length > 0 ? workspace.branch : null;
+      const baseCommit = typeof workspace?.baseCommit === 'string' && workspace.baseCommit.length > 0 ? workspace.baseCommit : null;
+      const headCommit = typeof workspace?.headCommit === 'string' && workspace.headCommit.length > 0 ? workspace.headCommit : null;
+      const workspaceOk = branch !== null && baseCommit !== null && headCommit !== null;
+      const gate = envelope.status === 'failed' ? judgeFailedGateEvidence(record) : judgeGateEvidence(record);
+      const probe = host.deliveryLineage;
+      // 探针缺席（stdio 等宿主）或快照没成形（拿不到 head / base）都如实报 unknown —— 判不了 ≠ 判没了。
+      const lineage = !probe || !headCommit || !baseCommit
+        ? 'unknown'
+        : probe(headCommit, baseCommit) === true
+          ? 'on_baseline'
+          : probe(headCommit, baseCommit) === false
+            ? 'off_baseline'
+            : 'unknown';
+      const checks: readonly { readonly check: string; readonly ok: boolean; readonly why: string }[] = [
+        {
+          check: 'workspace_formed',
+          ok: workspaceOk,
+          why: workspaceOk
+            ? `交付快照成形（branch=${branch}，base=${String(baseCommit).slice(0, 8)}…，head=${String(headCommit).slice(0, 8)}…）`
+            : '信封缺 workspace 段的 branch / baseCommit / headCommit（并回需要这三样）',
+        },
+        {
+          check: 'gate_evidence',
+          ok: gate.passed,
+          why: gate.why ?? (envelope.status === 'failed'
+            ? '无红的门禁证据（failed 档只拦红证据，没判 ≠ 判死）'
+            : '门禁证据绿（G2 passed 且有 exitCode=0 的验证记录）'),
+        },
+      ];
+      const mergeable = checks.every((item) => item.ok);
+      return toToolResult(ok({
+        task_id: taskId,
+        dry_run: true,
+        status: envelope.status,
+        mergeable,
+        gate_evidence: gate.passed ? 'green' : 'red',
+        lineage_probe: lineage,
+        workspace: { branch, base_commit: baseCommit, head_commit: headCommit },
+        checks,
+        next: mergeable
+          ? '预检通过：去掉 dry_run 再调一次即真正并回（git 动作在落盘侧，失败现场保留纪律不变）'
+          : '预检不通过：先过红的那道闸（workspace 段 / 门禁证据）再回来',
+      }));
     }
     if (envelope.status !== 'completed') {
       // failed 窄门（@since task_1797812968636_3）：任务已 failed、但交付**已被并回基线**
@@ -1082,12 +1136,19 @@ const serializedEscalate = serializer(async (
 ): Promise<ReturnType<typeof toToolResult>> => {
   const dataDir = requirePort(host.dataDir, '落盘目录', '未接 dataDir 的宿主');
   const at = Date.now();
+  // 升级号铸造（@since task_1798470703170_16 · S3 T3 组 8「escalate_get/wait + question 关联 escalateId」）：
+  //   `esc_<at>_<序号>` —— 序号 = 本次投递时台账已有行数 + 1（同毫秒多次投递也不撞：序号单调递增）。
+  //   台账行与回执带同一个号（get / wait / question 关联都按它读回）；老台账行（本单之前落的）没有
+  //   这个键 ⇒ get/wait 按 task_not_found 拒（提示文案已写明是老行）—— 不回填历史，历史不改写。
+  const previous = await readLedgerLines(dataDir, ESCALATIONS_LEDGER_FILE_NAME);
+  const escalateId = `esc_${at}_${previous.length + 1}`;
   const deliveredTo = input.level === 'human'
     ? path.join('escalations', 'human', `${at}-${input.event}.jsonl`)
     : null;
 
   const ledgerLine: JsonRecord = {
     kind: 'escalation',
+    escalate_id: escalateId,
     at,
     level: input.level,
     event: input.event,
@@ -1106,7 +1167,6 @@ const serializedEscalate = serializer(async (
     outcome: 'delivered',
   };
 
-  const previous = await readLedgerLines(dataDir, ESCALATIONS_LEDGER_FILE_NAME);
   try {
     await writeLedgerLines(
       dataDir,
@@ -1149,6 +1209,7 @@ const serializedEscalate = serializer(async (
   }
   return toToolResult(ok({
     status: 'delivered',
+    escalate_id: escalateId,
     level: input.level,
     event: input.event,
     task_id: input.taskId,

@@ -32,6 +32,7 @@ import { GOAL_MCP_TOOLS } from './tools/goal';
 import { copilotStatusTool, deliveryDiscardTool, missionReadyTool, unmergedDeliveriesTool } from './tools/governance';
 import { labelDefineTool } from './tools/labels';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionDualTrackTool, missionHaltTool, missionReopenTool, missionStatusTool, missionUpdateTool, missionWithdrawTool, dualTrackSynthesizeTool } from './tools/mission';
+import { escalateGetTool, escalateWaitTool } from './tools/escalate-s3';
 import { deliveryMergeTool, escalateReportTool, releaseDeployTool, taskEventsTool } from './tools/orchestration';
 import { PROGRAM_MCP_TOOLS } from './tools/program';
 import { PROJECT_MCP_TOOLS } from './tools/project';
@@ -208,6 +209,8 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   releaseDeployTool, //     §2.65（task_1797332795253_52：release 域新开 —— 发版动作口，排序位 33 排在末段）
   releaseDriftTool, //      §2.76（task_1797886721654_14：release 域只读面 —— 实例提交 vs origin/master 的落后合并清单，排序位 33.5 紧跟发版动作口）
   escalateReportTool, //    §2.66（task_1797332795253_52：escalate 域新开 —— 升级上报受控投递，排序位 34 排在末尾）
+  escalateGetTool, //       §2.2 governance（S3 T3 · task_1798470703170_16 组 8）：升级事件读回（escalate 域，排序位 34.1 —— 紧跟上报）
+  escalateWaitTool, //      §2.2 governance（S3 T3 · task_1798470703170_16 组 8）：升级事件等待（escalate 域，排序位 34.2）
   teamCreateTool, //      §2.74（task_1797772802273_4：team 域新开 —— 一句话建队服务端工具面，排序位 36 排在末段）
   teamBootstrapTool, //   §2.78（task_1798260696683_40：一句话建队向导的一键入口 —— 组合队形 + 自循环护栏 + 建队事件流，排序位 36.5）
   teamWizardTool, //       §2.80（task_1798423742012_33：一句话建队向导的行业模板入口 —— 关键词选行业模板 + 定死 1+2+1 队形 + 硬编码护栏 + 目标层 program，排序位 36.6）

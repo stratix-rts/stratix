@@ -115,6 +115,7 @@ import { validateLabels } from '../../../core/labels';
 //   只有 @stratix-rts/task-engine 那一份定义，core/mission 的 machine.ts 原样转出 —— 容量守门与 core 的
 //   createMission 用**同一个函数**腾位子，不在这里另写一份终态判定（抄一份必然漂移：core 丢终态、工具不丢）。
 import {
+  buildWipOccupancy,
   checkDualTrackSynthesisReady,
   DUALTRACK_LABEL_MAX_CODE_POINTS,
   dropSettledMissions,
@@ -437,10 +438,28 @@ export const missionCreateTool: ToolSpec = {
     const scopedMissions = filterInstanceScope(state.missions ?? [], capacityScope);
     const keptMissions = dropSettledMissions(scopedMissions, MAX_MISSIONS - 1);
     if (keptMissions.length >= MAX_MISSIONS) {
+      // lane_busy holder（@since task_1798470703170_16 · S3 T3 组 9）：拒收带 occupants ——
+      //   谁占着编组执行位。occupants 形状取 core/mission 的 buildWipOccupancy（口径只有一份，
+      //   governance.ts 看板同一份读数）：occupants[].id + 先行 mounted 摘要。
+      const occupancy = buildWipOccupancy({
+        missions: state.missions ?? [],
+        tasks: state.tasks ?? [],
+        instanceId: capacityScope,
+      });
       throw new McpToolError(
         'mission_capacity_exceeded',
         `编组任务数已满（上限 ${MAX_MISSIONS}），全是在办任务，腾不出位置`,
-        { hint: '等在办编组任务收尾后重试' }
+        {
+          hint: '等在办编组任务收尾后重试',
+          details: {
+            occupants: occupancy.occupants.slice(0, 20).map((occupant) => ({
+              id: occupant.id,
+              phase: occupant.phase,
+              mounted_total: occupant.tasks.length,
+              active_tasks: occupant.active_task_ids.length,
+            })),
+          },
+        }
       );
     }
 
@@ -3820,6 +3839,12 @@ export const missionCompleteTool: ToolSpec = {
     const rejection = (afterState.notices ?? []).find(
       (notice) => !noticeIdsBefore.has(notice.id) && notice.level === 'warn'
     );
+    // 缺项清单（@since task_1798470703170_16 · S3 T3 组 9「complete 报缺项」）：挂在关不上的
+    //   编组上的**未终态**任务逐条点名（id + 相位；终态口径取 @stratix-rts/task-engine 那一份）——
+    //   details.tasks 是 string[] 的 id 列（收 v3 失败信封的 blockingTasks 通道：键名 tasks 对不上，
+    //   那一通道只认 details.blockingTasks；这里给结构化明细的**人读键**），明细逐条给相位。
+    const unfinished = (afterState.tasks ?? [])
+      .filter((task) => (task.missionId ?? null) === missionId && !isTerminalTaskStatus(task.status));
     throw new McpToolError(
       'illegal_transition',
       `编组任务「${after.title}」没能关单（仍是 ${after.phase} 相位）${rejection ? `：${rejection.text}` : '：只有待复核（awaiting_review）的编组任务能关单'}`,
@@ -3827,8 +3852,12 @@ export const missionCompleteTool: ToolSpec = {
         hint: after.phase === 'running'
           ? '还在跑：角色任务完成会把它带到 awaiting_review（待复核），复核过了再来关单'
           : after.phase === 'awaiting_review'
-            ? '父任务还有未 done 的子任务时聚合验收不过；先让子任务收尾再关单'
+            ? `父任务还有未 done 的子任务时聚合验收不过；先让子任务收尾再关单${unfinished.length > 0 ? `（${unfinished.map((task) => task.id).join('、')}）` : ''}`
             : '只有待复核（awaiting_review）的编组任务能关单；待确认的先用 stratix_mission_confirm 放行',
+        details: {
+          blocking_tasks: unfinished.map((task) => task.id),
+          tasks: unfinished.map((task) => ({ task_id: task.id, state: task.status })),
+        },
       }
     );
   },

@@ -186,8 +186,10 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     //   task_1798435694482_36 再在清单末位追加 S2b 七域工具（stratix_session / stratix_driver / stratix_delivery /
     //   stratix_release / stratix_executor / stratix_dispatch / stratix_program，排序位 37.4–37.91）⇒ 收尾段再往后挪七位；
     //   task_1798436504035_39 再追加 S2c 七域工具（38–38.6）⇒ 再后移七位（S2M 合并后清单末位共 14 件域工具）。
-    //   B04 五件的段内相对次序不变：heartbeat → complete → fail → question → review_submit。
-    expect(names.slice(-41)).toEqual([
+    //   task_1798470703170_16 再追加 escalate get/wait 两件（34.1/34.2，紧跟上报）⇒ 再后移两位
+    //   （清单末位共 14 件域工具 + escalate 两件小工具）；B04 五件的段内相对次序不变：
+    //   heartbeat → complete → fail → question → review_submit。
+    expect(names.slice(-43)).toEqual([
       'stratix_task_heartbeat', //    §2.31：B04 段头
       'stratix_task_complete', //    §2.32（位次 29.9）
       'stratix_task_fail', //        §2.33（位次 29.91）
@@ -208,6 +210,8 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
       'stratix_release_deploy', // §2.65（v1.64）：排序位 33
       'stratix_release_drift', // §2.76（task_1797886721654_14）：排序位 33.5
       'stratix_escalate_report', // §2.66（v1.64）：排序位 34
+      'stratix_escalate_get', //   §2.2 governance（S3 T3 · task_1798470703170_16 组 8）：排序位 34.1
+      'stratix_escalate_wait', //  §2.2 governance（S3 T3 · task_1798470703170_16 组 8）：排序位 34.2
       'stratix_team_create', //     §2.74（task_1797772802273_4）：排序位 36
       'stratix_team_bootstrap', //   §2.78（task_1798260696683_40）：排序位 36.5
       'stratix_team_wizard', //     §2.80（task_1798423742012_33）：行业模板入口，排序位 36.6
@@ -325,7 +329,7 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(schema.additionalProperties).toBe(false);
     expect([...(schema.required ?? [])].sort()).toEqual(['blocking', 'question']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['assumption', 'blocking', 'claim_epoch', 'driver', 'question', 'scope_token', 'task_id', 'wake_ticket', 'worker_id']
+      ['assumption', 'blocking', 'claim_epoch', 'driver', 'escalate_id', 'question', 'scope_token', 'task_id', 'wake_ticket', 'worker_id']
     );
     expect(schema.properties?.blocking?.type).toBe('boolean');
     // 阻塞与否没有缺省值：缺省会把阻塞问题悄悄变成非阻塞，人就永远看不到它。
@@ -402,6 +406,8 @@ describe('stratix_task_fail：失败回执', () => {
         reason_code: 'environment',
         claim_epoch: 1,
         identity: 'driver-fallback',
+        // 结构化失败档案（S3 T3 · task_1798470703170_16 组 11）：谁 / 哪个原因码 / 原话 / 时刻。
+        failure: { by: WORKER, code: 'environment', reason: 'node 起不来', at: expect.any(Number) },
         // 「下一跳」的入参按对外方言给（照抄就能调通）：args 里是驼峰键。
         status_check: { tool: 'stratix_task_status', args: { taskId: TASK } },
       },

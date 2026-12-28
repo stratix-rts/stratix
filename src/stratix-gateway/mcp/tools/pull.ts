@@ -96,6 +96,7 @@ import {
   optionalStringOrNull,
   requireString,
 } from '../args';
+import { appendLedgerRecord, readLedgerRecords } from './append-only-ledger';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
@@ -134,6 +135,13 @@ const MAX_LABELS_PER_FIELD = 32;
 const MAX_BASE_REF_LENGTH = 255;
 /** 提问原文 / 假设的码点上限（提问随 pipeline 进 WorldState 全量广播 ⇒ 必须有界；与任务摘要同尺）。 */
 const MAX_QUESTION_LENGTH = MAX_TASK_SUMMARY_LEN;
+
+/**
+ * 问题↔升级关联台账（@since task_1798470703170_16 · S3 T3 组 8）：stratix_task_question 带
+ * escalate_id 时另落一行（{kind:'escalate_question_link', at, task_id, escalate_id, blocking, by}）——
+ * 升级台账（escalations.jsonl）只追加不改写，关联事实走自己的文件（append-only 同一条纪律）。
+ */
+export const ESCALATE_QUESTION_LINKS_LEDGER_FILE_NAME = 'escalate-question-links.jsonl';
 /** 提交号的码点上限（全长 sha1 是 40、sha256 是 64；留余量，不卡死将来的对象格式）。 */
 const MAX_COMMIT_LENGTH = 100;
 /** 提交号形状：恰好一段、不含空白（防把命令输出或多行文本粘进来）。 */
@@ -662,8 +670,14 @@ export const taskEnqueueTool: ToolSpec = {
     const scopedTasks = filterInstanceScope(state.tasks ?? [], capacityScope);
     const keptTasks = dropSettledTasks(scopedTasks, MAX_TASKS - 1);
     if (keptTasks.length >= MAX_TASKS) {
+      // lane_busy holder（@since task_1798470703170_16 · S3 T3 组 9）：拒收带 occupants —— 谁占着队列
+      //   （id + 相位，至多 20 条防回执爆炸），人不用再发一遍 list 就知道等谁收尾。
       throw new McpToolError('task_capacity_exceeded', `任务队列已满（上限 ${MAX_TASKS}）`, {
         hint: '等在办任务收尾后重试',
+        details: {
+          occupants: keptTasks.slice(0, 20).map((task) => ({ id: task.id, status: task.status })),
+          occupants_total: keptTasks.length,
+        },
       });
     }
 
@@ -1454,6 +1468,13 @@ export const taskFailTool: ToolSpec = {
     }
     const outcome = host.failPullTask({ taskId, reasonCode, detail, ...identity });
     if (!outcome.ok) throwResultFailure(outcome, taskId);
+    // 结构化失败档案（@since task_1798470703170_16 · S3 T3 组 11「failure 结构化」）：谁（by）按哪个
+    //   原因码（code）说的什么（reason）在何时（at）—— 纯增键：老回执形状逐字不变（只多这一块）。
+    //   by 的口径与结局三件同一把尺：带票 = 身份来自票（不猜 worker 名字，如实记 wake_ticket）；
+    //   没票 = 自报 worker_id，没自报才落到端点缺省 driver。
+    const failureBy = outcome.identity === 'wake_ticket'
+      ? 'wake_ticket'
+      : (identity.workerId ?? resolveDriver(args, host));
     return toToolResult({
       ok: true,
       data: {
@@ -1462,6 +1483,7 @@ export const taskFailTool: ToolSpec = {
         reason_code: outcome.reason_code,
         claim_epoch: outcome.claim_epoch,
         identity: outcome.identity,
+        failure: { by: failureBy, code: outcome.reason_code, reason: detail, at: Date.now() },
         status_check: { tool: 'stratix_task_status', args: { task_id: outcome.task_id } },
       },
     });
@@ -1482,6 +1504,7 @@ export const taskQuestionTool: ToolSpec = {
     '何时不用：做完了 —— 用 stratix_task_complete；做不成 —— 用 stratix_task_fail（都不是「问一句」）。',
     '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
     '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.33 起：守门校验通过即身份，workerId / epoch 取自令牌））。本工具只管问，不管答：回答（steer）不在本工具。',
+    '升级关联（@since task_1798470703170_16 · S3 T3 组 8）：给 escalate_id（stratix_escalate_report 回执里的号）= 这条问题挂到那笔升级事件上 —— 关联行另落 escalate-question-links.jsonl（升级台账只追加不改写），回执带 escalate_id 与 pending_question；之后 stratix_escalate_get / escalate_wait 按任务实况读回。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
     'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/',
     'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
@@ -1511,6 +1534,11 @@ export const taskQuestionTool: ToolSpec = {
         maxLength: MAX_QUESTION_LENGTH,
         description: 'worker 打算按哪个假设继续（可选；阻塞时也可以写上「你不答我就按这个来」的打算）。',
       },
+      escalate_id: {
+        type: 'string',
+        minLength: 1,
+        description: '可选：把这条问题挂到一笔升级事件上（stratix_escalate_report 回执里的 escalate_id）——升级台账按它反查这条问题；关联行落 escalate-question-links.jsonl，回执带 escalate_id 与 pending_question 结构化块。',
+      },
       ...RESULT_IDENTITY_PROPERTIES,
     },
     required: ['question', 'blocking'],
@@ -1518,7 +1546,7 @@ export const taskQuestionTool: ToolSpec = {
   },
   errors: RESULT_ERRORS,
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const taskId = requireString(args, 'task_id');
     const question = boundedText(args, 'question', MAX_QUESTION_LENGTH);
     const blockingRaw = args['blocking'];
@@ -1534,6 +1562,30 @@ export const taskQuestionTool: ToolSpec = {
         hint: `写短一些（最多 ${MAX_QUESTION_LENGTH} 字）`,
       });
     }
+    // escalate_id 关联（@since task_1798470703170_16 · S3 T3 组 8）：给 escalate_id = 这条问题
+    //   挂到一笔升级事件上（escalations.jsonl 台账按 escalate_id 反查）。台账只读不改（append-only）⇒
+    //   关联是**另落一行**（escalate-question-links.jsonl），升级行与问题事件都原样保留。
+    const escalateId = optionalString(args, 'escalate_id');
+    if (escalateId !== undefined) {
+      // 升级台账文件名常量住 orchestration.ts（它的 escalate_report 是唯一写口）；pull 不静态 import 它
+      // （orchestration 反向 import 本文件的 authorizeDriver，静态成环）—— 动态取，调用期才解引用。
+      const { ESCALATIONS_LEDGER_FILE_NAME } = await import('./orchestration');
+      const dataDir = host.dataDir;
+      if (!dataDir) {
+        throw new McpToolError('internal_error', '本进程没有落盘目录，escalate_id 关联不可用', {
+          hint: '需要与 service 同进程的 gateway MCP 端点；stdio 等无账本通路不带这个入参',
+        });
+      }
+      // 先验（零副作用）：升级台账里没有这个号 = 关联不上去，先拒（问题事件不落半截）。
+      //   老行（本单之前落的）没有 escalate_id 键 ⇒ 同样查不到 —— 文案写明，不回填历史。
+      const escalationRows = await readLedgerRecords<{ readonly kind: string; readonly escalate_id?: unknown }>(dataDir, ESCALATIONS_LEDGER_FILE_NAME, 'escalation', () => true);
+      if (!escalationRows.some((row) => row['escalate_id'] === escalateId)) {
+        throw new McpToolError('task_not_found', `升级事件「${escalateId}」不在升级台账（${ESCALATIONS_LEDGER_FILE_NAME}）里 —— 关联不上去`, {
+          retryable: false,
+          hint: 'escalate_id 取 stratix_escalate_report 回执的 escalate_id；本单之前落的旧行没有这个号（用 stratix_escalate_get 也读不到）',
+        });
+      }
+    }
     const identity = resolveResultIdentity(args, host);
     if (!host.askPullTaskQuestion) {
       throw new McpToolError('internal_error', '结局口未接入本进程', {
@@ -1548,6 +1600,23 @@ export const taskQuestionTool: ToolSpec = {
       ...identity,
     });
     if (!outcome.ok) throwResultFailure(outcome, taskId);
+    if (escalateId !== undefined) {
+      // 关联行落台账（问题事件已成立才落这行；写失败如实喊 —— 不静默吞掉关联缺失）。
+      try {
+        await appendLedgerRecord(host.dataDir as string, ESCALATE_QUESTION_LINKS_LEDGER_FILE_NAME, {
+          kind: 'escalate_question_link',
+          at: Date.now(),
+          task_id: outcome.task_id,
+          escalate_id: escalateId,
+          blocking: outcome.blocking,
+          by: outcome.identity === 'wake_ticket' ? 'wake_ticket' : (identity.workerId ?? resolveDriver(args, host)),
+        });
+      } catch (error) {
+        throw new McpToolError('internal_error', `问题已记（${outcome.task_id}）但升级关联落盘失败：${error instanceof Error ? error.message : String(error)}`, {
+          hint: '查 service 进程日志确认 dataDir 是否可读写；问题事件本身已落，不要重问',
+        });
+      }
+    }
     return toToolResult({
       ok: true,
       data: {
@@ -1558,6 +1627,18 @@ export const taskQuestionTool: ToolSpec = {
         claim_epoch: outcome.claim_epoch,
         identity: outcome.identity,
         event: 'task.question_asked',
+        ...(escalateId !== undefined
+          ? {
+              escalate_id: escalateId,
+              pending_question: {
+                escalate_id: escalateId,
+                task_id: outcome.task_id,
+                question,
+                blocking: outcome.blocking,
+                asked_at: Date.now(),
+              },
+            }
+          : {}),
         ...(blockingRaw
           ? {
               needs_you: 'task_question',

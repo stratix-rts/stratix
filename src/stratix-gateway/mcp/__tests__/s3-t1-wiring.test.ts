@@ -450,8 +450,8 @@ describe('S3 T1 组 2 · 说明面：状态机表 / 枚举表 / runbook 落在 t
     for (const verb of ['checkpoint', 'reopen', 'update', 'get']) expect(action?.enum).toContain(verb);
     const names = new Set(tools.map((tool) => tool.name));
     for (const target of S3_NEW_CAPABILITY_ROUTE_TARGETS) expect(names.has(target)).toBe(false);
-    // 注册表件数不变（新旧并存：旧 87 件一件不少，域工具 18 件照旧）—— 与改动前同一组数字。
-    expect(DEFAULT_MCP_TOOLS).toHaveLength(101);
+    // 注册表件数随批增长（S3 T3 加 escalate get/wait 两件 ⇒ 103；域工具 18 件照旧）。
+    expect(DEFAULT_MCP_TOOLS).toHaveLength(103);
     expect(names.size).toBe(DEFAULT_MCP_TOOLS.length + PIPELINE_MCP_TOOLS.length + EXECUTOR_ONBOARD_MCP_TOOLS.length);
     expect(DOMAIN_MCP_TOOLS).toHaveLength(18);
   });

@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（九十四件，顺序固定）', () => {
+  it('工具面按清单位次返回（一百零三件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -147,6 +147,8 @@ describe('MCP 工具注册表', () => {
       'stratix_release_deploy', //         §2.65（task_1797332795253_52：release 域新开 —— 发版动作口，排序位 33）
       'stratix_release_drift', //        §2.76（task_1797886721654_14：release 域只读面 —— 落后合并清单，排序位 33.5 紧跟发版动作口）
       'stratix_escalate_report', //        §2.66（task_1797332795253_52：escalate 域新开 —— 升级上报受控投递，排序位 34）
+      'stratix_escalate_get', //           §2.2 governance（S3 T3 · task_1798470703170_16 组 8：升级读回，排序位 34.1）
+      'stratix_escalate_wait', //          §2.2 governance（S3 T3 · task_1798470703170_16 组 8：升级等待，排序位 34.2）
       'stratix_team_create', //              §2.74（task_1797772802273_4：team 域新开 —— 一句话建队，排序位 36）
       'stratix_team_bootstrap', //            §2.78（task_1798260696683_40：一句话建队向导一键入口，排序位 36.5）
       'stratix_team_wizard', //                §2.80（task_1798423742012_33：一句话建队向导行业模板入口 —— 关键词选行业模板 + 定死 1+2+1 + 硬编码护栏 + 目标层 program，排序位 36.6）
