@@ -1,0 +1,62 @@
+{
+ "task_id": "task_1798495653766_22",
+ "mission_id": "mission_1798494485314_30",
+ "probe_role": "照野（探针 driver）",
+ "model_under_test": "newapi/qwen4-35b-a3b",
+ "model_identity_from_upstream": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+ "gateway_under_test": {
+  "entry": "node dist/stratix-gateway/index.js",
+  "commit": "cc7d5588",
+  "build": "npm run sync:dev-fallback (STRATIX_WORLD_PATH=/home/hotjp/Work/stratix-world) + npm run build:backend ⇒ EXIT=0（task-engine+contracts+tsc+tsc-alias+prune/verify 全绿）",
+  "port_http": 7843,
+  "port_ws": 7844,
+  "dataDir": "<worktree>/execution/data-probe（独立 SQLite）"
+ },
+ "isolation": [
+  "env -i 清空继承环境（不带任何 OPENCLAW_*/API key）",
+  "STRATIX_DISPATCH_WAKE=0（调度泵只打日志，绝不起真 worker 进程）",
+  "STRATIX_PROBE_ENABLED=0",
+  "agent CLI 全套 PATH shim（.stratix-scratch/probe/shim/*，exit 1）：任何 worker spawn 都被拦，实证=两条任务的 failureCode=boot_crash",
+  "XDG_CACHE_HOME/XDG_STATE_HOME/STRATIX_LOG_DIR 全部指向 <worktree>/execution/*-probe",
+  "与 7723/7724/7725、主库、owner dev 实例零接触（MCP 只打 127.0.0.1:7843，qwen 只打 127.0.0.1:3000）"
+ ],
+ "pid_ledger": {
+  "run1_1055150": "killed（首轮，无 shim）",
+  "run2_1071349": "killed（cwd→隔离克隆改造重启）",
+  "run3_1080379": "killed（fresh dist 重启）",
+  "run4_1107327": "killed（生产侧 reclaim 删了其 cwd/dataDir 后的孤儿实例）",
+  "run5_1228284": "killed（最终干净实例；探针结束 12:08:26 杀净，7843/7844 释放）"
+ },
+ "seeding": {
+  "characters": [
+   "砌墨(openclaw)",
+   "执矩(claude-code)"
+  ],
+  "mission": "mission_1798499664376_1「S6 种子编组·在跑样例」running（挂执矩单位，保持砌墨车道空闲）",
+  "tasks": [
+   "task_1798499664429_1 必败 push → failed/boot_crash（Q3 用）",
+   "task_1798499664448_3 池内 queued pull（Q1/Q5 用）"
+  ],
+  "driver": "种子后交还 ui-copilot：五题的 qwen 面对缺省态，driver 接管流程是考题的一部分",
+  "note": "setup 调用单独记录于 setup.json，不计入五题成绩"
+ },
+ "upstream_incidents": [
+  "夜间上游（Mac magnitude qwen 通道）拥塞：tiny 请求 21–113s（晨间基线 3–5s），大预填单轮 16.5–20.8 分钟",
+  "503 overloaded「2082693124 bytes are required but 0 are available」/ 409「not enough host RAM right now: requires 6054673348, available 6046468799」——模型常驻内存贴着宿主空闲内存边缘，driver 以 3–10 分钟退避重试吸收，未压缩思考、未换题",
+  "500「worker lost: the execution owner closed the request's stream」一次（上游队列残局）"
+ ],
+ "probe_driver_notes": [
+  "qwen 传输：new-api /v1/messages（Anthropic 形态，与生产对 newapi 同口径）；tools=网关 tools/list 广播的 18 域工具原样（187,068 字符 description+schema，q1.json 存 tools_offered 全名单）",
+  "每轮 tool_use 原样代执行（含拼错名字/参数），回执文本截 12,000 字符回喂、60,000 字符存证",
+  "undici headersTimeout=300s 会掐死大预填长轮次 ⇒ qwen 调用改 node:http 直连（总超时 60 分钟）",
+  "单题墙钟预算 240 分钟、每轮逐次落盘防超时丢证据"
+ ],
+ "surface_observations": [
+  "stratix_release 广播面只有 deploy/drift，无 create（§2.2 G21 的 release.create 尚未落地）",
+  "stratix_governance 只有 review_submit/escalate_report/eval_confirm，无 escalate_get/escalate_wait（G2 闭环缺口）",
+  "stratix_session 无 diagnose（G6 缺口）",
+  "stratix_mission create 的 units 空数组被 invalid_transition 拒收（「units 为空，没有可指派的单位」），与工具 description「可空；空 = 草稿任务」不一致",
+  "派单合同装配会把 DEFAULT_WIRING_SCOPE_PATHS（8 条组合根接线精确文件）自动并入生效 allowed_paths（receipt 里可见）——防写范围冤杀的产品行为",
+  "MCP initialize 响应尚无 instructions 字段（S4 进行中，本仓该 commit 上未挂）"
+ ]
+}

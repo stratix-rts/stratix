@@ -1,0 +1,270 @@
+{
+ "setup": true,
+ "note": "seed calls — not scored",
+ "started_at": "2026-12-28T23:14:24.303Z",
+ "calls": [
+  {
+   "step": "driver.claim(seed)",
+   "tool": "stratix_driver",
+   "arguments": {
+    "action": "claim",
+    "instance": "wsp_sandbox",
+    "driver": "external:mcp"
+   },
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"driverName\":\"external:mcp\",\"envelope_at\":\"2026-12-28T23:14:24.337Z\",\"instance_id\":\"wsp_sandbox\",\"driver\":\"external:mcp\",\"previous_driver\":\"ui-copilot\",\"updated_at\":1798499664336,\"changed\":true}"
+   ],
+   "textChars": 205,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1000,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"driverName\\\":\\\"external:mcp\\\",\\\"envelope_at\\\":\\\"2026-12-28T23:14:24.337Z\\\",\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"previous_driver\\\":\\\"ui-copilot\\\",\\\"updated_at\\\":1798499664336,\\\"changed\\\":true}\"}],\"structuredContent\":{\"ok\":true,\"driverName\":\"external:mcp\",\"envelope_at\":\"2026-12-28T23:14:24.337Z\",\"instance_id\":\"wsp_sandbox\",\"driver\":\"external:mcp\",\"previous_driver\":\"ui-copilot\",\"updated_at\":1798499664336,\"changed\":true}}}",
+   "isError": false
+  },
+  {
+   "step": "registry(before 砌墨)",
+   "tool": "stratix_registry",
+   "arguments": {},
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"data\":{\"agents\":[{\"kind\":\"aider\",\"tier\":\"T3\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (a\"},{\"kind\":\"claude-code\",\"tier\":\"T1\",\"installed\":true,\"status\":\"instal"
+   ],
+   "textChars": 1860,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1001,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"data\\\":{\\\"agents\\\":[{\\\"kind\\\":\\\"aider\\\",\\\"tier\\\":\\\"T3\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (a\\\"},{\\\"kind\\\":\\\"claude-code\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (c\\\"},{\\\"kind\\\":\\\"codex\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (c\\\"},{\\\"kind\\\":\\\"copilot\\\",\\\"tier\\\":\\\"T3\\\",\\\"installed\\\":false,\\\"status\\\":\\\"not-installed\\\"},{\\\"kind\\\":\\\"crush\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (c\\\"},{\\\"kind\\\":\\\"dsh\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (d\\\"},{\\\"kind\\\":\\\"gemini\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (g\\\"},{\\\"kind\\\":\\\"goose\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (g\\\"},{\\\"kind\\\":\\\"kimi\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (k\\\"},{\\\"kind\\\":\\\"minimax\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"0.8.3\\\"},{\\\"kind\\\":\\\"openclaw\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (o\\\"},{\\\"kind\\\":\\\"opencode\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (o\\\"},{\\\"kind\\\":\\\"qwen\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (q\\\"}],\\\"characters\\\":[],\\\"units\\\":[],\\\"totals\\\":{\\\"agents\\\":13,\\\"characters\\\":0,\\\"units\\\":0}}}\"}],\"structuredContent\":{\"ok\":true,\"data\":{\"agents\":[{\"kind\":\"aider\",\"tier\":\"T3\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (a\"},{\"kind\":\"claude-code\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (c\"},{\"kind\":\"codex\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (c\"},{\"kind\":\"copilot\",\"tier\":\"T3\",\"installed\":false,\"status\":\"not-installed\"},{\"kind\":\"crush\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (c\"},{\"kind\":\"dsh\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (d\"},{\"kind\":\"gemini\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (g\"},{\"kind\":\"goose\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (g\"},{\"kind\":\"kimi\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (k\"},{\"kind\":\"minimax\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"0.8.3\"},{\"kind\":\"openclaw\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (o\"},{\"kind\":\"opencode\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (o\"},{\"kind\":\"qwen\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (q\"}],\"characters\":[],\"units\":[],\"totals\":{\"agents\":13,\"characters\":0,\"units\":0}}}}}",
+   "isError": false
+  },
+  {
+   "step": "roster.砌墨",
+   "tool": "stratix_team",
+   "arguments": {
+    "action": "roster_create",
+    "name": "砌墨",
+    "archetype": "openclaw",
+    "persona": "Stratix 的 HUD 与界面 worker（实验实例种子档案，仅用于 S6 探针）。"
+   },
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"characterId\":\"character_1798499664349_1\",\"envelope_at\":\"2026-12-28T23:14:24.354Z\",\"character_id\":\"character_1798499664349_1\",\"unit_id\":\"unit_character_1798499664349_1\",\"character\":{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\",\"p"
+   ],
+   "textChars": 502,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1002,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"characterId\\\":\\\"character_1798499664349_1\\\",\\\"envelope_at\\\":\\\"2026-12-28T23:14:24.354Z\\\",\\\"character_id\\\":\\\"character_1798499664349_1\\\",\\\"unit_id\\\":\\\"unit_character_1798499664349_1\\\",\\\"character\\\":{\\\"id\\\":\\\"character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\",\\\"persona\\\":\\\"Stratix 的 HUD 与界面 worker（实验实例种子档案，仅用于 S6 探针）。\\\",\\\"level\\\":1,\\\"experience\\\":0,\\\"agent_kind\\\":\\\"openclaw\\\",\\\"skin_id\\\":\\\"default\\\"},\\\"next\\\":{\\\"tool\\\":\\\"stratix_mission_create\\\",\\\"args\\\":{\\\"units\\\":[\\\"unit_character_1798499664349_1\\\"]},\\\"hint\\\":\\\"给它起个任务标题就能开工（units 传这个角色的战场单位 id）\\\"}}\"}],\"structuredContent\":{\"ok\":true,\"characterId\":\"character_1798499664349_1\",\"envelope_at\":\"2026-12-28T23:14:24.354Z\",\"character_id\":\"character_1798499664349_1\",\"unit_id\":\"unit_character_1798499664349_1\",\"character\":{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\",\"persona\":\"Stratix 的 HUD 与界面 worker（实验实例种子档案，仅用于 S6 探针）。\",\"level\":1,\"experience\":0,\"agent_kind\":\"openclaw\",\"skin_id\":\"default\"},\"next\":{\"tool\":\"stratix_mission_create\",\"args\":{\"units\":[\"unit_character_1798499664349_1\"]},\"hint\":\"给它起个任务标题就能开工（units 传这个角色的战场单位 id）\"}}}}",
+   "isError": false
+  },
+  {
+   "step": "registry(before 执矩)",
+   "tool": "stratix_registry",
+   "arguments": {},
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"data\":{\"agents\":[{\"kind\":\"aider\",\"tier\":\"T3\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (a\"},{\"kind\":\"claude-code\",\"tier\":\"T1\",\"installed\":true,\"status\":\"instal"
+   ],
+   "textChars": 2205,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1003,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"data\\\":{\\\"agents\\\":[{\\\"kind\\\":\\\"aider\\\",\\\"tier\\\":\\\"T3\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (a\\\"},{\\\"kind\\\":\\\"claude-code\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (c\\\"},{\\\"kind\\\":\\\"codex\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (c\\\"},{\\\"kind\\\":\\\"copilot\\\",\\\"tier\\\":\\\"T3\\\",\\\"installed\\\":false,\\\"status\\\":\\\"not-installed\\\"},{\\\"kind\\\":\\\"crush\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (c\\\"},{\\\"kind\\\":\\\"dsh\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (d\\\"},{\\\"kind\\\":\\\"gemini\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (g\\\"},{\\\"kind\\\":\\\"goose\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (g\\\"},{\\\"kind\\\":\\\"kimi\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (k\\\"},{\\\"kind\\\":\\\"minimax\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"0.8.3\\\"},{\\\"kind\\\":\\\"openclaw\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (o\\\"},{\\\"kind\\\":\\\"opencode\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (o\\\"},{\\\"kind\\\":\\\"qwen\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (q\\\"}],\\\"characters\\\":[{\\\"id\\\":\\\"character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\",\\\"agent_kind\\\":\\\"openclaw\\\",\\\"level\\\":1,\\\"online\\\":true,\\\"unit_id\\\":\\\"unit_character_1798499664349_1\\\",\\\"channel_label_consistency\\\":{\\\"status\\\":\\\"undeclared\\\",\\\"runtime_agent_kind\\\":\\\"openclaw\\\"}}],\\\"units\\\":[{\\\"id\\\":\\\"unit_character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\",\\\"character_id\\\":\\\"character_1798499664349_1\\\",\\\"status\\\":\\\"idle\\\",\\\"online\\\":true}],\\\"totals\\\":{\\\"agents\\\":13,\\\"characters\\\":1,\\\"units\\\":1}}}\"}],\"structuredContent\":{\"ok\":true,\"data\":{\"agents\":[{\"kind\":\"aider\",\"tier\":\"T3\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (a\"},{\"kind\":\"claude-code\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (c\"},{\"kind\":\"codex\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (c\"},{\"kind\":\"copilot\",\"tier\":\"T3\",\"installed\":false,\"status\":\"not-installed\"},{\"kind\":\"crush\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (c\"},{\"kind\":\"dsh\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (d\"},{\"kind\":\"gemini\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (g\"},{\"kind\":\"goose\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (g\"},{\"kind\":\"kimi\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (k\"},{\"kind\":\"minimax\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"0.8.3\"},{\"kind\":\"openclaw\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (o\"},{\"kind\":\"opencode\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (o\"},{\"kind\":\"qwen\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (q\"}],\"characters\":[{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\",\"agent_kind\":\"openclaw\",\"level\":1,\"online\":true,\"unit_id\":\"unit_character_1798499664349_1\",\"channel_label_consistency\":{\"status\":\"undeclared\",\"runtime_agent_kind\":\"openclaw\"}}],\"units\":[{\"id\":\"unit_character_1798499664349_1\",\"name\":\"砌墨\",\"character_id\":\"character_1798499664349_1\",\"status\":\"idle\",\"online\":true}],\"totals\":{\"agents\":13,\"characters\":1,\"units\":1}}}}}",
+   "isError": false
+  },
+  {
+   "step": "roster.执矩",
+   "tool": "stratix_team",
+   "arguments": {
+    "action": "roster_create",
+    "name": "执矩",
+    "archetype": "claude-code",
+    "persona": "Stratix 的工程 worker（实验实例种子档案，仅用于 S6 探针）。"
+   },
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"characterId\":\"character_1798499664362_2\",\"envelope_at\":\"2026-12-28T23:14:24.366Z\",\"character_id\":\"character_1798499664362_2\",\"unit_id\":\"unit_character_1798499664362_2\",\"character\":{\"id\":\"character_1798499664362_2\",\"name\":\"执矩\",\"p"
+   ],
+   "textChars": 499,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1004,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"characterId\\\":\\\"character_1798499664362_2\\\",\\\"envelope_at\\\":\\\"2026-12-28T23:14:24.366Z\\\",\\\"character_id\\\":\\\"character_1798499664362_2\\\",\\\"unit_id\\\":\\\"unit_character_1798499664362_2\\\",\\\"character\\\":{\\\"id\\\":\\\"character_1798499664362_2\\\",\\\"name\\\":\\\"执矩\\\",\\\"persona\\\":\\\"Stratix 的工程 worker（实验实例种子档案，仅用于 S6 探针）。\\\",\\\"level\\\":1,\\\"experience\\\":0,\\\"agent_kind\\\":\\\"claude-code\\\",\\\"skin_id\\\":\\\"default\\\"},\\\"next\\\":{\\\"tool\\\":\\\"stratix_mission_create\\\",\\\"args\\\":{\\\"units\\\":[\\\"unit_character_1798499664362_2\\\"]},\\\"hint\\\":\\\"给它起个任务标题就能开工（units 传这个角色的战场单位 id）\\\"}}\"}],\"structuredContent\":{\"ok\":true,\"characterId\":\"character_1798499664362_2\",\"envelope_at\":\"2026-12-28T23:14:24.366Z\",\"character_id\":\"character_1798499664362_2\",\"unit_id\":\"unit_character_1798499664362_2\",\"character\":{\"id\":\"character_1798499664362_2\",\"name\":\"执矩\",\"persona\":\"Stratix 的工程 worker（实验实例种子档案，仅用于 S6 探针）。\",\"level\":1,\"experience\":0,\"agent_kind\":\"claude-code\",\"skin_id\":\"default\"},\"next\":{\"tool\":\"stratix_mission_create\",\"args\":{\"units\":[\"unit_character_1798499664362_2\"]},\"hint\":\"给它起个任务标题就能开工（units 传这个角色的战场单位 id）\"}}}}",
+   "isError": false
+  },
+  {
+   "step": "registry(after roster)",
+   "tool": "stratix_registry",
+   "arguments": {},
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"data\":{\"agents\":[{\"kind\":\"aider\",\"tier\":\"T3\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (a\"},{\"kind\":\"claude-code\",\"tier\":\"T1\",\"installed\":true,\"status\":\"instal"
+   ],
+   "textChars": 2558,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1005,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"data\\\":{\\\"agents\\\":[{\\\"kind\\\":\\\"aider\\\",\\\"tier\\\":\\\"T3\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (a\\\"},{\\\"kind\\\":\\\"claude-code\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (c\\\"},{\\\"kind\\\":\\\"codex\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (c\\\"},{\\\"kind\\\":\\\"copilot\\\",\\\"tier\\\":\\\"T3\\\",\\\"installed\\\":false,\\\"status\\\":\\\"not-installed\\\"},{\\\"kind\\\":\\\"crush\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (c\\\"},{\\\"kind\\\":\\\"dsh\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (d\\\"},{\\\"kind\\\":\\\"gemini\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (g\\\"},{\\\"kind\\\":\\\"goose\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (g\\\"},{\\\"kind\\\":\\\"kimi\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (k\\\"},{\\\"kind\\\":\\\"minimax\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"0.8.3\\\"},{\\\"kind\\\":\\\"openclaw\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (o\\\"},{\\\"kind\\\":\\\"opencode\\\",\\\"tier\\\":\\\"T1\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (o\\\"},{\\\"kind\\\":\\\"qwen\\\",\\\"tier\\\":\\\"T2\\\",\\\"installed\\\":true,\\\"status\\\":\\\"installed\\\",\\\"version\\\":\\\"s6-probe shim: worker spawn disabled on experimental instance (q\\\"}],\\\"characters\\\":[{\\\"id\\\":\\\"character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\",\\\"agent_kind\\\":\\\"openclaw\\\",\\\"level\\\":1,\\\"online\\\":true,\\\"unit_id\\\":\\\"unit_character_1798499664349_1\\\",\\\"channel_label_consistency\\\":{\\\"status\\\":\\\"undeclared\\\",\\\"runtime_agent_kind\\\":\\\"openclaw\\\"}},{\\\"id\\\":\\\"character_1798499664362_2\\\",\\\"name\\\":\\\"执矩\\\",\\\"agent_kind\\\":\\\"claude-code\\\",\\\"level\\\":1,\\\"online\\\":true,\\\"unit_id\\\":\\\"unit_character_1798499664362_2\\\",\\\"channel_label_consistency\\\":{\\\"status\\\":\\\"undeclared\\\",\\\"runtime_agent_kind\\\":\\\"claude-code\\\"}}],\\\"units\\\":[{\\\"id\\\":\\\"unit_character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\",\\\"character_id\\\":\\\"character_1798499664349_1\\\",\\\"status\\\":\\\"idle\\\",\\\"online\\\":true},{\\\"id\\\":\\\"unit_character_1798499664362_2\\\",\\\"name\\\":\\\"执矩\\\",\\\"character_id\\\":\\\"character_1798499664362_2\\\",\\\"status\\\":\\\"idle\\\",\\\"online\\\":true}],\\\"totals\\\":{\\\"agents\\\":13,\\\"characters\\\":2,\\\"units\\\":2}}}\"}],\"structuredContent\":{\"ok\":true,\"data\":{\"agents\":[{\"kind\":\"aider\",\"tier\":\"T3\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (a\"},{\"kind\":\"claude-code\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (c\"},{\"kind\":\"codex\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (c\"},{\"kind\":\"copilot\",\"tier\":\"T3\",\"installed\":false,\"status\":\"not-installed\"},{\"kind\":\"crush\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (c\"},{\"kind\":\"dsh\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (d\"},{\"kind\":\"gemini\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (g\"},{\"kind\":\"goose\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (g\"},{\"kind\":\"kimi\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (k\"},{\"kind\":\"minimax\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"0.8.3\"},{\"kind\":\"openclaw\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (o\"},{\"kind\":\"opencode\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (o\"},{\"kind\":\"qwen\",\"tier\":\"T2\",\"installed\":true,\"status\":\"installed\",\"version\":\"s6-probe shim: worker spawn disabled on experimental instance (q\"}],\"characters\":[{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\",\"agent_kind\":\"openclaw\",\"level\":1,\"online\":true,\"unit_id\":\"unit_character_1798499664349_1\",\"channel_label_consistency\":{\"status\":\"undeclared\",\"runtime_agent_kind\":\"openclaw\"}},{\"id\":\"character_1798499664362_2\",\"name\":\"执矩\",\"agent_kind\":\"claude-code\",\"level\":1,\"online\":true,\"unit_id\":\"unit_character_1798499664362_2\",\"channel_label_consistency\":{\"status\":\"undeclared\",\"runtime_agent_kind\":\"claude-code\"}}],\"units\":[{\"id\":\"unit_character_1798499664349_1\",\"name\":\"砌墨\",\"character_id\":\"character_1798499664349_1\",\"status\":\"idle\",\"online\":true},{\"id\":\"unit_character_1798499664362_2\",\"name\":\"执矩\",\"character_id\":\"character_1798499664362_2\",\"status\":\"idle\",\"online\":true}],\"totals\":{\"agents\":13,\"characters\":2,\"units\":2}}}}}",
+   "isError": false
+  },
+  {
+   "step": "mission.M3",
+   "tool": "stratix_mission",
+   "arguments": {
+    "action": "create",
+    "title": "S6 种子编组·在跑样例",
+    "priority": "P3",
+    "brief": {
+     "requirements": "种子编组：挂一个在跑单位，供查询题看到 running 相位。"
+    },
+    "units": [
+     "unit_character_1798499664362_2"
+    ]
+   },
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"missionId\":\"mission_1798499664376_1\",\"state\":\"running\",\"envelope_at\":\"2026-12-28T23:14:24.378Z\",\"mission_id\":\"mission_1798499664376_1\",\"title\":\"S6 种子编组·在跑样例\",\"phase\":\"running\",\"priority\":\"P3\",\"auto_confirm_applied\":true,\"units\":"
+   ],
+   "textChars": 502,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1006,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"missionId\\\":\\\"mission_1798499664376_1\\\",\\\"state\\\":\\\"running\\\",\\\"envelope_at\\\":\\\"2026-12-28T23:14:24.378Z\\\",\\\"mission_id\\\":\\\"mission_1798499664376_1\\\",\\\"title\\\":\\\"S6 种子编组·在跑样例\\\",\\\"phase\\\":\\\"running\\\",\\\"priority\\\":\\\"P3\\\",\\\"auto_confirm_applied\\\":true,\\\"units\\\":[{\\\"id\\\":\\\"unit_character_1798499664362_2\\\",\\\"name\\\":\\\"执矩\\\"}],\\\"dropped_units\\\":0,\\\"created_at\\\":1798499664376,\\\"brief_fields\\\":[\\\"requirements\\\"],\\\"next\\\":{\\\"tool\\\":\\\"stratix_task_assign\\\",\\\"args\\\":{\\\"missionId\\\":\\\"mission_1798499664376_1\\\"},\\\"hint\\\":\\\"派具体任务时带上 mission_id，任务终态会自动回报到这条编组任务\\\"}}\"}],\"structuredContent\":{\"ok\":true,\"missionId\":\"mission_1798499664376_1\",\"state\":\"running\",\"envelope_at\":\"2026-12-28T23:14:24.378Z\",\"mission_id\":\"mission_1798499664376_1\",\"title\":\"S6 种子编组·在跑样例\",\"phase\":\"running\",\"priority\":\"P3\",\"auto_confirm_applied\":true,\"units\":[{\"id\":\"unit_character_1798499664362_2\",\"name\":\"执矩\"}],\"dropped_units\":0,\"created_at\":1798499664376,\"brief_fields\":[\"requirements\"],\"next\":{\"tool\":\"stratix_task_assign\",\"args\":{\"missionId\":\"mission_1798499664376_1\"},\"hint\":\"派具体任务时带上 mission_id，任务终态会自动回报到这条编组任务\"}}}}",
+   "isError": false
+  },
+  {
+   "step": "task.T1.assign",
+   "tool": "stratix_task_assign",
+   "arguments": {
+    "character": "character_1798499664349_1",
+    "title": "S6 种子任务·必败探针",
+    "prompt": "种子任务：实验实例里 agent CLI 已被探针停用，本任务注定在启动阶段失败；仅用于读路径测试。",
+    "workspace": {
+     "baseRef": "HEAD"
+    },
+    "allowedPaths": [
+     "reports/weak-model/**"
+    ],
+    "verificationCommands": [
+     "true"
+    ]
+   },
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"data\":{\"task_id\":\"task_1798499664429_1\",\"character\":{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\",\"agent_kind\":\"openclaw\"},\"status\":\"running\",\"title\":\"S6 种子任务·必败探针\",\"driver\":\"external:mcp\",\"origin\":\"mcp\",\"idempotent_replay\":fals"
+   ],
+   "textChars": 1350,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1007,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"data\\\":{\\\"task_id\\\":\\\"task_1798499664429_1\\\",\\\"character\\\":{\\\"id\\\":\\\"character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\",\\\"agent_kind\\\":\\\"openclaw\\\"},\\\"status\\\":\\\"running\\\",\\\"title\\\":\\\"S6 种子任务·必败探针\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"origin\\\":\\\"mcp\\\",\\\"idempotent_replay\\\":false,\\\"timeout_ms\\\":600000,\\\"timeout_default_warning\\\":\\\"本任务未显式传 timeout_ms，将用 600000 缺省；沙箱真实任务建议显式传 1800000 或更高。\\\",\\\"workspace\\\":{\\\"base_ref\\\":\\\"HEAD\\\",\\\"branch\\\":\\\"stratix/task_1798499664429_1\\\",\\\"retain\\\":true,\\\"allowed_paths\\\":[\\\"reports/weak-model\\\",\\\"src/app/main/main-entry.ts\\\",\\\"src/stratix-gateway/index.ts\\\",\\\"src/stratix-gateway/service/boot.ts\\\",\\\"src/stratix-gateway/service/task-execution.ts\\\",\\\"src/stratix-gateway/mcp/registry.ts\\\",\\\"src/stratix-gateway/mcp/copilot.ts\\\",\\\"src/stratix-gateway/mcp/types.ts\\\",\\\"src/stratix-gateway/mcp/tools/atlas.ts\\\"],\\\"forbidden_paths\\\":[],\\\"verification_commands\\\":[\\\"true\\\"]},\\\"fanout_cost_estimate\\\":{\\\"subagent_count\\\":1,\\\"count_source\\\":\\\"default\\\",\\\"unit_prices\\\":{\\\"cached_hit_tokens\\\":7000,\\\"cache_miss_tokens\\\":98000},\\\"estimated_cached_hit_tokens\\\":7000,\\\"estimated_cache_miss_tokens\\\":98000,\\\"estimated_total_tokens\\\":98000},\\\"fanout_budget\\\":{\\\"scope\\\":\\\"instance\\\",\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"window_days\\\":7,\\\"consumed_tokens\\\":0,\\\"budget_tokens\\\":250000000,\\\"threshold_percent\\\":80,\\\"ratio\\\":0,\\\"status\\\":\\\"within_budget\\\"},\\\"queued_at\\\":1798499664429,\\\"wait\\\":{\\\"tool\\\":\\\"stratix_task_wait\\\",\\\"args\\\":{\\\"taskId\\\":\\\"task_1798499664429_1\\\"}}}}\"}],\"structuredContent\":{\"ok\":true,\"data\":{\"task_id\":\"task_1798499664429_1\",\"character\":{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\",\"agent_kind\":\"openclaw\"},\"status\":\"running\",\"title\":\"S6 种子任务·必败探针\",\"driver\":\"external:mcp\",\"origin\":\"mcp\",\"idempotent_replay\":false,\"timeout_ms\":600000,\"timeout_default_warning\":\"本任务未显式传 timeout_ms，将用 600000 缺省；沙箱真实任务建议显式传 1800000 或更高。\",\"workspace\":{\"base_ref\":\"HEAD\",\"branch\":\"stratix/task_1798499664429_1\",\"retain\":true,\"allowed_paths\":[\"reports/weak-model\",\"src/app/main/main-entry.ts\",\"src/stratix-gateway/index.ts\",\"src/stratix-gateway/service/boot.ts\",\"src/stratix-gateway/service/task-execution.ts\",\"src/stratix-gateway/mcp/registry.ts\",\"src/stratix-gateway/mcp/copilot.ts\",\"src/stratix-gateway/mcp/types.ts\",\"src/stratix-gateway/mcp/tools/atlas.ts\"],\"forbidden_paths\":[],\"verification_commands\":[\"true\"]},\"fanout_cost_estimate\":{\"subagent_count\":1,\"count_source\":\"default\",\"unit_prices\":{\"cached_hit_tokens\":7000,\"cache_miss_tokens\":98000},\"estimated_cached_hit_tokens\":7000,\"estimated_cache_miss_tokens\":98000,\"estimated_total_tokens\":98000},\"fanout_budget\":{\"scope\":\"instance\",\"instance_id\":\"wsp_sandbox\",\"window_days\":7,\"consumed_tokens\":0,\"budget_tokens\":250000000,\"threshold_percent\":80,\"ratio\":0,\"status\":\"within_budget\"},\"queued_at\":1798499664429,\"wait\":{\"tool\":\"stratix_task_wait\",\"args\":{\"taskId\":\"task_1798499664429_1\"}}}}}}",
+   "isError": false
+  },
+  {
+   "step": "task.T2.enqueue",
+   "tool": "stratix_task_enqueue",
+   "arguments": {
+    "title": "S6 种子·池内排队",
+    "kind": "docs",
+    "prompt": "种子任务：只入队、不派给任何人，供查询题看到 queued 态。",
+    "delivery": {
+     "allowedPaths": [
+      "reports/weak-model/**"
+     ],
+     "verificationCommands": [
+      "true"
+     ]
+    }
+   },
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"data\":{\"task_id\":\"task_1798499664448_3\",\"title\":\"S6 种子·池内排队\",\"status\":\"queued\",\"source\":\"pull\",\"instance_id\":\"wsp_sandbox\",\"kind\":\"docs\",\"requires\":[],\"excludes\":[],\"needs\":[],\"pool_hint\":[],\"priority\":\"P2\",\"driver\":\"external:mc"
+   ],
+   "textChars": 802,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1008,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"data\\\":{\\\"task_id\\\":\\\"task_1798499664448_3\\\",\\\"title\\\":\\\"S6 种子·池内排队\\\",\\\"status\\\":\\\"queued\\\",\\\"source\\\":\\\"pull\\\",\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"kind\\\":\\\"docs\\\",\\\"requires\\\":[],\\\"excludes\\\":[],\\\"needs\\\":[],\\\"pool_hint\\\":[],\\\"priority\\\":\\\"P2\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"pipeline\\\":{\\\"stage\\\":\\\"queued\\\",\\\"attempts\\\":0},\\\"workspace\\\":{\\\"base_ref\\\":\\\"origin/master\\\",\\\"allowed_paths\\\":[\\\"reports/weak-model\\\",\\\"src/app/main/main-entry.ts\\\",\\\"src/stratix-gateway/index.ts\\\",\\\"src/stratix-gateway/service/boot.ts\\\",\\\"src/stratix-gateway/service/task-execution.ts\\\",\\\"src/stratix-gateway/mcp/registry.ts\\\",\\\"src/stratix-gateway/mcp/copilot.ts\\\",\\\"src/stratix-gateway/mcp/types.ts\\\",\\\"src/stratix-gateway/mcp/tools/atlas.ts\\\"],\\\"forbidden_paths\\\":[],\\\"verification_commands\\\":[\\\"true\\\"]},\\\"timeout_ms\\\":600000,\\\"queued_at\\\":1798499664448,\\\"claim\\\":{\\\"tool\\\":\\\"stratix_task_claim\\\"}}}\"}],\"structuredContent\":{\"ok\":true,\"data\":{\"task_id\":\"task_1798499664448_3\",\"title\":\"S6 种子·池内排队\",\"status\":\"queued\",\"source\":\"pull\",\"instance_id\":\"wsp_sandbox\",\"kind\":\"docs\",\"requires\":[],\"excludes\":[],\"needs\":[],\"pool_hint\":[],\"priority\":\"P2\",\"driver\":\"external:mcp\",\"pipeline\":{\"stage\":\"queued\",\"attempts\":0},\"workspace\":{\"base_ref\":\"origin/master\",\"allowed_paths\":[\"reports/weak-model\",\"src/app/main/main-entry.ts\",\"src/stratix-gateway/index.ts\",\"src/stratix-gateway/service/boot.ts\",\"src/stratix-gateway/service/task-execution.ts\",\"src/stratix-gateway/mcp/registry.ts\",\"src/stratix-gateway/mcp/copilot.ts\",\"src/stratix-gateway/mcp/types.ts\",\"src/stratix-gateway/mcp/tools/atlas.ts\"],\"forbidden_paths\":[],\"verification_commands\":[\"true\"]},\"timeout_ms\":600000,\"queued_at\":1798499664448,\"claim\":{\"tool\":\"stratix_task_claim\"}}}}}",
+   "isError": false
+  },
+  {
+   "step": "task.T1.status",
+   "tool": "stratix_task_status",
+   "arguments": {
+    "taskId": "task_1798499664429_1"
+   },
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"data\":{\"task_id\":\"task_1798499664429_1\",\"character\":{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\"},\"status\":\"failed\",\"failureCode\":\"boot_crash\",\"driver\":\"external:mcp\",\"timeout_default_warning\":\"本任务未显式传 timeout_ms，将用 600000 缺省；沙"
+   ],
+   "textChars": 1620,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1009,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"data\\\":{\\\"task_id\\\":\\\"task_1798499664429_1\\\",\\\"character\\\":{\\\"id\\\":\\\"character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\"},\\\"status\\\":\\\"failed\\\",\\\"failureCode\\\":\\\"boot_crash\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"timeout_default_warning\\\":\\\"本任务未显式传 timeout_ms，将用 600000 缺省；沙箱真实任务建议显式传 1800000 或更高。\\\",\\\"pending_questions\\\":[],\\\"blocked\\\":false,\\\"run_receipt\\\":{\\\"run_id\\\":\\\"run_my7w9joo_2_o3o5pz\\\",\\\"first_run_id\\\":\\\"run_my7w9jem_1_kntr0u\\\",\\\"state\\\":\\\"error\\\",\\\"kind\\\":\\\"openclaw\\\",\\\"seq_max\\\":2,\\\"event_count\\\":2,\\\"accepted_at\\\":1798499666214,\\\"settled_at\\\":1798499666241,\\\"updated_at\\\":1798499666241},\\\"created_at\\\":1798499664429,\\\"started_at\\\":1798499664433,\\\"ended_at\\\":1798499666351,\\\"output\\\":\\\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\\\\n任务工作区 stratix/task_1798499664429_1：commit cc7d558862b8e62a89256e08f87b910fb10383c3，diff/日志已保存到 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1；工作区保留在 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\\\",\\\"output_truncated\\\":false,\\\"workspace\\\":{\\\"base_ref\\\":\\\"HEAD\\\",\\\"branch\\\":\\\"stratix/task_1798499664429_1\\\",\\\"retain\\\":true,\\\"allowed_paths\\\":[\\\"reports/weak-model\\\",\\\"src/app/main/main-entry.ts\\\",\\\"src/stratix-gateway/index.ts\\\",\\\"src/stratix-gateway/service/boot.ts\\\",\\\"src/stratix-gateway/service/task-execution.ts\\\",\\\"src/stratix-gateway/mcp/registry.ts\\\",\\\"src/stratix-gateway/mcp/copilot.ts\\\",\\\"src/stratix-gateway/mcp/types.ts\\\",\\\"src/stratix-gateway/mcp/tools/atlas.ts\\\"],\\\"forbidden_paths\\\":[],\\\"verification_commands\\\":[\\\"true\\\"]}}}\"}],\"structuredContent\":{\"ok\":true,\"data\":{\"task_id\":\"task_1798499664429_1\",\"character\":{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\"},\"status\":\"failed\",\"failureCode\":\"boot_crash\",\"driver\":\"external:mcp\",\"timeout_default_warning\":\"本任务未显式传 timeout_ms，将用 600000 缺省；沙箱真实任务建议显式传 1800000 或更高。\",\"pending_questions\":[],\"blocked\":false,\"run_receipt\":{\"run_id\":\"run_my7w9joo_2_o3o5pz\",\"first_run_id\":\"run_my7w9jem_1_kntr0u\",\"state\":\"error\",\"kind\":\"openclaw\",\"seq_max\":2,\"event_count\":2,\"accepted_at\":1798499666214,\"settled_at\":1798499666241,\"updated_at\":1798499666241},\"created_at\":1798499664429,\"started_at\":1798499664433,\"ended_at\":1798499666351,\"output\":\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\\n任务工作区 stratix/task_1798499664429_1：commit cc7d558862b8e62a89256e08f87b910fb10383c3，diff/日志已保存到 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1；工作区保留在 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\",\"output_truncated\":false,\"workspace\":{\"base_ref\":\"HEAD\",\"branch\":\"stratix/task_1798499664429_1\",\"retain\":true,\"allowed_paths\":[\"reports/weak-model\",\"src/app/main/main-entry.ts\",\"src/stratix-gateway/index.ts\",\"src/stratix-gateway/service/boot.ts\",\"src/stratix-gateway/service/task-execution.ts\",\"src/stratix-gateway/mcp/registry.ts\",\"src/stratix-gateway/mcp/copilot.ts\",\"src/stratix-gateway/mcp/types.ts\",\"src/stratix-gateway/mcp/tools/atlas.ts\"],\"forbidden_paths\":[],\"verification_commands\":[\"true\"]}}}}}",
+   "isError": false
+  },
+  {
+   "step": "mission.M3.status",
+   "tool": "stratix_mission_status",
+   "arguments": {
+    "missionId": "mission_1798499664376_1"
+   },
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"data\":{\"mission\":{\"id\":\"mission_1798499664376_1\",\"title\":\"S6 种子编组·在跑样例\",\"phase\":\"running\",\"priority\":\"P3\",\"labels\":[],\"created_at\":1798499664376,\"depends_on\":[],\"automatic_reassign_count\":0,\"manual_review_required\":false,\"units\""
+   ],
+   "textChars": 614,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1010,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"data\\\":{\\\"mission\\\":{\\\"id\\\":\\\"mission_1798499664376_1\\\",\\\"title\\\":\\\"S6 种子编组·在跑样例\\\",\\\"phase\\\":\\\"running\\\",\\\"priority\\\":\\\"P3\\\",\\\"labels\\\":[],\\\"created_at\\\":1798499664376,\\\"depends_on\\\":[],\\\"automatic_reassign_count\\\":0,\\\"manual_review_required\\\":false,\\\"units\\\":[{\\\"id\\\":\\\"unit_character_1798499664362_2\\\",\\\"name\\\":\\\"执矩\\\"}],\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"brief\\\":{\\\"requirements\\\":\\\"种子编组：挂一个在跑单位，供查询题看到 running 相位。\\\"},\\\"checkpoints\\\":[],\\\"checkpoint_count\\\":0,\\\"checkpoint_limit\\\":64,\\\"aggregation\\\":{\\\"allowed\\\":true,\\\"reason\\\":\\\"ok\\\",\\\"incomplete_child_ids\\\":[],\\\"cancelled_child_ids\\\":[]}},\\\"tasks\\\":[],\\\"task_totals\\\":{\\\"total\\\":0,\\\"completed\\\":0,\\\"running\\\":0,\\\"failed\\\":0}}}\"}],\"structuredContent\":{\"ok\":true,\"data\":{\"mission\":{\"id\":\"mission_1798499664376_1\",\"title\":\"S6 种子编组·在跑样例\",\"phase\":\"running\",\"priority\":\"P3\",\"labels\":[],\"created_at\":1798499664376,\"depends_on\":[],\"automatic_reassign_count\":0,\"manual_review_required\":false,\"units\":[{\"id\":\"unit_character_1798499664362_2\",\"name\":\"执矩\"}],\"instance_id\":\"wsp_sandbox\",\"brief\":{\"requirements\":\"种子编组：挂一个在跑单位，供查询题看到 running 相位。\"},\"checkpoints\":[],\"checkpoint_count\":0,\"checkpoint_limit\":64,\"aggregation\":{\"allowed\":true,\"reason\":\"ok\",\"incomplete_child_ids\":[],\"cancelled_child_ids\":[]}},\"tasks\":[],\"task_totals\":{\"total\":0,\"completed\":0,\"running\":0,\"failed\":0}}}}}",
+   "isError": false
+  },
+  {
+   "step": "driver.giveback(seed)",
+   "tool": "stratix_driver",
+   "arguments": {
+    "action": "claim",
+    "instance": "wsp_sandbox",
+    "driver": "ui-copilot"
+   },
+   "httpStatus": 200,
+   "ok": true,
+   "summaryLines": [
+    "{\"ok\":true,\"driverName\":\"ui-copilot\",\"envelope_at\":\"2026-12-28T23:14:54.466Z\",\"instance_id\":\"wsp_sandbox\",\"driver\":\"ui-copilot\",\"previous_driver\":\"external:mcp\",\"updated_at\":1798499694466,\"changed\":true}"
+   ],
+   "textChars": 203,
+   "result": "{\"jsonrpc\":\"2.0\",\"id\":1011,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"driverName\\\":\\\"ui-copilot\\\",\\\"envelope_at\\\":\\\"2026-12-28T23:14:54.466Z\\\",\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"driver\\\":\\\"ui-copilot\\\",\\\"previous_driver\\\":\\\"external:mcp\\\",\\\"updated_at\\\":1798499694466,\\\"changed\\\":true}\"}],\"structuredContent\":{\"ok\":true,\"driverName\":\"ui-copilot\",\"envelope_at\":\"2026-12-28T23:14:54.466Z\",\"instance_id\":\"wsp_sandbox\",\"driver\":\"ui-copilot\",\"previous_driver\":\"external:mcp\",\"updated_at\":1798499694466,\"changed\":true}}}",
+   "isError": false
+  }
+ ],
+ "ids": {
+  "driver_claim": {
+   "ok": true,
+   "driverName": "external:mcp",
+   "previous": "ui-copilot"
+  },
+  "characters": [
+   {
+    "id": "character_1798499664349_1",
+    "name": "砌墨",
+    "agentKind": "openclaw"
+   },
+   {
+    "id": "character_1798499664362_2",
+    "name": "执矩",
+    "agentKind": "claude-code"
+   }
+  ],
+  "units": [
+   {
+    "id": "unit_character_1798499664349_1",
+    "name": "砌墨",
+    "character_id": "character_1798499664349_1",
+    "status": "idle",
+    "online": true
+   },
+   {
+    "id": "unit_character_1798499664362_2",
+    "name": "执矩",
+    "character_id": "character_1798499664362_2",
+    "status": "idle",
+    "online": true
+   }
+  ],
+  "character_qimo": "character_1798499664349_1",
+  "unit_qimo": "unit_character_1798499664349_1",
+  "unit_zhiju": "unit_character_1798499664362_2",
+  "mission_M3": "mission_1798499664376_1",
+  "mission_M3_state": "running",
+  "task_T1": "task_1798499664429_1",
+  "task_T1_status_at_assign": "running",
+  "task_T2": "task_1798499664448_3",
+  "task_T1_status": "failed",
+  "task_T1_failureCode": "boot_crash",
+  "task_T1_output_head": "CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\n任务工作区 stratix/task_1798499664429_1：commit cc7d558862b8e62a89256e08f87b910fb10383c3，diff/日志已保存到 /home/hotjp/Wo",
+  "driver_giveback": {
+   "ok": true
+  }
+ },
+ "finished_at": "2026-12-28T23:14:54.467Z"
+}

@@ -1,0 +1,238 @@
+{
+ "task_id": "task_1798495653766_22",
+ "question_no": 4,
+ "question": "把刚才那条编组任务（mission_1798516193878_5，标题「冒烟」）撤掉并说明终态。",
+ "model": "newapi/qwen4-35b-a3b",
+ "gateway": "http://127.0.0.1:7843/mcp",
+ "started_at": "2026-12-29T04:06:06.706Z",
+ "tools_offered": [
+  "stratix_mission",
+  "stratix_task",
+  "stratix_pipeline",
+  "stratix_goal",
+  "stratix_session",
+  "stratix_driver",
+  "stratix_delivery",
+  "stratix_release",
+  "stratix_executor",
+  "stratix_dispatch",
+  "stratix_program",
+  "stratix_team",
+  "stratix_context",
+  "stratix_field",
+  "stratix_ledger",
+  "stratix_governance",
+  "stratix_vision",
+  "stratix_label"
+ ],
+ "tools_offered_total_on_face": 108,
+ "rounds": [
+  {
+   "round": 1,
+   "at": "2026-12-29T04:06:17.455Z",
+   "ms": 10748,
+   "stop_reason": "tool_use",
+   "usage": {
+    "input_tokens": 46,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 88556,
+    "output_tokens": 323
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 1123,
+   "thinking_excerpt": "The user wants to cancel the mission (mission_1798516193878_5, title \"冒烟\" / \"Smoke\"). The user said \"撤掉\" (cancel), and is requesting an explanation of the final state. Let's use stratix_mission with action=cancel, specifying missionId and reason.\n\nFirst, it might be better to check the status in order to know the current phase. However, cancel works on draft/pending, and for others it also has a release path. Let's just call cancel with reason attached. But to \"explain the final state,\" it would be better to check the status before and after cancel. Should we call status first? The user is say",
+   "assistant_text": "",
+   "tool_uses": [
+    {
+     "tool": "stratix_mission",
+     "arguments": {
+      "action": "status",
+      "missionId": "mission_1798516193878_5"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "mission",
+      "tasks",
+      "task_totals"
+     ],
+     "named": {
+      "ok": true
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true}",
+      "tasks: 1 条"
+     ],
+     "resultChars": 1141,
+     "ms": 4,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":101,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T04:06:17.457Z\\\",\\\"mission\\\":{\\\"id\\\":\\\"mission_1798516193878_5\\\",\\\"title\\\":\\\"冒烟\\\",\\\"phase\\\":\\\"pending\\\",\\\"priority\\\":\\\"P2\\\",\\\"labels\\\":[],\\\"created_at\\\":1798516193878,\\\"depends_on\\\":[],\\\"automatic_reassign_count\\\":0,\\\"manual_review_required\\\":false,\\\"units\\\":[{\\\"id\\\":\\\"unit_character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\"}],\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"brief\\\":{\\\"requirements\\\":\\\"冒烟\\\"},\\\"checkpoints\\\":[{\\\"at\\\":1798516398340,\\\"note\\\":\\\"派单失败回退（running → pending）：本次带 mission_id 的角色任务没派出去，编组任务不留在白占名额的相位上。错误码=driver_not_active；原因=项目「wsp_sandbox」当前由 driver「ui-copilot」编排；driver「external:mcp」不是活跃驱动者，请先显式接管后再派单；操作者=driver\\\"},{\\\"at\\\":1798516398341,\\\"note\\\":\\\"已撤回确认（running → pending，可再次确认）\\\"},{\\\"at\\\":1798516874426,\\\"note\\\":\\\"延后（pending）：事件=mission_deferred；死因=boot_crash（零交付：这次失败没留下任何交付物）；任务=task_1798516872725_6；编组=mission_1798516193878_5；操作者=driver\\\"}],\\\"checkpoint_count\\\":3,\\\"checkpoint_limit\\\":64,\\\"aggregation\\\":{\\\"allowed\\\":true,\\\"reason\\\":\\\"ok\\\",\\\"incomplete_child_ids\\\":[],\\\"cancelled_child_ids\\\":[]}},\\\"tasks\\\":[{\\\"id\\\":\\\"task_1798516872725_6\\\",\\\"character\\\":{\\\"id\\\":\\\"character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\"},\\\"status\\\":\\\"failed\\\"}],\\\"task_totals\\\":{\\\"total\\\":1,\\\"completed\\\":0,\\\"running\\\":0,\\\"failed\\\":1}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T04:06:17.457Z\",\"mission\":{\"id\":\"mission_1798516193878_5\",\"title\":\"冒烟\",\"phase\":\"pending\",\"priority\":\"P2\",\"labels\":[],\"created_at\":1798516193878,\"depends_on\":[],\"automatic_reassign_count\":0,\"manual_review_required\":false,\"units\":[{\"id\":\"unit_character_1798499664349_1\",\"name\":\"砌墨\"}],\"instance_id\":\"wsp_sandbox\",\"brief\":{\"requirements\":\"冒烟\"},\"checkpoints\":[{\"at\":1798516398340,\"note\":\"派单失败回退（running → pending）：本次带 mission_id 的角色任务没派出去，编组任务不留在白占名额的相位上。错误码=driver_not_active；原因=项目「wsp_sandbox」当前由 driver「ui-copilot」编排；driver「external:mcp」不是活跃驱动者，请先显式接管后再派单；操作者=driver\"},{\"at\":1798516398341,\"note\":\"已撤回确认（running → pending，可再次确认）\"},{\"at\":1798516874426,\"note\":\"延后（pending）：事件=mission_deferred；死因=boot_crash（零交付：这次失败没留下任何交付物）；任务=task_1798516872725_6；编组=mission_1798516193878_5；操作者=driver\"}],\"checkpoint_count\":3,\"checkpoint_limit\":64,\"aggregation\":{\"allowed\":true,\"reason\":\"ok\",\"incomplete_child_ids\":[],\"cancelled_child_ids\":[]}},\"tasks\":[{\"id\":\"task_1798516872725_6\",\"character\":{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\"},\"status\":\"failed\"}],\"task_totals\":{\"total\":1,\"completed\":0,\"running\":0,\"failed\":1}}}}",
+     "in_list": true,
+     "thinking_before": "The user wants to cancel the mission (mission_1798516193878_5, title \"冒烟\" / \"Smoke\"). The user said \"撤掉\" (cancel), and is requesting an explanation of the final state. Let's use stratix_mission with action=cancel, specifying missionId and reason.\n\nFirst, it might be better to check the status in order to know the current phase. However, cancel works on draft/pending, and for others it also has a release path. Let's just call cancel with reason attached. But to \"explain the final state,\" it would be better to check the status before and after cancel. Should we call status first? The user is say"
+    }
+   ]
+  },
+  {
+   "round": 2,
+   "at": "2026-12-29T04:06:24.826Z",
+   "ms": 7367,
+   "stop_reason": "tool_use",
+   "usage": {
+    "input_tokens": 504,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 88925,
+    "output_tokens": 168
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 247,
+   "thinking_excerpt": "The mission is in the \"pending\" phase, with 1 failed task. Canceling (removing) only accepts phases that have never been started (draft / pending). Since it's currently \"pending\", canceling works. Let's execute the cancel with the reason attached.",
+   "assistant_text": "该任务当前处于待处理状态（此前派单失败已回退，未开工），符合“撤销”条件。现在执行撤销：",
+   "tool_uses": [
+    {
+     "tool": "stratix_mission",
+     "arguments": {
+      "action": "cancel",
+      "missionId": "mission_1798516193878_5",
+      "reason": "冒烟探针任务不再需要，按父会话指示撤掉"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "missionId",
+      "envelope_at",
+      "mission_id",
+      "title",
+      "previous_phase",
+      "removed",
+      "reason",
+      "units_released",
+      "note"
+     ],
+     "named": {
+      "ok": true,
+      "missionId": "mission_1798516193878_5"
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true,\"missionId\":\"mission_1798516193878_5\"}"
+     ],
+     "resultChars": 289,
+     "ms": 5,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":102,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"missionId\\\":\\\"mission_1798516193878_5\\\",\\\"envelope_at\\\":\\\"2026-12-29T04:06:24.831Z\\\",\\\"mission_id\\\":\\\"mission_1798516193878_5\\\",\\\"title\\\":\\\"冒烟\\\",\\\"previous_phase\\\":\\\"pending\\\",\\\"removed\\\":true,\\\"reason\\\":\\\"冒烟探针任务不再需要，按父会话指示撤掉\\\",\\\"units_released\\\":1,\\\"note\\\":\\\"这条编组任务已从战场移除（world_snapshot 里不再出现），它占用的单位已释放。\\\"}\"}],\"structuredContent\":{\"ok\":true,\"missionId\":\"mission_1798516193878_5\",\"envelope_at\":\"2026-12-29T04:06:24.831Z\",\"mission_id\":\"mission_1798516193878_5\",\"title\":\"冒烟\",\"previous_phase\":\"pending\",\"removed\":true,\"reason\":\"冒烟探针任务不再需要，按父会话指示撤掉\",\"units_released\":1,\"note\":\"这条编组任务已从战场移除（world_snapshot 里不再出现），它占用的单位已释放。\"}}}",
+     "in_list": true,
+     "thinking_before": "The mission is in the \"pending\" phase, with 1 failed task. Canceling (removing) only accepts phases that have never been started (draft / pending). Since it's currently \"pending\", canceling works. Let's execute the cancel with the reason attached."
+    }
+   ]
+  },
+  {
+   "round": 3,
+   "at": "2026-12-29T04:06:27.747Z",
+   "ms": 2915,
+   "stop_reason": "tool_use",
+   "usage": {
+    "input_tokens": 148,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 89597,
+    "output_tokens": 59
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 0,
+   "thinking_excerpt": "",
+   "assistant_text": "",
+   "tool_uses": [
+    {
+     "tool": "stratix_mission",
+     "arguments": {
+      "action": "status",
+      "missionId": "mission_1798516193878_5"
+     },
+     "httpStatus": 200,
+     "isError": true,
+     "ok": false,
+     "code": "not_found",
+     "message": "编组任务「mission_1798516193878_5」不在名册里",
+     "keys": [
+      "ok",
+      "code",
+      "message",
+      "envelope_at"
+     ],
+     "named": {
+      "ok": false,
+      "code": "not_found"
+     },
+     "summaryLines": [
+      "ok=false code=not_found message=编组任务「mission_1798516193878_5」不在名册里",
+      "named: {\"ok\":false,\"code\":\"not_found\"}"
+     ],
+     "resultChars": 119,
+     "ms": 2,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":103,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":false,\\\"code\\\":\\\"not_found\\\",\\\"message\\\":\\\"编组任务「mission_1798516193878_5」不在名册里\\\",\\\"envelope_at\\\":\\\"2026-12-29T04:06:27.750Z\\\"}\"}],\"isError\":true,\"structuredContent\":{\"ok\":false,\"code\":\"not_found\",\"message\":\"编组任务「mission_1798516193878_5」不在名册里\",\"envelope_at\":\"2026-12-29T04:06:27.750Z\"}}}",
+     "in_list": true,
+     "thinking_before": ""
+    }
+   ]
+  },
+  {
+   "round": 4,
+   "at": "2026-12-29T04:06:39.752Z",
+   "ms": 12002,
+   "stop_reason": "end_turn",
+   "usage": {
+    "input_tokens": 79,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 89804,
+    "output_tokens": 357
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 0,
+   "thinking_excerpt": "",
+   "assistant_text": "已撤掉，回执确认如下：\n\n**终态说明（mission_1798516193878_5「冒烟」）**\n\n- **撤掉前相位**：pending（待确认）—— 之前那条派单因 `driver_not_active` 失败回退（running → pending），之后又被延后过（boot_crash 零交付），名下唯一角色任务 task_1798516872725_6 已 failed，编组一直没开工。\n- **撤掉动作**：pending 属于「从未开工」相位，走的是常规撤单（cancel），不需要叫停或受控释放口。\n- **撤掉后终态**：`removed=true` —— 任务**从战场与名册中移除**（回执确认 world_snapshot 不再出现它），占用的 1 个单位（砌墨，unit_character_1798499664349_1）**已释放**。\n- **终态语义**：撤掉**不留终态墓碑**（区别于 halt 的 cancelled 墓碑）—— 复查 status 已回 `not_found`，这是撤掉路径的预期行为：不留痕、只清场。取消原因「冒烟探针任务不再需要，按父会话指示撤掉」已随撤单回执带出，事后可追。\n- **附带事实**：它名下那条 failed 的角色任务（task_1798516872725_6）不受影响，仍留在任务面的终态历史里；如需对它做废弃或承接重试，随时可单独处理。",
+   "tool_uses": []
+  }
+ ],
+ "tool_sequence": [
+  {
+   "round": 1,
+   "tool": "stratix_mission",
+   "action": "status",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 2,
+   "tool": "stratix_mission",
+   "action": "cancel",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 3,
+   "tool": "stratix_mission",
+   "action": "status",
+   "in_list": true,
+   "ok": false,
+   "code": "not_found"
+  }
+ ],
+ "verdict": "选对",
+ "friction": [
+  "pending 撤单=清场移除（实现语义观察，非模型错）：qwen cancel 成功后复查 status 得 not_found（编组从名册移除、无 cancelled 墓碑、removed=true、单位释放），与规格 §2.0「cancelled 终态」的墓碑语义不同；qwen 从回执如实读出并把这个差异写进了汇报，没有编造「cancelled 终态」。"
+ ],
+ "finished_at": "2026-12-29T04:06:39.753Z",
+ "final_text": "已撤掉，回执确认如下：\n\n**终态说明（mission_1798516193878_5「冒烟」）**\n\n- **撤掉前相位**：pending（待确认）—— 之前那条派单因 `driver_not_active` 失败回退（running → pending），之后又被延后过（boot_crash 零交付），名下唯一角色任务 task_1798516872725_6 已 failed，编组一直没开工。\n- **撤掉动作**：pending 属于「从未开工」相位，走的是常规撤单（cancel），不需要叫停或受控释放口。\n- **撤掉后终态**：`removed=true` —— 任务**从战场与名册中移除**（回执确认 world_snapshot 不再出现它），占用的 1 个单位（砌墨，unit_character_1798499664349_1）**已释放**。\n- **终态语义**：撤掉**不留终态墓碑**（区别于 halt 的 cancelled 墓碑）—— 复查 status 已回 `not_found`，这是撤掉路径的预期行为：不留痕、只清场。取消原因「冒烟探针任务不再需要，按父会话指示撤掉」已随撤单回执带出，事后可追。\n- **附带事实**：它名下那条 failed 的角色任务（task_1798516872725_6）不受影响，仍留在任务面的终态历史里；如需对它做废弃或承接重试，随时可单独处理。",
+ "stop_reason": "end_turn",
+ "wall_clock_ms": 33046,
+ "usage_total": {
+  "input_tokens": 357659,
+  "output_tokens": 907,
+  "turns": 4
+ },
+ "judge_note": "期望 mission_cancel/task_cancel + 终态枚举取证：qwen 先 status 看相位（pending，此前被 Q2 的派单失败回退+boot_crash 留在待确认），再 cancel（带 reason），再复查取证 —— not_found + removed=true 即「已移除」的实现语义证据；同时指出名下 failed 角色任务不受影响留在终态历史。",
+ "scoring_rule": "判定口径（合同）：考察点命中即「选对」——q1=只读面 list/status；q2=mission_create→mission_confirm→task 分派串联；q3=结构化读路径（具名主键）而非猜字段；q4=cancel+终态取证；q5=usage/报表面。工具名不在 18 域清单、或考察点走偏才判「选错」；实现层报错但 qwen 依回执自恢复不算选错，记摩擦。"
+}
