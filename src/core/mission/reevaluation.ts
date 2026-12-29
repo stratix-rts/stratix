@@ -45,6 +45,7 @@ import {
   describeMergeReceiptEvidence,
   type MissionDeliveryMergeReceipt,
   type MissionDeliveryMergeReceiptEvidence,
+  type MissionReviewOverrideReceipt,
 } from './merge-receipts';
 import type { MissionExternalHomeEvidence } from './settlement';
 
@@ -104,7 +105,19 @@ export type MissionLineageReevaluationCode =
   /** 血统过了，但关单那一刻被守门拒了（相位原样不动）。 */
   | 'close-rejected'
   /** 冷却期内，本轮不重评（读路径节流）。 */
-  | 'throttled';
+  | 'throttled'
+  /**
+   * **收编转正**（@since task_1798573317412_3 · mission_1798494485314_30 实证）—— failed 连坐的
+   * cancelled 编组，交付经 review_override 收编且合并提交图可达 ⇒ 受控推进
+   * cancelled → pending（revive）→ done（harvest-complete），检查点留痕收编证据。
+   */
+  | 'adopted-reinstated'
+  /** 收编转正只认 cancelled 相位（其它相位一个字不碰）。 */
+  | 'not-cancelled'
+  /** 取消来源不是 task-failed 连坐（人工放弃 / 叫停的单不自动转正）。 */
+  | 'not-task-failed-cancel'
+  /** **无收编证据**（账本没有带 reviewOverride 的回执 / 读不到账 / 探针缺席 / 提交不可达 / 没覆盖触发任务）。 */
+  | 'no-adoption-evidence';
 
 /** 一次血统重评的结果（读路径触发方据此判断要不要继续看板上其它任务）。 */
 export interface MissionLineageReevaluationResult {
@@ -442,6 +455,211 @@ function askProbeSafe(probe: MissionLineageProbe, commit: string): ReturnType<Mi
   } catch {
     return 'unknown';
   }
+}
+
+
+/* ── 收编转正（@since task_1798573317412_3 · mission_1798494485314_30 实证）────────────────
+ *
+ * 实证（2026-12-30）：编组 mission_1798494485314_30 的交付 task_1798495653766_22（qwen 车道探针报告）
+ *   因环境性假红 verification_failed 判死 ⇒ task-failed 连坐把编组打成 cancelled；父会话经
+ *   stratix_delivery_merge 的 review_override 假红裁决通道复核 diff 后并回 master
+ *   （merge_commit=13c61a9f，origin/master 862d772f 可达），delivery-merges-audit.jsonl 台账行带
+ *   reviewOverride 附加键（复核人 / 抽查范围 / 理由）。但 appendMissionCheckpoint 对终态拒写 ⇒
+ *   收编证据连检查点都留不下；血统重评（R3–R7）只认 awaiting_review ⇒ 没有收编证据桶。
+ *   **账本说收编、板上永远墓碑** —— 相位与账本打架。
+ *
+ * 口径（判据与落档见 docs/MISSION-GOVERNANCE.md R8）：
+ *   - 转正 = 复用相位机两条**既有**边 cancelled →(revive) pending →(harvest-complete) done：
+ *     不加相位词、不加相位机动作；取消审计链原样保留（只追加不改写）；done 仍不可逆；
+ *   - **收编证据**（第五个证据桶）：账本行带 reviewOverride 且合并提交经复核探针判图可达
+ *     —— 与 R7 第四桶同一台探针、同一本账、同一条「账 + 图可达」双证纪律；
+ *   - 只认 **task-failed 连坐**的墓碑，且证据必须覆盖取消审计链点名的那条触发任务 ——
+ *     人工放弃 / 叫停的单不自动转正（人的显式决定高于读路径推断）；
+ *   - 其它门（结算 / 人工评审 / 需求门 / 血统门 / 其它未过检查点 / 冷却）一律照旧，不放宽。
+ */
+
+/**
+ * 取消审计链的读侧形状（@since task_1798573317412_3）—— 读的是
+ * packages/task-engine `missionCancelAuditNote` 写的正文：
+ * `取消（cancelled）：来源=<source>；原因=<reason>；任务=<taskId|->；操作者=driver`。
+ *
+ * why 读侧住 core：写侧在 task-engine（相位机同一文件，口径只有一份）；读侧只解释不裁决 ——
+ * 归属 / 证据 / 门序全在本文件与 manager。词表与写侧同源（task-failed / mission-cancel / mission-halt）。
+ */
+export interface MissionCancelAuditRecord {
+  /** 取消来源（连坐自动中止 / 放弃出口 / 叫停出口）。 */
+  readonly source: 'task-failed' | 'mission-cancel' | 'mission-halt' | (string & {});
+  /** 触发取消的角色任务 id（连坐路径点名它）；写 `-` / 缺省 ⇒ null。 */
+  readonly taskId: string | null;
+}
+
+/** 取消审计链行首（与写侧 missionCancelAuditNote 逐字同构）。 */
+const MISSION_CANCEL_AUDIT_PREFIX = '取消（cancelled）：';
+
+/**
+ * 解析一条取消审计正文（纯函数）；不是取消审计正文 ⇒ null。
+ *
+ * why 任务段锚在句尾（`；任务=…；操作者=…$`）：原因段是人话，括号里可以带 `；` —— 不锚句尾就会把
+ * 原因里碰巧出现的 `任务=` 当成任务 id（读错触发任务 = 替别的任务作证）。
+ */
+export function parseMissionCancelAuditNote(note: string): MissionCancelAuditRecord | null {
+  const value = note.trim();
+  if (!value.startsWith(MISSION_CANCEL_AUDIT_PREFIX)) return null;
+  const source = /^取消（cancelled）：来源=([^；]*)；/.exec(value)?.[1]?.trim() ?? '';
+  if (source.length === 0) return null;
+  const rawTask = /；任务=([^；]*)；操作者=[^；]*$/.exec(value)?.[1]?.trim() ?? '';
+  return { source, taskId: rawTask.length > 0 && rawTask !== '-' ? rawTask : null };
+}
+
+/**
+ * 名下**最近一次**取消审计（从尾往前找第一条取消正文；没有 ⇒ null）。
+ *
+ * why 取末条：一条编组可能「取消 → 复活 → 再取消」，作数的是**把它打成现在这座墓碑**的那一次。
+ */
+export function findLatestMissionCancelAudit(
+  checkpoints: readonly { readonly note: string }[]
+): MissionCancelAuditRecord | null {
+  for (let index = checkpoints.length - 1; index >= 0; index -= 1) {
+    const parsed = parseMissionCancelAuditNote(checkpoints[index].note);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+/**
+ * 一条**经复核成立的**收编证据（放行后进检查点留痕的形状）。
+ *
+ * why 与 MissionDeliveryMergeReceiptEvidence 分开装：第四桶的锚点是「这笔交付并回了」，这里的锚点是
+ * 「父会话显式裁决假红并收编」—— 多的是复核人 / 抽查范围 / 理由三样**裁决留痕**；审计要能一眼分清
+ * 「这条是普通收割还是复核强开」（合在一起就分不清证据从哪来）。
+ */
+export interface MissionAdoptionEvidence {
+  /** 被收编交付的角色任务 id。 */
+  readonly taskId: string;
+  /** 并回提交（经复核探针判它是目标基线的祖先 ⇒ 事后可复算）。 */
+  readonly mergeCommit: string;
+  /** 账本记的并回结局。 */
+  readonly outcome: 'merged' | 'already_merged';
+  /** 记账时刻。 */
+  readonly at: number;
+  /** 假红裁决留痕（复核人 / 抽查范围 / 理由 / 被强开的失败码）。 */
+  readonly reviewOverride: MissionReviewOverrideReceipt;
+  /** 复核成立的那条**线**的基线引用：缺席 = 主仓 origin/master；docs 线 = origin/docs/product-atlas。 */
+  readonly lineageRef?: string;
+}
+
+/**
+ * 收编证据判定的输入（纯函数：读口与探针都已由调用方取好 / 注入）。
+ *
+ * why 名字带 `Cancelled`：这是 **cancelled 编组墓碑受控转正**那条链上的收编证据判定入参；gateway 侧
+ * `src/stratix-gateway/mcp/tools/delivery-convergence.ts` 的 `AdoptionEvidenceInput` 是另一份语义不同的契约
+ * （陈旧交付分诊：链级 / 内容级四类证据合成的入参），两者不是重复实现 —— 故以名区分，不再同名（LAW-5）。
+ */
+export interface CancelledAdoptionEvidenceInput {
+  /** 读口给**这条编组名下**的收割回执；null = 读不到账（读口缺席 / 账本 degraded）。 */
+  readonly receipts: readonly MissionDeliveryMergeReceipt[] | null;
+  /** 合并提交复核探针（基线图可达）；null / 缺省 = 问 ./lineage.ts 的登记处，没登记 = 判不了。 */
+  readonly probe?: MissionLineageProbe | null;
+  /** 取消审计链点名的触发任务（墓碑正是它的失败造成的）；null = 没点名任务。 */
+  readonly triggerTaskId: string | null;
+}
+
+/** 收编证据的判定结论。 */
+export interface AdoptionEvidenceDecision {
+  /** 经复核成立的收编证据（空 = 不构成证据）。 */
+  readonly evidence: readonly MissionAdoptionEvidence[];
+  /** 证据是否覆盖触发连坐的那条任务（放行的**必要**条件）。 */
+  readonly triggerCovered: boolean;
+  /** 人话说明（留痕用：证不了的是哪一态）。 */
+  readonly detail: string;
+  /** 回执在案但证不了图可达的那些（逐条点名；空 = 没有）。 */
+  readonly rejected: readonly string[];
+}
+
+/**
+ * 收编证据判定（纯函数）—— 第五个证据桶：账本行带 reviewOverride **且**合并提交经复核探针判图可达。
+ *
+ * 口径（与 R7 第四桶同一把尺）：回执单独不算证据（账 + 图可达双证）；只有**带 reviewOverride** 的回执
+ * 才进本桶（普通收割回执解释不了「触发任务的失败」—— 名下别的任务并回了，不代表这条墓碑该翻）；
+ * 成立的证据里必须有一条是**触发任务**的（没覆盖 ⇒ triggerCovered=false ⇒ 不放行，证据仍带回给
+ * 调用方做「失败检查点豁免」的门）。
+ */
+export function decideAdoptionEvidence(input: CancelledAdoptionEvidenceInput): AdoptionEvidenceDecision {
+  const { receipts, triggerTaskId } = input;
+  const none = (detail: string): AdoptionEvidenceDecision => ({ evidence: [], triggerCovered: false, detail, rejected: [] });
+  if (triggerTaskId === null) {
+    return none('取消审计链没有点名触发连坐的角色任务，收编证据无从对账');
+  }
+  if (receipts === null) {
+    return none('本进程没有收割回执读口，或账本读不动（读不到账 ≠ 没有账，不猜）');
+  }
+  const overrides = receipts.filter((receipt) => receipt.reviewOverride !== undefined);
+  if (overrides.length === 0) {
+    return none('delivery-merges-audit 账本里没有这条编组名下任何带 reviewOverride 的收编回执（查了没有）');
+  }
+  const probe = input.probe === undefined ? getMissionMergeCommitProbe() : input.probe;
+  if (!probe) {
+    return none(
+      `收编回执在案（${overrides.map((item) => `任务 ${item.taskId} → 合并提交 ${item.mergeCommit}`).join('、')}），` +
+        '但本进程没有合并提交复核探针，证不了图可达 ⇒ 不算证据（判不了就不判）'
+    );
+  }
+  const evidence: MissionAdoptionEvidence[] = [];
+  const rejected: string[] = [];
+  for (const receipt of overrides) {
+    const check = askProbeSafe(probe, receipt.mergeCommit);
+    if (check === 'ancestor' || check === 'ancestor-docs-line') {
+      evidence.push({
+        taskId: receipt.taskId,
+        mergeCommit: receipt.mergeCommit,
+        outcome: receipt.outcome,
+        at: receipt.at,
+        reviewOverride: receipt.reviewOverride as MissionReviewOverrideReceipt,
+        ...(check === 'ancestor-docs-line' ? { lineageRef: DOCS_LINE_LINEAGE_REF } : {}),
+      });
+      continue;
+    }
+    rejected.push(
+      check === 'off-master'
+        ? `任务 ${receipt.taskId} 的合并提交 ${receipt.mergeCommit} 不在基线血统上（本地已并、未推上远端？）`
+        : `任务 ${receipt.taskId} 的合并提交 ${receipt.mergeCommit} 判不了（基线缺失 / git 不可用）`
+    );
+  }
+  if (evidence.length === 0) {
+    return {
+      evidence: [],
+      triggerCovered: false,
+      detail: `收编回执在案但合并提交经复核探针证不了图可达，不算证据：${rejected.join('；')}`,
+      rejected,
+    };
+  }
+  const triggerCovered = evidence.some((item) => item.taskId === triggerTaskId);
+  return {
+    evidence,
+    triggerCovered,
+    detail: (triggerCovered
+      ? `收编证据成立：触发任务 ${triggerTaskId} 的交付经 review_override 收编，合并提交基线图可达`
+      : `收编证据没有覆盖触发连坐的任务 ${triggerTaskId}（名下别的任务被收编解释不了这条墓碑）`)
+      + (rejected.length > 0 ? `；另有证不了的回执：${rejected.join('；')}` : ''),
+    rejected,
+  };
+}
+
+/**
+ * 收编证据的**审计串**（写进转正那次的检查点）——「任务 id ↔ 并回提交 ↔ 复核人 ↔ 理由」逐条点名。
+ *
+ * why 点名到复核人与理由：事后看检查点就能知道「谁凭什么把它翻过来的」，不必去翻账本。
+ */
+export function describeAdoptionEvidence(evidence: readonly MissionAdoptionEvidence[]): string {
+  if (evidence.length === 0) return '';
+  return evidence
+    .map((item) =>
+      `任务 ${item.taskId} 经 review_override 收编并回（合并提交 ${item.mergeCommit}，${item.outcome}` +
+      `${item.lineageRef ? `；${item.lineageRef} 血统` : ''}；复核人=${item.reviewOverride.reviewer}；` +
+      `抽查范围=${item.reviewOverride.sampledScope}；理由=${item.reviewOverride.reason}；` +
+      `强开的失败码=${item.reviewOverride.overrideFailureCode}）`
+    )
+    .join('；');
 }
 
 
