@@ -188,6 +188,13 @@ import {
   type TaskRateLimitSnapshot,
 } from '../../../app/services/task-service';
 import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
+import {
+  BASELINE_PREFLIGHT_MIN_FREE_INODES,
+  describeTmpfsInodeShort,
+  judgeTmpfsInodeHeadroom,
+  TMPFS_INODE_SHORT_CODE,
+  tmpfsInodeCleanupHint,
+} from '../../../app/services/baseline-preflight-inode-headroom';
 import { deriveDefaultWiringScopePaths, defaultBaseRefForTargetRepo } from '../../../core/dispatch';
 import {
   normalizeExtraRepoScopeDeclarations,
@@ -2045,12 +2052,40 @@ function runBaselineVerificationCommand(
   });
 }
 
-async function runBaselinePreflight(
+/** 磁盘满（字节或 inode 耗尽）的报错命中词表：跨 git / coreutils / Node 的最小公共集，大小写不敏感。 */
+const BASELINE_ENOSPC_PATTERNS: readonly RegExp[] = [/\bENOSPC\b/i, /no space left on device/i];
+
+/**
+ * 基线预检实跑（@since mission_1798580513017_12 · task_1798585993122_3 补 tmpfs inode 余量探测）。
+ * 顺序：① 建临时目录**之前**探落点 inode 余量，不足 ⇒ 结构化拒收（reason=tmpfs_inode_short，
+ * 带读数与清理指引），零副作用；② 建临时 worktree 实跑验收命令；③ 无论成败都注销并删掉自己这棵
+ * 临时 worktree —— 注销失败不遮蔽主错误（目录照删，inode 照收）。
+ * 导出仅为测试直测探测与清理路径；派单入口仍只经 preflightVerificationCommands。
+ */
+export async function runBaselinePreflight(
   commands: readonly string[],
   baseRef: string,
   timeoutMs: number,
 ): Promise<void> {
   const baselineRoot = process.cwd();
+  const headroom = await judgeTmpfsInodeHeadroom({ root: os.tmpdir() });
+  if (headroom.verdict === 'short') {
+    throw new McpToolError(
+      'invalid_arguments',
+      `baselinePreflight 无法完成基线实跑：${describeTmpfsInodeShort(headroom.reading, BASELINE_PREFLIGHT_MIN_FREE_INODES)} —— 本次不派单`,
+      {
+        retryable: false,
+        hint: tmpfsInodeCleanupHint(headroom.reading),
+        details: {
+          reason: TMPFS_INODE_SHORT_CODE,
+          root: headroom.reading.root,
+          freeInodes: headroom.reading.freeInodes,
+          totalInodes: headroom.reading.totalInodes,
+          minFreeInodes: BASELINE_PREFLIGHT_MIN_FREE_INODES,
+        },
+      },
+    );
+  }
   const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-baseline-preflight-'));
   const worktreeDirectory = path.join(temporaryDirectory, 'worktree');
   const commandTmp = path.join(temporaryDirectory, 'tmp');
@@ -2082,18 +2117,43 @@ async function runBaselinePreflight(
     }
   } catch (error) {
     if (error instanceof McpToolError) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    // 探测之后、检出半途才耗尽（并发预检 / 字节满）：把 ENOSPC 归类成人话 + 清理指引，
+    //   不再伪装成「基线不是可用 git 仓库」。
+    const enospc = BASELINE_ENOSPC_PATTERNS.some((pattern) => pattern.test(message));
+    const reading = enospc ? await judgeTmpfsInodeHeadroom({ root: os.tmpdir() }) : null;
     throw new McpToolError(
       'invalid_arguments',
-      `baselinePreflight 无法完成基线实跑：${error instanceof Error ? error.message : String(error)} —— 本次不派单`,
+      `baselinePreflight 无法完成基线实跑：${message} —— 本次不派单`,
       {
         retryable: false,
-        hint: '确认基线是可用 git 仓库、base_ref 可解析且验收命令可执行后重试',
-        details: { reason: 'baseline_preflight_unavailable' },
+        hint: enospc
+          ? `落点 ${os.tmpdir()} 写满（ENOSPC：字节或 inode 耗尽）。` +
+            (reading?.verdict === 'short'
+              ? `${describeTmpfsInodeShort(reading.reading, BASELINE_PREFLIGHT_MIN_FREE_INODES)}。${tmpfsInodeCleanupHint(reading.reading)}`
+              : `先 \`df -h ${os.tmpdir()}\` 与 \`df -i ${os.tmpdir()}\` 复核是字节满还是 inode 满，再清理确认归属的残留后重试`)
+          : '确认基线是可用 git 仓库、base_ref 可解析且验收命令可执行后重试',
+        details: enospc
+          ? {
+            reason: 'baseline_preflight_enospc',
+            root: os.tmpdir(),
+            freeInodes: reading && reading.verdict !== 'unknown' ? reading.reading.freeInodes : null,
+            minFreeInodes: BASELINE_PREFLIGHT_MIN_FREE_INODES,
+          }
+          : { reason: 'baseline_preflight_unavailable' },
       },
     );
   } finally {
     try {
-      if (worktreeAdded) await runBaselineGit(baselineRoot, ['worktree', 'remove', '--force', worktreeDirectory]);
+      // worktreeAdded=false 时 git 仍可能已登记半棵（checkout 半途死）⇒ 目录在就尝试注销自己这一棵；
+      //   注销失败（未登记 / 超时）不抛：不能遮蔽主错误，目录紧接着由 fs.rm 清掉。
+      if (worktreeAdded || existsSync(worktreeDirectory)) {
+        try {
+          await runBaselineGit(baselineRoot, ['worktree', 'remove', '--force', worktreeDirectory]);
+        } catch {
+          // 见上：注销失败不遮蔽主错误。
+        }
+      }
     } finally {
       await fs.rm(temporaryDirectory, { recursive: true, force: true });
     }
@@ -2562,7 +2622,7 @@ const taskAssignToolBase: ToolSpec = {
     '派单前合同一致性预检：验收命令里 jest（含 npx jest）的**位置参数**（不以 - 开头的参数）= 被验证命令显式引用的仓内路径；**重定向目标与 shell 操作符除外**（`2>/dev/null` 里的目标、`!` 等不是被验证的文件 —— task_1797569090089_52，同日实测的冤杀）；`typecheck` / `npm run` 这类不带路径的命令不算引用。引用路径做 posix 归一（去 ./ 前缀、折叠重复斜杠、去尾斜杠），允许是文件或目录；每条引用路径必须落在至少一个 allowedPaths 条目之内（路径段前缀包含或精确相等 —— 与写范围门禁同一把尺）。越界 ⇒ invalid_arguments 零副作用拒派（不建单、不建工作区、不占角色、不起 CLI），message 与 details 逐条点名越界路径与命不中的 allowedPaths（实证 task_1797527722434_1：验收命令要跑 src/stratix-gateway/api/routes/__tests__/team-previews.test.ts，合同 allowedPaths 不含 src/stratix-gateway/** ⇒ worker 无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，还连坐取消编组 mission_1797527718292_1）。allowContractMismatch 缺省 false；显式 true 时放行但**必须留痕**（console.warn + 审计台账追加一行 + 回执 contract_mismatch_exemption 键），并联动豁免 brief.deliverables 覆盖预检（该闸降级为警告放行 + 回执 deliverable_scope_exemption 键）—— 只豁免这两道派单入口预检，G2 交付审计的事后裁决语义一字不动。verificationReadonly 缺省 false；显式 true 时声明「验收命令本质只读」⇒ 本预检**整段跳过**（读形状与写形状的引用一律不再要求落在 allowedPaths 内；console.warn 留痕 + 回执 verification_readonly 键），与脚本侧 --verification-readonly 镜像同源；纪律：只对本质只读的验收命令用（跑测试 / 跑检查）—— 命令真往仓里写文件时禁用。',
     '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。**首词的 `!`（shell 逻辑非）与重定向目标不是可执行文件名** —— 剥掉后再查 PATH（task_1797569090089_52：`! npm test` 曾被当成「可执行文件「!」不可用」而拒单）。',
     '派单前写范围 × .gitignore 冲突检查：allowedPaths 命中仓库 git 忽略规则（目录级忽略压制内部文件那一类）时**不拒单** —— 派单方可能就是要写白名单文件，但风险必须看得见：console.warn 留痕 + 回执带 gitignore_conflict 键（status=warned / findings / warning 原文）；零命中时连键都不带（回执形状与旧版逐字不变）。事故 task_1797561107765_5：交付落点落在整目录忽略内，worker 写完无法提交 ⇒ 任务 idle 判死、连坐编组取消。判据只读**仓库真实规则**（git check-ignore），不复制 gitignore 语义；判不了（不在 git 仓 / git 不可用）⇒ 静默放行。',
-    'baselinePreflight 是基线预检档位（fast / all / off，缺省 fast）：fast 只在 base_ref 对应的临时基线 worktree 串行实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，确定性前缀表判定），jest / npm test / build 这类长套件跳过不实跑；all 全部实跑（旧 true 语义，长套件场景显式选它）；off 完全不跑（旧 false 语义）。baseline_command_timeout_ms 控制实跑的每条命令独立上限，合法区间 [1000, 600000]，缺省 300000 毫秒（全树 npx tsc -p tsconfig.build-backend.json --noEmit 实测约 60–90 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码与 timedOut 归因，message 区分命令超时与退出码失败；临时工作区与产物用后即清。true / false 旧拼写不收（invalid_arguments，键名逐字纪律同样适用于取值）。',
+    'baselinePreflight 是基线预检档位（fast / all / off，缺省 fast）：fast 只在 base_ref 对应的临时基线 worktree 串行实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，确定性前缀表判定），jest / npm test / build 这类长套件跳过不实跑；all 全部实跑（旧 true 语义，长套件场景显式选它）；off 完全不跑（旧 false 语义）。baseline_command_timeout_ms 控制实跑的每条命令独立上限，合法区间 [1000, 600000]，缺省 300000 毫秒（全树 npx tsc -p tsconfig.build-backend.json --noEmit 实测约 60–90 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码与 timedOut 归因，message 区分命令超时与退出码失败；临时工作区与产物用后即清。建临时 worktree 之前先探落点（os.tmpdir()）的 tmpfs inode 余量：可用 inode < 20,000 ⇒ 零副作用拒收，reason=tmpfs_inode_short，details 带读数、hint 带清理指引；检出半途 ENOSPC 也归类为 reason=baseline_preflight_enospc 而非基线不可用。true / false 旧拼写不收（invalid_arguments，键名逐字纪律同样适用于取值）。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     '派单前续 WIP 预检：受理时若探到同一 baseCommit 上已压着未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角），逐文件比对本次交付合同，只看「触点 ∩ 合同」的交集 —— 交集里落在合同之外的触点（forbidden 命中，或没有任何 allowed 前缀覆盖）即 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色、不起 CLI），details 逐文件点名 —— 这些文件在本单合同内却越着界，这单 worker 接手或碰撞得到，派了就是注定越界的废单。与本单合同零交集的既有触点（别的单压着的 docs 笔记等）不构成这单的越界证据：不拒单、不警示、回执也不带 wipPreflight 键。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP ⇒ 行为与回执形状逐字不变。',
     'allowForeign（缺省 false）只豁免本预检：显式 true 时「触点 ∩ 合同」的交集里存在越界触点也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与交集内的越界清单；与本单合同零交集的既有触点照旧静默放行（不进清单、不警示）。交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',

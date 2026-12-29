@@ -108,7 +108,7 @@ function makeHost(options: HostOptions): { readonly host: McpHost; readonly data
   const drivers = createTaskDriverService({ store: createMemoryTaskDriverStateStore() });
   drivers.claim(INSTANCE, DRIVER);
   const store = createStore({ activeInstanceId: INSTANCE });
-  const dataDir = mkdtempSync(path.join(tmpdir(), 'stratix-failed-merge-'));
+  const dataDir = makeTempDir('stratix-failed-merge-');
   const mergeCalls = options.mergeCalls ?? [];
   const host = {
     getWorldState: () => store.getState(),
@@ -162,8 +162,23 @@ async function callData(
   return result.structuredContent.data;
 }
 
+/**
+ * @since task_1798585993122_3（mission_1798580513017_12）：夹具临时目录登记处。
+ * 此前 afterEach 删的是不带随机后缀的字面前缀（force:true 静默成功）⇒ 每跑一轮漏一棵
+ * （/tmp 实测积 1,938 棵）。现在删的就是建出来的那棵。
+ */
+const CREATED_TMP_DIRS: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const directory = mkdtempSync(path.join(tmpdir(), prefix));
+  CREATED_TMP_DIRS.push(directory);
+  return directory;
+}
+
 afterEach(() => {
-  rmSync(path.join(tmpdir(), 'stratix-failed-merge-'), { recursive: true, force: true });
+  for (const directory of CREATED_TMP_DIRS.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 describe('failed 交付的原生并回通道（merge_failed=true）', () => {
