@@ -20,6 +20,8 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 
+import { toMissionReviewOverrideReceipt, type MissionReviewOverrideReceipt } from '../../../core/mission/merge-receipts';
+
 import { DELIVERY_MERGES_AUDIT_FILE_NAME } from './orchestration';
 
 /** 台账里对「已并回」判定有效的一条（taskId → 最近一笔有效并回账）。 */
@@ -30,6 +32,13 @@ export interface DeliveryMergeLedgerEntry {
   /** 真正落到基线上的并回提交（stratix_delivery_merge 记下的 mergeCommit）。 */
   readonly mergeCommit: string;
   readonly outcome: 'merged' | 'already_merged';
+  /**
+   * **假红裁决收编**的留痕（@since task_1798573317412_3）：写侧 orchestration.ts 的
+   * `reviewOverrideLedgerKeys` 在 review_override 真的开了门时给台账行多写的附加键。
+   * 读侧原样暴露给 core 的收编证据桶（reevaluation.ts 的 decideAdoptionEvidence）；
+   * **形状不合格的半截留痕按「没有这个键」处理**（账行本身仍是有效并回账，不被一个坏附加键掀翻）。
+   */
+  readonly reviewOverride?: MissionReviewOverrideReceipt;
 }
 
 /** 台账读口三态：ok = 读到了；missing = 还没有账本（没并过账）；degraded = 读不动 / 整档坏。 */
@@ -57,6 +66,7 @@ function toLedgerEntry(parsed: unknown): DeliveryMergeLedgerEntry | null {
     readonly at?: unknown;
     readonly outcome?: unknown;
     readonly mergeCommit?: unknown;
+    readonly reviewOverride?: unknown;
   };
   // kind 缺省按 delivery_merge 认（写侧只往这个文件写这一种）；带了别的 kind ⇒ 不是本账的行。
   if (record.kind !== undefined && record.kind !== 'delivery_merge') return null;
@@ -65,11 +75,13 @@ function toLedgerEntry(parsed: unknown): DeliveryMergeLedgerEntry | null {
   if (record.outcome !== 'merged' && record.outcome !== 'already_merged') return null;
   if (typeof record.mergeCommit !== 'string' || record.mergeCommit.trim().length === 0) return null;
   if (typeof record.at !== 'number' || !Number.isFinite(record.at)) return null;
+  const reviewOverride = toMissionReviewOverrideReceipt(record.reviewOverride);
   return {
     taskId: record.taskId,
     at: record.at,
     mergeCommit: record.mergeCommit.trim(),
     outcome: record.outcome,
+    ...(reviewOverride ? { reviewOverride } : {}),
   };
 }
 

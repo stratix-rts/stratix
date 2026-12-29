@@ -178,7 +178,13 @@ export type TaskTerminalWriter = Pick<
  *   已并回 ⇒ 受控推进 awaiting_review → done（等价一次 stratix_mission_complete：
  *   同一条相位机、同一道需求门、同一道血统门 —— 门禁不被绕过）。
  */
-export type MissionLineageReevaluator = Pick<MissionManager, 'reevaluateDeliveryLineage'>;
+/**
+ * 交付血统重评口：读面上两类惰性判定共用一个端口（落点都是 service 进程持有的 core mission manager）——
+ * `reevaluateDeliveryLineage`（待复核 · R3）与 `reevaluateCancelledAdoption`（收编转正 · @since task_1798573317412_3）。
+ * why 第二个方法可选：老宿主 / 测试夹具只挂第一口也要能过类型（缺省 = 收编转正整路缺席，行为与此前逐字一致）。
+ */
+export type MissionLineageReevaluator = Pick<MissionManager, 'reevaluateDeliveryLineage'>
+  & Partial<Pick<MissionManager, 'reevaluateCancelledAdoption'>>;
 
 /**
  * **聚合放行结算口**（@since task_1797656063636_3）—— core 的 mission manager 窄口

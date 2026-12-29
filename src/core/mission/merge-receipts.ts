@@ -43,6 +43,46 @@ export interface MissionDeliveryMergeReceipt {
   readonly at: number;
   /** 并回结局：merged = 这次并成了；already_merged = 同树幂等（之前已并）。 */
   readonly outcome: 'merged' | 'already_merged';
+  /**
+   * **假红裁决收编**的留痕（@since task_1798573317412_3）：这笔回执是父会话经
+   * `stratix_delivery_merge` 的 review_override 强开资格门并回的（台账行的 reviewOverride 附加键）。
+   * 缺席 = 普通收割回执（R7 第四桶的形状逐字不变）；在场的判定见 ./reevaluation.ts 的 decideAdoptionEvidence。
+   */
+  readonly reviewOverride?: MissionReviewOverrideReceipt;
+}
+
+/**
+ * review_override 的留痕形状（与写侧 orchestration.ts 的 reviewOverrideLedgerKeys 投影同构：内部键驼峰）。
+ *
+ * why 形状自判住 core：读口是端口（账本读口 / 拼装体都可能给什么），收编证据只认**形状完整**的
+ * 留痕 —— 缺复核人 / 抽查范围 / 理由任一项的「半截留痕」不算收编证据（fail closed）。
+ */
+export interface MissionReviewOverrideReceipt {
+  /** 来源标记（写侧恒为 review_override）。 */
+  readonly source: 'review_override';
+  /** 复核人。 */
+  readonly reviewer: string;
+  /** 抽查范围。 */
+  readonly sampledScope: string;
+  /** 理由。 */
+  readonly reason: string;
+  /** 被强开的失败码（写侧恒为 verification_failed）。 */
+  readonly overrideFailureCode: string;
+}
+
+/** review_override 留痕的形状自判（合格 ⇒ 归一化后的留痕；不合格 ⇒ null = 当没有这个键）。 */
+export function toMissionReviewOverrideReceipt(value: unknown): MissionReviewOverrideReceipt | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (record.source !== 'review_override') return null;
+  const reviewer = typeof record.reviewer === 'string' ? record.reviewer.trim() : '';
+  const sampledScope = typeof record.sampledScope === 'string' ? record.sampledScope.trim() : '';
+  const reason = typeof record.reason === 'string' ? record.reason.trim() : '';
+  const overrideFailureCode = typeof record.overrideFailureCode === 'string' ? record.overrideFailureCode.trim() : '';
+  if (reviewer.length === 0 || sampledScope.length === 0 || reason.length === 0 || overrideFailureCode.length === 0) {
+    return null;
+  }
+  return { source: 'review_override', reviewer, sampledScope, reason, overrideFailureCode };
 }
 
 /**
@@ -91,6 +131,20 @@ function isMergeReceipt(value: unknown): value is MissionDeliveryMergeReceipt {
   return record.outcome === 'merged' || record.outcome === 'already_merged';
 }
 
+/** 回执归一化（去空白；reviewOverride 只在**合格**时带上 —— 半截留痕按「没有收编留痕」处理，回执本身仍是回执）。 */
+function normalizeMergeReceipt(item: MissionDeliveryMergeReceipt): MissionDeliveryMergeReceipt {
+  const reviewOverride = item.reviewOverride === undefined
+    ? null
+    : toMissionReviewOverrideReceipt(item.reviewOverride);
+  return {
+    taskId: item.taskId.trim(),
+    mergeCommit: item.mergeCommit.trim(),
+    at: item.at,
+    outcome: item.outcome,
+    ...(reviewOverride ? { reviewOverride } : {}),
+  };
+}
+
 /**
  * 读口的**安全取值**：读口抛错 / 返回值不是数组 ⇒ null（读不到账，fail closed）；
  *   数组里形状不合格的条目剔除（一条坏账不掀翻整本账，也不拿坏账当证据）。
@@ -107,12 +161,7 @@ export function readMissionDeliveryMergeReceiptsSafe(
     return null;
   }
   if (raw === null) return null;
-  return raw.filter(isMergeReceipt).map((item) => ({
-    taskId: item.taskId.trim(),
-    mergeCommit: item.mergeCommit.trim(),
-    at: item.at,
-    outcome: item.outcome,
-  }));
+  return raw.filter(isMergeReceipt).map(normalizeMergeReceipt);
 }
 
 /**
@@ -145,12 +194,7 @@ export function indexDeliveryMergeReceiptsByMission(
     }
     const previous = tasks.get(receipt.taskId);
     if (!previous || previous.at <= receipt.at) {
-      tasks.set(receipt.taskId, {
-        taskId: receipt.taskId.trim(),
-        mergeCommit: receipt.mergeCommit.trim(),
-        at: receipt.at,
-        outcome: receipt.outcome,
-      });
+      tasks.set(receipt.taskId, normalizeMergeReceipt(receipt));
     }
   }
   return new Map([...byMission.entries()].map(([missionId, tasks]) => [missionId, [...tasks.values()]]));

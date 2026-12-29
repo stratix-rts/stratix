@@ -194,12 +194,15 @@ import {
   type MissionDeliveryMergeReceiptReader,
 } from './merge-receipts';
 import {
+  decideAdoptionEvidence,
   decideAssetLandingRelease,
   decideLineageProbeOutcome,
   decideMergeReceiptFallback,
+  describeAdoptionEvidence,
   describeAssetLandingEvidence,
   describeExternalHomeEvidence,
   describeMergedLineageCommits,
+  findLatestMissionCancelAudit,
   findMountedMissionTasks,
   findUnsettledMissionTasks,
   isLineageReevaluationThrottled,
@@ -557,6 +560,25 @@ export interface MissionManager {
    * @param trigger 触发时机（如 'mission_status 读面'）—— 原样写进关单那次的检查点留痕。
    */
   reevaluateDeliveryLineage(
+    missionId: string,
+    options?: { readonly trigger?: string }
+  ): MissionLineageReevaluationResult;
+  /**
+   * **收编转正**（@since task_1798573317412_3 · mission_1798494485314_30 实证）：task-failed 连坐的
+   * cancelled 编组，交付经 review_override 收编（父会话复核假红后强开并回）且合并提交经复核探针
+   * 判图可达 ⇒ 受控推进 cancelled → pending（revive）→ done（harvest-complete），检查点留痕
+   * 「任务 id ↔ 合并提交 ↔ 复核人 ↔ 理由」。
+   *
+   * why 转正而不是留墓碑：账本说收编、板上永远墓碑 = 相位与账本打架（见 ./reevaluation 的收编转正段）。
+   * why 复用既有边：不加相位词、不加相位机动作；取消审计链原样保留；done 仍不可逆。
+   * why 经过 pending：终态拒追加检查点 —— 收编证据只有在非终态窗口才写得上（先复活 → 留痕 → 关单）。
+   *
+   * 门序与结局码：判据表在 ./reevaluation（纯函数），本方法只取事实、跑动作、留痕；任一门不过 ⇒
+   * 相位原样不动（closed=false）。只认 task-failed 连坐的墓碑，且证据必须覆盖取消审计链点名的触发任务。
+   *
+   * @param trigger 触发时机（如 'mission_status 读面'）—— 原样写进转正那次的检查点留痕。
+   */
+  reevaluateCancelledAdoption(
     missionId: string,
     options?: { readonly trigger?: string }
   ): MissionLineageReevaluationResult;
@@ -1927,6 +1949,179 @@ class Manager implements MissionManager {
       receipts: reader ? readMissionDeliveryMergeReceiptsSafe(reader, missionId) : null,
       probe: getMissionMergeCommitProbe(),
     });
+  }
+
+  /**
+   * **收编转正**（@since task_1798573317412_3）—— 见 MissionManager 接口上的注释。
+   *
+   * 门序（代价从低到高；与血统重评 / 收割收尾同序）：
+   *   ① 相位门：只认 cancelled（其它相位一个字不碰）；
+   *   ② 取消来源门：取消审计链末条 来源=task-failed 且点名触发任务（人工放弃 / 叫停的单不自动转正）；
+   *   ③ 结算门（R4 同款）：名下全部角色任务已结算；
+   *   ④ 人工评审待办 / 需求门守门（fail closed —— 判不出就是没过）；
+   *   ⑤ 冷却：转正也要真跑一次 git 探针 —— 与血统重评共用同一本节流账；
+   *   ⑥ 血统门：守门无越线、无判不了（**不放宽**；守门缺席 ⇒ 不判）；
+   *   ⑦ 收编证据：decideAdoptionEvidence（账 + 图可达双证），且必须覆盖触发任务；
+   *   ⑧ 其它未过检查点：除「已被收编证据覆盖的任务自身的失败检查点」外一律挡（收割收尾同款豁免形状）。
+   * 全过 ⇒ revive（cancelled → pending）→ 留痕（证据 + 合并提交）→ harvest-complete（pending → done）。
+   */
+  reevaluateCancelledAdoption(
+    missionId: string,
+    options: { readonly trigger?: string } = {}
+  ): MissionLineageReevaluationResult {
+    const trigger = options.trigger?.trim() || 'unknown';
+    const done = (
+      code: MissionLineageReevaluationCode,
+      closed: boolean,
+      evaluated: boolean,
+      detail: string | null
+    ): MissionLineageReevaluationResult => ({
+      missionId,
+      code,
+      closed,
+      trigger,
+      evaluated,
+      detail,
+    });
+
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    if (!current) return done('not-found', false, false, '编组任务不存在');
+    // ① 相位门
+    if (current.phase !== 'cancelled') {
+      return done('not-cancelled', false, false, `当前相位是 ${current.phase}（收编转正只认 cancelled 墓碑）`);
+    }
+    const checkpoints = current.checkpoints ?? [];
+    // ② 取消来源门：只翻 task-failed 连坐的墓碑；人工放弃 / 叫停是人的显式决定，读路径不替人翻案。
+    const cancel = findLatestMissionCancelAudit(checkpoints);
+    if (!cancel || cancel.source !== 'task-failed') {
+      return done(
+        'not-task-failed-cancel',
+        false,
+        false,
+        cancel
+          ? `取消来源是 ${cancel.source}（只有 task-failed 连坐的墓碑才谈得上收编转正）`
+          : '没有取消审计链（来源与触发任务都无从对账）'
+      );
+    }
+    // ③ 结算门（R4）：名下还有活儿在跑 ⇒ 不翻案（活儿没干完不许关单）。
+    const tasks = this.store.getState().tasks ?? [];
+    const unsettled = findUnsettledMissionTasks(tasks, missionId);
+    if (unsettled.length > 0) {
+      return done(
+        'tasks-not-settled',
+        false,
+        false,
+        `名下还有 ${unsettled.length} 条角色任务没结算（${unsettled.join('、')}）—— 活儿没干完不许关单`
+      );
+    }
+    // ④ 人工评审待办 + 需求门（同一道关单守门端口，fail closed）。
+    if (current.manualReviewReason) {
+      return done('other-checkpoint-open', false, false, `人工评审待办（${current.manualReviewReason}）`);
+    }
+    if (this.completionGuard) {
+      let guard: MissionCompletionGuardResult;
+      try {
+        guard = this.completionGuard(current);
+      } catch (error) {
+        guard = {
+          ok: false,
+          code: 'requirement-gate-not-passed',
+          detail: `守门判定出错：${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+      if (!guard.ok) {
+        return done('other-checkpoint-open', false, false, guard.detail);
+      }
+    }
+    // ⑤ 冷却：读路径高频，下面要真跑 git —— 冷却期内不重跑（与血统重评共用同一本节流账）。
+    const now = this.now();
+    const last = this.lineageReevaluationAt.get(missionId);
+    if (isLineageReevaluationThrottled(now, last, this.lineageReevaluationCooldownMs)) {
+      return done(
+        'throttled',
+        false,
+        false,
+        `冷却期内（${now - (last ?? now)}ms < ${this.lineageReevaluationCooldownMs}ms）`
+      );
+    }
+    this.rememberLineageReevaluation(missionId, now);
+    // ⑥ 血统门：名下别的交付越线 / 判不了 ⇒ 不翻案（收编证据不是「救越线」的道）；守门缺席 ⇒ 不判。
+    const judged = this.evaluateDeliveryLineageWithAssetLanding(current);
+    const verdict = judged.verdict;
+    if (!verdict) {
+      return done('no-lineage-guard', false, true, '本进程没有交付血统守门（判不了就不判）');
+    }
+    if (verdict.violations.length > 0) {
+      return done('still-off-master', false, true, verdict.violations.map(describeLineageViolation).join('；'));
+    }
+    if (verdict.skipped.length > 0) {
+      return done('probe-unknown', false, true, verdict.skipped.join('；'));
+    }
+    // ⑦ 收编证据：与 R7 第四桶同一个读口（账本回执，含 reviewOverride 附加键）+ 同一台复核探针。
+    const reader = this.deliveryMergeReceiptReader ?? getMissionDeliveryMergeReceiptReader();
+    const adoption = decideAdoptionEvidence({
+      receipts: reader ? readMissionDeliveryMergeReceiptsSafe(reader, missionId) : null,
+      probe: getMissionMergeCommitProbe(),
+      triggerTaskId: cancel.taskId,
+    });
+    if (!adoption.triggerCovered) {
+      return done('no-adoption-evidence', false, true, adoption.detail);
+    }
+    // ⑧ 其它未过检查点：唯一豁免 = 已被收编证据覆盖的那些任务自身的失败检查点（文案对齐
+    //    noteMissionTaskFailure：`角色任务 <id> 失败：…`）—— 那正是本次收编要收掉的疑点；
+    //    其余挡门标记（需求门 / 基础设施 / 零改动 / 别的角色任务失败 / 转人工）照旧挡，一条不绕。
+    const adoptedTaskIds = new Set(adoption.evidence.map((item) => item.taskId));
+    for (const checkpoint of checkpoints) {
+      const note = checkpoint.note.trim();
+      if (note.length === 0) continue;
+      const failedTaskId = /^角色任务 (\S+) 失败：/.exec(note)?.[1] ?? null;
+      if (failedTaskId !== null && adoptedTaskIds.has(failedTaskId)) continue;
+      const blocking = findBlockingCheckpointNote([{ at: 0, note }]);
+      if (blocking) {
+        return done('other-checkpoint-open', false, true, `${blocking.label}：${blocking.note}`);
+      }
+    }
+    // 全过 ⇒ 先受控复活（cancelled → pending：终态拒追加检查点，收编证据只有在非终态窗口才写得上）
+    //   → 留痕（证据 + 合并提交，可复算）→ 收割收尾（pending → done，相位机再兜一道）。
+    const revived = this.finish(
+      this.commit(missionId, [{ type: 'revive' }]),
+      undefined,
+      'mission.reopen',
+      missionId
+    );
+    if (revived?.phase !== 'pending') {
+      return done('close-rejected', false, true, '受控复活被相位机拒绝（cancelled → pending 未落地，相位原样不动）');
+    }
+    const adopted = describeAdoptionEvidence(adoption.evidence);
+    const checkpointed = this.checkpointMission(
+      missionId,
+      `收编转正（触发时机：${trigger}）：task-failed 连坐的墓碑经复核翻案 —— ${adoption.detail}` +
+        `（${adopted}），受控复活 cancelled → pending，随后按收割收尾关单（pending → done：` +
+        '交付已并回基线血统，复核已由父会话经 review_override 完成）'
+    );
+    if (!checkpointed) {
+      // 检查点没记上 ⇒ 不关单（账要带得上痕迹才算收）：回落墓碑，不留半截 pending。
+      this.finish(this.commit(missionId, [{ type: 'cancel' }]), undefined, 'mission.cancel', missionId);
+      return done('close-rejected', false, true, '收编转正的检查点未能写入（相位回落 cancelled，证据在案）');
+    }
+    const closed = this.finish(
+      // 已并回基线血统的交付数 = 经复核探针判图可达的收编证据条数（显式喂事实，fail-closed）。
+      this.commit(missionId, [{ type: 'harvest-complete', mergedDeliveryCount: adoption.evidence.length }]),
+      undefined,
+      'mission.harvest',
+      missionId
+    );
+    if (closed?.phase === 'done') {
+      return done('adopted-reinstated', true, true, adoption.detail);
+    }
+    // 收割收尾被拒（父聚合门 / 竞态）：不留半截 pending —— 留痕 + 回落 cancelled 墓碑；收编证据仍在案，
+    //   门过了下一次读面再翻。
+    this.checkpointMission(
+      missionId,
+      `收编转正未能关单（触发时机：${trigger}）：收割收尾被拒，回落 cancelled 墓碑；收编证据在案（${adopted}）`
+    );
+    this.finish(this.commit(missionId, [{ type: 'cancel' }]), undefined, 'mission.cancel', missionId);
+    return done('close-rejected', false, true, '收割收尾被拒（相位回落 cancelled，收编证据在案）');
   }
 
   /**
