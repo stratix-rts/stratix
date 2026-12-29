@@ -168,6 +168,14 @@ import {
 } from './service/extra-repo-audit';
 import { createHealthRoutes } from './service/health-routes';
 import { createProcessTree } from './service/process-tree';
+// 停机事故件的配置接线（@since task_1798511292814_76）。
+// why 排在这两行之间（不在字母序位）：本组 import 存量乱序（`work-routes` 提前），
+//   新 import 若排在它后面会多引一条同款 import/order 存量红 ⇒ 插在这两行之间 = 零新增红，
+//   且不去动那几条与本单无关的 import（最小变更）。
+import {
+  resolveShutdownIncidentConfig,
+  type ShutdownIncidentConfig,
+} from './service/shutdown-incident-config';
 import { createWorkRoutes } from './service/work-routes';
 import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
 import { createLogNoiseGate } from './service/log-noise';
@@ -227,6 +235,13 @@ export interface GatewayServiceOptions {
   bindAddress?: string;
   /** 数据目录 (默认 './stratix-data') */
   dataDir?: string;
+  /**
+   * 停机事故件的配置面（@since task_1798511292814_76）—— 心跳窗口 / 过期阈值 / 总开关。
+   *
+   * 缺省 = 走环境变量后备（`STRATIX_HEARTBEAT_INTERVAL_MS` / `STRATIX_SHUTDOWN_STALE_AFTER_MS` /
+   *   `STRATIX_SHUTDOWN_INCIDENT`），再缺省 = 装（心跳 30 秒一拍 / 过期阈值 90 秒）。
+   */
+  shutdownIncident?: ShutdownIncidentConfig;
   /** 运行模式 */
   mode?: 'standalone' | 'embedded';
   /**
@@ -728,6 +743,13 @@ export async function startGatewayService(
     env: process.env,
     logger: (line) => console.log(line),
   });
+  // 停机事故件的配置接线（@since task_1798511292814_76）：显式入参优先，环境变量后备，
+  //   解析不出值 ⇒ 一个键都不传 ⇒ boot 走缺省（心跳 30 秒一拍 / 过期阈值 90 秒）。
+  const shutdownIncident = resolveShutdownIncidentConfig({
+    config: options.shutdownIncident,
+    env: process.env,
+    logger: (line) => console.log(line),
+  });
 
   const booted = ((): BootedStratixService => {
     try {
@@ -794,6 +816,8 @@ export async function startGatewayService(
         ...(retainedWorkspaceReclaim ? { retainedWorkspaceReclaim } : {}),
         // 失联探测的调度参数（缺省 = 不传 ⇒ boot 不起探测器，行为逐字不变）。
         ...(lostContactProbe ? { lostContactProbe } : {}),
+        // 停机事故件的调度参数（缺省 = 不传 ⇒ boot 走缺省：心跳 30 秒一拍 / 过期阈值 90 秒）。
+        ...(shutdownIncident ? { shutdownIncident } : {}),
         // 会话结束残留必达（task_1797909300380_12）：升级链投递口穿进 boot ——
         //   用上面同一个 escalationChain 实例 ⇒ 清单/回执与既有升级面共用一份台账，
         //   GET /api/escalation-chain/deliveries 读口原样可查（不另造第二份真相）。
