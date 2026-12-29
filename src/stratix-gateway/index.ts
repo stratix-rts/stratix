@@ -1321,6 +1321,12 @@ export async function startGatewayService(
       missionId: string,
       reevaluateOptions: { readonly trigger?: string }
     ) => service.mission.reevaluateDeliveryLineage(missionId, reevaluateOptions),
+    // 收编转正口（@since task_1798573317412_3）：task-failed 连坐的墓碑，交付经 review_override 收编且
+    //   合并提交图可达 ⇒ 同一个 core mission manager 受控推进 cancelled → pending → done。
+    reevaluateCancelledAdoption: (
+      missionId: string,
+      reevaluateOptions: { readonly trigger?: string }
+    ) => service.mission.reevaluateCancelledAdoption(missionId, reevaluateOptions),
   };
   // 聚合放行结算口（@since task_1797656063636_3）：decompose 拆出的**无角色任务的父单**，
   //   聚合门全绿（aggregation.allowed=true 且无挡门子单）时在读路径（stratix_mission_status）

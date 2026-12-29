@@ -155,7 +155,7 @@ import {
   type MissionLineageReevaluationResult,
 } from '../../../core/mission';
 // 血统门 SPEC 放行道的探针类型（core 只认结论，本文件只接探针供给 —— 分层见 lineage.ts 文件头）。
-import type { MissionLineageProbe, MissionPatchIdProbe } from '../../../core/mission';
+import type { MissionDeliveryMergeReceipt, MissionLineageProbe, MissionPatchIdProbe } from '../../../core/mission';
 // ★ worldStore：本模块顶层的放行道登记读的是**本进程的世界态单例**（生产 gateway 与 service
 //   同进程 ⇒ 就是 service 那份；stdio 独立进程 ⇒ 它自己的单例）。与 context.ts 的缺省同源。
 import { worldStore } from '../../../core/store';
@@ -1830,17 +1830,18 @@ const LINEAGE_REEVALUATION_TRIGGER = 'stratix_mission_status 读面（血统惰�
  *   不登记 ⇒ 读口缺席 ⇒ decideMergeReceiptFallback 一律按「读不到账」处理 ⇒ 生产行为与旧版逐字一致
  *   （真机四连的断点原样保留）。本函数就是那个「网关侧在重评前登记」。
  *
- * what（候选口径与 reevaluateLineageOnStatusRead 同一份）：板上有待复核（awaiting_review）候选 ⇒
- *   await 读两本账（合并台账：任务 id ↔ 并回提交；归属台账：任务 id → 编组 id）
+ * what（候选口径与 reevaluateLineageOnStatusRead 同一份）：板上有待复核（awaiting_review）候选，
+ *   或有**收编转正候选**（cancelled 墓碑 · @since task_1798573317412_3：同一个读口连 reviewOverride 附加键
+ *   一起供给 core 的收编证据桶）⇒ await 读两本账（合并台账：任务 id ↔ 并回提交；归属台账：任务 id → 编组 id）
  *   → core 的 indexDeliveryMergeReceiptsByMission 拼装（归属规则只有 core 那一份，网关不抄）
- *   → 登记一个**同步**读口（闭包持这次读到的快照；下一次有待复核候选的看板调用重读重登记）。
+ *   → 登记一个**同步**读口（闭包持这次读到的快照；下一次有候选的看板调用重读重登记）。
  *
  * fail closed（读口是端口 —— 给什么都要能自证）：
  *   - 没有 dataDir（stdio 等宿主）/ 任一本账 degraded（读不动 / 整档没有一行有效 —— 含整档都是没并成的账，
  *     这是账本读口自己的口径：账本坏了要人来看，不冒充「没并过」）/ 读账抛错 ⇒ 读口回 null
  *     （**读不到账** ≠ 没有账，不猜）；
  *   - 账 missing（还没并过账 / 没记过归属）⇒ 按空集拼装 ⇒ 读口回空（查了、这条编组名下没有）；
- *   - 无待复核候选 / 宿主没挂重评口 ⇒ 不读盘、登记处原样不动（读路径不许变成 IO 热点）。
+ *   - 无待复核 / 收编转正候选 / 宿主没挂重评口 ⇒ 不读盘、登记处原样不动（读路径不许变成 IO 热点）。
  *
  * why 有候选就重读重登记、不缓存到底：合并台账是 append-only 滚动的（stratix_delivery_merge 每并回
  *   一笔就追加一行）—— 缓存「第一次看板时的账」会把后并回的交付挡在外面；两本账各 ≤ 500 / 2000 行、
@@ -1855,9 +1856,10 @@ async function installMergeReceiptReaderOnStatusRead(
   if (!host.missionLineageReevaluator) return;
   // 候选口径与 reevaluateLineageOnStatusRead 同款：单条模式只看被点名的那条，列模式看全板。
   const candidates = missionId ? missions.filter((mission) => mission.id === missionId) : missions;
-  if (!candidates.some((mission) => mission.phase === 'awaiting_review')) return;
+  if (!candidates.some((mission) => mission.phase === 'awaiting_review' || mission.phase === 'cancelled')) return;
   const dataDir = host.dataDir;
   if (!dataDir) {
+    lastMergeReceiptIndex = null;
     setMissionDeliveryMergeReceiptReader(() => null);
     return;
   }
@@ -1868,6 +1870,7 @@ async function installMergeReceiptReaderOnStatusRead(
     ]);
     // 任一本账读不动 ⇒ 整路按「读不到账」处理：回执读得到但归属读不到，同样证不了「这条编组名下有没有」。
     if (mergeLedger.state === 'degraded' || bindings.state === 'degraded') {
+      lastMergeReceiptIndex = null;
       setMissionDeliveryMergeReceiptReader(() => null);
       return;
     }
@@ -1875,12 +1878,28 @@ async function installMergeReceiptReaderOnStatusRead(
       [...mergeLedger.records.values()],
       bindings.bindings
     );
+    lastMergeReceiptIndex = index;
     setMissionDeliveryMergeReceiptReader((id) => index.get(id) ?? []);
   } catch {
     // 读账炸了 ⇒ 读口回 null（读不到账，fail closed）；读面不许因为接线失败而失败 —— 看板照常出。
+    lastMergeReceiptIndex = null;
     setMissionDeliveryMergeReceiptReader(() => null);
   }
 }
+
+/**
+ * 最近一次读面拼装的回执索引（编组 id → 名下回执；与登记的读口**同一份快照**）——
+ * 只给收编转正做**零 IO 预滤**：名下账本里一条带 reviewOverride 的回执都没有的墓碑，core 必判
+ * `no-adoption-evidence`，读面就不必为它花一次探针预算。
+ *
+ * why 要预滤：墓碑是名册里最常见的一类相位（最多 100 条），不预滤时列模式按 createdAt 倒序每次都是
+ *   **同一批前 8 条**吃掉探针预算 ⇒ 更早的、真被收编的墓碑永远轮不到（饿死）。预滤后候选 = 名下有
+ *   override 回执的墓碑（极少数），预算才轮得动。
+ * why 预滤不改结局（只省预算）：索引为 null（无 dataDir / degraded / 读账炸）⇒ 读口也回 null ⇒ core 判
+ *   「读不到账」；索引里没有 override 回执 ⇒ core 判「查了没有」—— 两种情形 core 都不放行，跳过它们零损失；
+ *   而预滤放行的一条 core 仍独立判图可达（fail closed 不变）。
+ */
+let lastMergeReceiptIndex: ReadonlyMap<string, readonly MissionDeliveryMergeReceipt[]> | null = null;
 
 function reevaluateLineageOnStatusRead(
   host: McpHost,
@@ -1894,9 +1913,9 @@ function reevaluateLineageOnStatusRead(
   const ordered = missionId
     ? missions.filter((mission) => mission.id === missionId)
     : [...missions].sort((a, b) => b.createdAt - a.createdAt);
-  let evaluated = 0;
+  const budget = { evaluated: 0 };
   for (const mission of ordered) {
-    if (evaluated >= MAX_LINEAGE_REEVALUATIONS_PER_STATUS_CALL) break;
+    if (budget.evaluated >= MAX_LINEAGE_REEVALUATIONS_PER_STATUS_CALL) break;
     if (mission.phase !== 'awaiting_review') continue;
     let outcome: MissionLineageReevaluationResult;
     try {
@@ -1906,9 +1925,55 @@ function reevaluateLineageOnStatusRead(
       continue;
     }
     outcomes.set(mission.id, outcome);
-    if (outcome.evaluated) evaluated += 1;
+    if (outcome.evaluated) budget.evaluated += 1;
   }
+  // 收编转正（@since task_1798573317412_3）：与血统重评**同一个探针预算**（budget 在两类之间传递）。
+  reevaluateCancelledAdoptionOnStatusRead(host, missions, missionId, outcomes, budget);
   return outcomes;
+}
+
+/** 收编转正的触发时机留痕串（写进转正那次的检查点）。 */
+const ADOPTION_REINSTATEMENT_TRIGGER = 'stratix_mission_status 读面（收编转正）';
+
+/**
+ * **收编转正**的读面惰性接线（@since task_1798573317412_3）：给 cancelled 墓碑跑 core 的
+ * `reevaluateCancelledAdoption` —— task-failed 连坐 + 交付经 review_override 收编且合并提交图可达
+ * ⇒ 受控推进 cancelled → pending → done（判据、门序与留痕全在 core，工具层只挑时机）。
+ *
+ * why 挑读状态这一刻：与血统重评同一条理由 —— 合并提交**推上远端**之后探针结论才翻，推完之后第一个
+ *   可观测动作就是父会话查状态。条数上限与血统重评**共用同一个预算**（同一轮看板里两类惰性判定
+ *   加起来不超过 N 条探针）：读路径不许变成 IO 热点。
+ * 老宿主只挂了 reevaluateDeliveryLineage（没有这一口）⇒ 整路缺席，行为与此前逐字一致。
+ */
+function reevaluateCancelledAdoptionOnStatusRead(
+  host: McpHost,
+  missions: readonly MissionView[],
+  missionId: string | null,
+  lineageOutcomes: Map<string, MissionLineageReevaluationResult>,
+  budget: { evaluated: number }
+): void {
+  const port = host.missionLineageReevaluator?.reevaluateCancelledAdoption;
+  if (!port) return;
+  const ordered = missionId
+    ? missions.filter((mission) => mission.id === missionId)
+    : [...missions].sort((a, b) => b.createdAt - a.createdAt);
+  for (const mission of ordered) {
+    if (budget.evaluated >= MAX_LINEAGE_REEVALUATIONS_PER_STATUS_CALL) break;
+    if (mission.phase !== 'cancelled') continue;
+    // 零 IO 预滤（见 lastMergeReceiptIndex）：名下没有 override 回执的墓碑不花探针预算（core 必判无证据）。
+    const receipts = lastMergeReceiptIndex?.get(mission.id) ?? [];
+    if (!receipts.some((receipt) => receipt.reviewOverride !== undefined)) continue;
+    let outcome: MissionLineageReevaluationResult;
+    try {
+      outcome = port(mission.id, { trigger: ADOPTION_REINSTATEMENT_TRIGGER });
+    } catch {
+      // 转正炸了 ⇒ 跳过这一条（读面不许因为转正失败而失败 —— 看板照常出）。
+      continue;
+    }
+    if (outcome.evaluated) budget.evaluated += 1;
+    // 同一条编组任务上血统重评已报了结局 ⇒ 不覆盖（它只在待复核相位上跑，与墓碑互斥；这里是防御）。
+    if (!lineageOutcomes.has(mission.id)) lineageOutcomes.set(mission.id, outcome);
+  }
 }
 
 /**
@@ -2034,9 +2099,10 @@ export const missionStatusTool: ToolSpec = {
     '何时不用：查单个角色的任务 —— 用 stratix_task_status；查全场忙闲 —— 用 stratix_world_snapshot。',
     '边界：只读 —— 例外之一是**血统惰性重评**（@since mission_1797347877314_48，触发时机 = 本次查询读状态之前）：待复核态里「唯一未过检查点是交付不在 master 血统」的编组任务，会在这次查询里重新问一遍血统；已并回 master 就受控关单（等价一次 stratix_mission_complete，检查点留痕）。其它门没过（需求门 / 人工评审）或血统仍未并回 ⇒ 行为完全不变。',
     '边界补记（@since task_1797656063636_3）：第二个例外是**聚合放行** —— decompose 拆出的无角色任务父单（带 decomposition 记录、名下没有角色任务），聚合门全绿（无挡门子单）时在这次查询里受控推进 running → awaiting_review（走的与角色任务完成回报是同一个 core settleMission 通路）；关单仍只认显式 stratix_mission_complete。有挡门子单 / 相位不在 running ⇒ 行为完全不变。',
-    '边界补记（@since task_1798364400389_41）：第三个例外是**纯报告豁免交付的并回重评**（m30-R2）—— 待复核态里名下交付逐条「已并回」（纯报告按豁免判、代码型问血统探针、外部归宿按落点放行）且 core 血统门预判无越线时，在这次查询里受控关单（awaiting_review → done，与 stratix_mission_complete 同一条命令通路，检查点留痕）。名下仍有未并回的非报告交付（含附加仓 / core 守门点名）⇒ **不提交关单**，只落一条「纯报告豁免交付并回重评未关单」检查点点名未并回交付（任务 id ↔ commit）；同类裁决已留痕则不重复写（清单增减 / 判决翻转才写新的一条）。除这三处例外，本工具零写入。',
+    '边界补记（@since task_1798364400389_41）：第三个例外是**纯报告豁免交付的并回重评**（m30-R2）—— 待复核态里名下交付逐条「已并回」（纯报告按豁免判、代码型问血统探针、外部归宿按落点放行）且 core 血统门预判无越线时，在这次查询里受控关单（awaiting_review → done，与 stratix_mission_complete 同一条命令通路，检查点留痕）。名下仍有未并回的非报告交付（含附加仓 / core 守门点名）⇒ **不提交关单**，只落一条「纯报告豁免交付并回重评未关单」检查点点名未并回交付（任务 id ↔ commit）；同类裁决已留痕则不重复写（清单增减 / 判决翻转才写新的一条）。除这几处例外（含下一条的收编转正），本工具零写入。',
     'R4 起两处口径：① 自动关单的前提是「编组任务名下**全部角色任务已结算**」—— 名下还有活儿在跑就不关单；② 单条模式的回执带 lineage_reevaluation（重评结局码）—— 证据不足（分支未合并 / push 未知）时如实报中间态，相位仍是 awaiting_review（不新造相位）。',
     '边界补记（@since task_1798562094611_11 · R7）：血统重评的第四路证据是**收割回执** —— 守门零证据（内存台账重启失忆 / 任务离场）时追查 delivery-merges-audit.jsonl 的 merged 回执，合并提交经复核探针判基线图可达才算证据（账 + 图双证）；本次查询在重评前读两本账登记读口（无待复核候选不读盘），账本 missing / 读不到一律按「查了没有 / 读不到账」处理、不关单。回执不救越线、不绕其它门；回执也没有 ⇒ 仍报 no-auditable-merge-evidence。',
+    '边界补记（@since task_1798573317412_3）：第四个例外是**收编转正** —— task-failed 连坐停在 cancelled 的编组，取消审计链点名的触发任务经 review_override 收编（delivery-merges-audit 台账行带 reviewOverride）且合并提交经复核探针判图可达 ⇒ 在这次查询里受控推进 cancelled → pending → done（复用相位机既有 revive / harvest-complete 两条边；检查点留痕「任务 id ↔ 合并提交 ↔ 复核人 ↔ 理由」，取消审计链原样保留）。人工放弃 / 叫停的单、无收编证据 / 提交不可达 / 有其它未过检查点 ⇒ 相位原样不动，回执 lineage_reevaluation 如实报结局码。待复核与墓碑两类候选共用同一份读口与探针预算。',
     '列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
     '相位词表：draft / pending / confirmed（含 token 超阈值的显式等待确认）/ running / awaiting_review（待复核；manual_review_required=true 时为自动重派超限人工评审）/ done / cancelled。',
     '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
@@ -2220,7 +2286,9 @@ export const missionStatusTool: ToolSpec = {
             //   时不关单，这里报出重评结局码（沿用 core 的既有取值，不新造相位），
             //   调用方据此知道「还差一次合并」而不是「这条单没人管」。
             //   取值见 core/mission/reevaluation.ts 的 MissionLineageReevaluationCode；
-            //   本轮没跑重评（无重评口 / 相位不是待复核）⇒ 不出现这个键（缺省即无键）。
+            //   本轮没跑重评（无重评口 / 相位既不是待复核也不是 cancelled 墓碑）⇒ 不出现这个键（缺省即无键）。
+            //   @since task_1798573317412_3：cancelled 墓碑上跑的是**收编转正**，结局码沿用同一份词表
+            //   （adopted-reinstated / not-task-failed-cancel / no-adoption-evidence …），closed=true ⇒ 相位已是 done。
             ...(lineageOutcome
               ? {
                   lineage_reevaluation: {

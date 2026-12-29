@@ -300,6 +300,55 @@ R5 的「判不了 ≠ 判过」是对的 —— 缺的是**第二条持久的�
   （读面接线：临时 dataDir 两本账 + 真工具面 —— 读一次即关单 / 账本 missing / 提交不在基线图 / 归属拼不出 /
   degraded / 无候选不读盘）。
 
+**R8 增补（@since task_1798573317412_3 · mission_1798494485314_30 实证：收编转正 —— reviewOverride 作为第五路证据，task-failed 连坐的墓碑受控转正）**：
+
+**事故（2026-12-30，mission_1798494485314_30）**：交付 task_1798495653766_22（qwen 车道探针报告）因**环境性假红**
+`verification_failed` 判死 ⇒ task-failed 连坐把编组打成 `cancelled`（唯一一条检查点：`取消（cancelled）：来源=task-failed；…任务=task_1798495653766_22`）。
+父会话经 `stratix_delivery_merge` 的 review_override 假红裁决通道复核 diff 后并回 master（merge_commit `13c61a9f`，
+`origin/master` `862d772f` 可达），`delivery-merges-audit.jsonl` 台账行带 `reviewOverride` 附加键。但
+`appendMissionCheckpoint` 对终态拒写 ⇒ 收编证据连检查点都留不下；R3–R7 的血统重评只认 `awaiting_review`
+⇒ **账本说收编、板上永远墓碑**（相位与账本打架，与 withdraw-confirm「先留痕后迁移」要根治的形状同病）。
+
+**口径（判据变更落档：转正 = 复用两条既有边，不加相位词、不加相位机动作）**：
+
+- **落点是既有终态 `done` + 检查点留痕**，不新增「收编终态标注」：`done` 的语义本就是「复核后落地」，而 review_override
+  本身就是一次比 `stratix_mission_complete` 更强的显式复核（复核人 / 抽查范围 / 理由随台账行留痕）。
+  新相位词 / 新字段要动 task-engine 词表与世界态 schema，所有读面都得学一个新词 —— 不做。
+- **路径**：`cancelled →(revive) pending →(harvest-complete) done`。`revive` 是相位机早已给 cancelled 开的受控出口
+  （「done 仍不可逆」「其余字段与原检查点保留」）；`harvest-complete` 是「交付已并回基线血统 ⇒ 直接关单」。
+  「终态一个字不改」守的是**终态不回活态**与 **done 不可逆** —— 两条都不破；取消审计链原样保留（只追加不改写）。
+- **为什么经过 pending**：终态拒追加检查点，收编证据只有在非终态窗口才写得上。次序铁律：**先 revive → 写检查点 →
+  harvest-complete**；harvest-complete 被拒（父聚合门 / 竞态）⇒ 写「收编转正未能关单」留痕并回落 cancelled 墓碑，
+  不留半截 pending（证据在案，门过了下一次读面再翻）。
+- **收编证据 = 第五个证据桶**（判据 `src/core/mission/reevaluation.ts` 的 `decideAdoptionEvidence`）：账本行带
+  `reviewOverride`（形状完整：复核人 / 抽查范围 / 理由 / 被强开的失败码）**且**合并提交经 `getMissionMergeCommitProbe`
+  判图可达（与 R7 第四桶同一台探针、同一本账、同一条「账 + 图可达」双证纪律）。回执单独不算证据；
+  半截留痕按「没有这个键」；探针缺席 / 提交不可达 ⇒ 不构成证据（fail closed）。
+- **只翻 task-failed 连坐的墓碑，且证据必须覆盖取消审计链点名的那条触发任务**：人工放弃（mission-cancel）/ 叫停
+  （mission-halt）是人的显式决定，读路径不替人翻案；名下**别的**任务被收编解释不了这座墓碑（与 harvestMission
+  「唯一豁免 = 触发任务自身的失败检查点」同一形状）。读侧解析住 core（`parseMissionCancelAuditNote`，与写侧
+  task-engine `missionCancelAuditNote` 逐字同构；任务段锚句尾，原因里的 `；` / `任务=` 不干扰）。
+- **其它门一律照旧、一条不绕**：结算门（名下全部已结算）/ 人工评审待办 / 需求门守门（fail closed）/ 血统门
+  （守门越线 ⇒ `still-off-master`，判不了 ⇒ `probe-unknown`，守门缺席 ⇒ 不判）/ 其它未过检查点（需求门 / 别的角色任务失败 /
+  基础设施 / 零改动 / 转人工）/ 读路径冷却（与 R3 共用同一本节流账）。
+- **R5「内容级等价不得单独作为通过依据」不破坏**：review_override 不是内容级等价，是父会话的显式裁决；且同样只作
+  补充信号 —— 必须锚定到图可达的合并提交上才够格进放行判据。
+- **读口**：`stratix_mission_status` 读面上，待复核候选与 cancelled 候选共用同一个同步回执读口（`installMergeReceiptReaderOnStatusRead`
+  的候选口径扩到 cancelled；台账读口 `readDeliveryMergeLedger` 把 `reviewOverride` 附加键原样暴露）与同一份探针预算
+  （一次看板最多 8 条）。读面对墓碑先做**零 IO 预滤**：名下账本里一条带 reviewOverride 的回执都没有的墓碑不进判定
+  （core 对它必判 `no-adoption-evidence`；不预滤则列模式里同一批最新墓碑每次吃掉预算，更早的真收编墓碑永远轮不到）。回执 `lineage_reevaluation` 报结局码：`adopted-reinstated`（closed=true，相位已是 done）/
+  `not-cancelled` / `not-task-failed-cancel` / `no-adoption-evidence`（detail 写明哪一态）/ 其它沿用既有码。
+- **留痕**：转正那次的检查点写「收编转正（触发时机：…）：task-failed 连坐的墓碑经复核翻案 —— …（任务 X 经 review_override
+  收编并回（合并提交 Y；复核人=…；抽查范围=…；理由=…；强开的失败码=verification_failed）），受控复活 cancelled → pending，
+  随后按收割收尾关单（pending → done）」—— 锚点是合并提交，事后 `git merge-base --is-ancestor <mergeCommit> <基线>` 可复算。
+- **落点**：判据 `src/core/mission/reevaluation.ts`（`parseMissionCancelAuditNote` / `decideAdoptionEvidence` / `describeAdoptionEvidence`）；
+  回执形状 `src/core/mission/merge-receipts.ts`（`reviewOverride?` 可选键，归一化只在合格时带上）；接线
+  `src/core/mission/manager.ts` 的 `reevaluateCancelledAdoption`；读面 `src/stratix-gateway/mcp/tools/mission.ts` 的
+  `reevaluateCancelledAdoptionOnStatusRead`。测试钉：`src/core/mission/__tests__/mission-cancelled-adoption.test.ts`（判据表 + manager 八道门 +
+  回落墓碑）与 `src/stratix-gateway/mcp/__tests__/mission-cancelled-adoption.test.ts`（真 dataDir 账本夹具：读口暴露键 / 读一次即转正 /
+  提交不可达与人工放弃 fail closed）。
+- **已知边界（如实记）**：任务离开世界态后、连坐之后才失败的兄弟任务没有检查点可查 —— 与 R7 同一条失忆边界，本单不扩。
+
 ## docs 线承接：target_repo=docs 的受理、归属与合并落点（task_1798418256307_41）
 
 派单面 `target_repo` 的第三值 `docs`（词表单源 `src/core/dispatch/target-repo.ts`；派单脚本
