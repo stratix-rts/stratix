@@ -80,7 +80,10 @@ import { createNodeTaskResultService } from '../app/services/task-result-node';
 //   外链账本里的 PR URL 折进 get/wait 的已投影信封 —— 组合根接线，账本没挂 = 恒等装饰。
 import { decorateTaskResultServiceWithLinks } from './mcp/tools/task-links';
 import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
-import { probeBranchAvailability } from '../app/services/task-workspace-lifecycle-node';
+import {
+  probeBranchAvailability,
+  readTaskWorkspaceRegistry,
+} from '../app/services/task-workspace-lifecycle-node';
 import { createTeamPlanService } from '../app/services/team-plan';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
 import { createTeamPreviewService } from '../app/services/team-preview-service';
@@ -1282,6 +1285,11 @@ export async function startGatewayService(
     //   主仓兄弟目录 stratix-docs → 主仓下子目录），每次调用现探（不缓存，目录 / env 可在两次调用之间变）。
     //   解析不中 ⇒ null ⇒ 文档线交付不并回 master（幂等识别 / 明确拒收，见 delivery-merge-node 文件头 10）。
     docsCwd: () => resolveDocsLinePath({ repoRoots: [booted.resolveDispatchRoot()] }),
+    resolveBranchWorktree: async (input: { readonly branch: string }) => {
+      const entries = await readTaskWorkspaceRegistry(dataDir);
+      const hit = entries.find((entry) => entry.branch === input.branch && entry.state === 'active');
+      return hit ? hit.directory : null;
+    },
   });
   // 端口窄口：host.mergeDelivery 只要「给分支与基线 → 回执」，node 的 isMerged 读口不进 host
   //   （那是 stratix_unmerged_deliveries 既有探针的职责 —— 血统判定只有一份）。

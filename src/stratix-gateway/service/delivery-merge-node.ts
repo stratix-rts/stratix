@@ -81,9 +81,14 @@
  *   + 交付线声明优先（target_repo 声明赢过 git 事实探测，冲突留痕）
  * @since task_1798569526236_40 · reviewOverride 留痕上下文（review_override 强开资格门的复核证据随入参带下；
  *   落盘侧守卫不因它放宽、合并动作一字不变，只在真跑 git merge 的那一刻留一行进程日志）
+ * @since task_1798577558521_1 · 分支引用缺席窄门（合并根里没有 refs/heads/<branch> 且交付 worktree
+ *   是自含 git 仓 ⇒ 先拒绝并带搬 ref 指引，不再让 git merge 撞 "not something we can merge" 甩通用死因；
+ *   回执 errorCode='branch_ref_not_in_merge_root' 供工具层透传 error_code）
  */
 
 import { spawnSync } from 'child_process';
+import fs from 'fs';
+import path from 'path';
 
 import {
   DELIVERY_LINEAGE_MASTER_REF,
@@ -93,6 +98,7 @@ import {
   isTargetRepoValue,
   type TargetRepo,
 } from '../../core/dispatch/target-repo';
+import { probeWorktreeGitDirForm } from '../../app/services/task-workspace-lifecycle-node';
 
 /** 一次 git 探测 / 动作的落法：没跑成 = status null（不猜）。 */
 export interface GitProbeResult {
@@ -103,6 +109,9 @@ export interface GitProbeResult {
 
 /** 合并动作的五态结局（工具层按它映射回执 / 错误信封）。 */
 export type DeliveryMergeOutcome = 'merged' | 'already_merged' | 'dirty_tree' | 'failed' | 'superseded';
+
+/** 结构化死因码（@since task_1798577558521_1；只给机器认得出的窄门死因，git 通用失败不给码）。 */
+export const DELIVERY_MERGE_ERROR_BRANCH_REF_NOT_IN_MERGE_ROOT = 'branch_ref_not_in_merge_root';
 
 /** 合并回执：成功与失败同一形状（失败带死因摘要与现场目录）。 */
 export interface DeliveryMergeReceipt {
@@ -117,6 +126,13 @@ export interface DeliveryMergeReceipt {
   readonly detail: string | null;
   /** 现场目录（dirty_tree / failed 且 git 还活着时给；供人工接手）。 */
   readonly scene: string | null;
+  /**
+   * 结构化死因码（可选，@since task_1798577558521_1）—— 只有「窄门判出来的、调用方可机读处置」
+   * 的失败才给码（当前唯一取值 = {@link DELIVERY_MERGE_ERROR_BRANCH_REF_NOT_IN_MERGE_ROOT}）；
+   * git 自身报出来的通用失败不带码（形状与引入前逐字一致）。工具层只透传（error_code 进
+   * illegal_transition 的 details），不据码改任何裁决 —— 裁决（搬 ref / 人工并回）永远在人。
+   */
+  readonly errorCode?: string;
 }
 
 /** 合并入参：分支 + 基线 +（可选）交付头提交 +（可选）派单面目标仓声明。 */
@@ -198,6 +214,16 @@ export interface MergeDeliveryNodeOptions {
    * 优先级：`input.targetRepo` > `declaredTargetRepo(input)` > 无声明（照 git 事实探测）。
    */
   readonly declaredTargetRepo?: ((input: MergeDeliveryInput) => TargetRepo | null | undefined) | null;
+  /**
+   * **交付分支工作区解析钩子**（可选，@since task_1798577558521_1）—— 合并根里没有该分支引用时
+   * （窄门），从这里取**这条任务自己的 worktree 目录**（优先级：显式入参 > 钩子 > 探测缺省）。
+   * 组合根接线登记处读口按 branch 找 active 条目；查不到 / 判不了 ⇒ null（窄门降级为既有
+   * "not something we can merge" 通用死因，不猜）。
+   */
+  readonly resolveBranchWorktree?: ((input: {
+    readonly branch: string;
+    readonly baseCommit: string;
+  }) => string | null | Promise<string | null>) | null;
   /** 子进程超时毫秒；缺省 15000。 */
   readonly timeoutMs?: number;
   /** 测试注入口；缺省 child_process.spawnSync。 */
@@ -508,6 +534,52 @@ function probeGateZeroIdempotent(
 }
 
 /**
+ * 分支引用在合并根里的**三态**读数（@since task_1798577558521_1）：
+ *   0 = 引用在（正路，继续走 merge）/ 1 = 引用不在（`--verify --quiet` 的退出码口径）/
+ *   其它（含探针崩了）= 判不了。**只认 status===1 为「不在」** —— status null（git 不在 /
+ *   仓不可读）与其它退出码一律「判不了」，不猜（与 mergeBaseVerdict 同款纪律）。
+ * 为什么不直接信 git merge 的报错：引用缺席时 git merge 甩的是
+ *   "not something we can merge" 通用死因（细节里也不说引用在哪），调用方没法机读处置 ——
+ *   窄门的意义就是把这一类死因**在动手前**判成结构化回执。
+ */
+function branchRefVerdict(
+  runner: typeof spawnSync,
+  cwd: string,
+  branch: string,
+  timeoutMs: number,
+): 'present' | 'absent' | 'unknown' {
+  const status = run(runner, cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], timeoutMs).status;
+  if (status === 0) return 'present';
+  if (status === 1) return 'absent';
+  return 'unknown';
+}
+
+/**
+ * 窄门的 worktree 候选解析（@since task_1798577558521_1，纯函数、no-throw）：
+ *   钩子给了才查（组合根接登记处读口）；返回值 trim 后非空、且该目录的 git 目录形态是
+ *   **自含**（`.git` 是目录，{@link probeWorktreeGitDirForm}）⇒ 命中；钩子没配 / 返回空 /
+ *   抛错 / 形态不是自含（linked / absent = 判不了或不是）⇒ null（窄门降级为既有通用死因，
+ *   绝不猜）。形态是资格条件：linked worktree 的分支引用就在主检出里，根本走不到窄门。
+ */
+async function resolveBranchWorktreePath(
+  options: MergeDeliveryNodeOptions,
+  input: { readonly branch: string; readonly baseCommit: string },
+): Promise<string | null> {
+  const hook = options.resolveBranchWorktree;
+  if (!hook) return null;
+  let candidate: string | null | undefined;
+  try {
+    candidate = await hook(input);
+  } catch {
+    return null;
+  }
+  if (typeof candidate !== 'string') return null;
+  const trimmed = candidate.trim();
+  if (trimmed.length === 0) return null;
+  return probeWorktreeGitDirForm(trimmed) === 'self_contained' ? trimmed : null;
+}
+
+/**
  * 生产实现工厂：返回 `host.mergeDelivery` 端口的落盘侧。
  * **串行化在 MCP 工具层**（进程内 promise 链）—— 这里只管单次 git 动作，无锁无共享态。
  */
@@ -563,7 +635,7 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
    * 在给定根里执行 —— 主根正路与回落正路走的是这一份，不存在第二把尺子。
    * 前置：该根的 HEAD 分支态已由调用方判过（门零留在 merge() 里，含回落裁定）。
    */
-  const mergeIn = (root: string, input: MergeDeliveryInput): DeliveryMergeReceipt => {
+  const mergeIn = async (root: string, input: MergeDeliveryInput): Promise<DeliveryMergeReceipt> => {
     const base: Pick<DeliveryMergeReceipt, 'branch' | 'baseCommit'> = {
       branch: input.branch,
       baseCommit: input.baseCommit,
@@ -621,6 +693,40 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
       };
     }
 
+    // 窄门（@since task_1798577558521_1）：合并根里**没有这条分支引用**时，普通 `git merge`
+    //   只会甩 "not something we can merge" 通用死因 —— 调用方无从机读处置。这里在动手前判：
+    //   ① 引用在合并根里（present / unknown）⇒ 照旧 merge，正路一字不动；
+    //   ② 引用确实不在（absent，git 活着）且**交付 worktree 本体找得到** ⇒ 结构化拒绝：
+    //      outcome=failed + errorCode='branch_ref_not_in_merge_root' + detail 带**搬 ref** 指引
+    //      （`git fetch <worktree目录> <branch>` 先把分支 ref 落进合并根再重发 stratix_delivery_merge；
+    //      worktree 被检出保护拒收时改走 pack-objects / bundle —— 只指引，本层绝不自动改引用）。
+    //   为什么不自动搬：改引用（update-ref / fetch 落 ref）是写动作，落盘侧的边界是「不改引用」
+    //   （文件头禁止事项 2）—— 事实判给窄门，处置决定权留给父会话 / 人。
+    //   放在门三之后、merge 之前：dirty / 幂等门先走（幂等判定只认树与 merge-base，引用缺席
+    //   也判得出 already_merged，不该被窄门截胡），与既有守卫序零冲突。
+    const refVerdict = branchRefVerdict(runner, root, input.branch, timeoutMs);
+    if (refVerdict === 'absent') {
+      const worktreePath = await resolveBranchWorktreePath(options, input);
+      if (worktreePath !== null) {
+        const branchRef = `refs/heads/${input.branch}`;
+        const guide =
+          `交付分支引用不在合并根 ${root} 里（${branchRef} 缺席）。` +
+          `先在合并根执行 git fetch '${worktreePath}' ${input.branch} 把引用搬进来，再重发 stratix_delivery_merge；` +
+          '交付 worktree 被检出保护拒收时，改用 git -C <worktree> pack-objects / git bundle 出包后入根（不改交付仓引用）';
+        console.warn(`[Stratix][delivery-merge] ${guide}`);
+        return {
+          ...base,
+          outcome: 'failed',
+          mergeCommit: null,
+          detail: guide,
+          scene: root,
+          errorCode: DELIVERY_MERGE_ERROR_BRANCH_REF_NOT_IN_MERGE_ROOT,
+        };
+      }
+      // worktree 本体找不到 / 判不了 ⇒ 不猜（可能是分支真的被删了）——降级为既有通用死因，
+      //   照旧让 git merge 自己报 "not something we can merge" 走 failed（行为与引入前逐字一致）。
+    }
+
     // 显式复核裁决并回（@since task_1798569526236_40 · R2）：资格门由工具层强开，落盘侧守卫一条不放宽 ——
     //   守卫全过、真要动手的这一刻留一行进程日志（账本 / 回执 / checkpoint 在工具层，本文件不写审计）。
     const overrideEvidence = input.reviewOverride ?? null;
@@ -657,7 +763,7 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
    *   否则 ⇒ 幂等识别（交付头已在 docs/product-atlas 血统上 ⇒ already_merged）→ 真未并回才 failed。
    *   任何一条路都**不**在主根里 merge（文档线分叉并进 master = 落错仓）。
    */
-  const routeDocsLineDelivery = (input: MergeDeliveryInput, whyDocs: string): DeliveryMergeReceipt => {
+  const routeDocsLineDelivery = async (input: MergeDeliveryInput, whyDocs: string): Promise<DeliveryMergeReceipt> => {
     const base: Pick<DeliveryMergeReceipt, 'branch' | 'baseCommit'> = {
       branch: input.branch,
       baseCommit: input.baseCommit,
@@ -694,7 +800,7 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
           scene: docsRoot,
         };
       }
-      const receipt = mergeIn(docsRoot, input);
+      const receipt = await mergeIn(docsRoot, input);
       const via = `${whyDocs} → 并回 docs 检出 ${docsRoot}`;
       return {
         ...receipt,
@@ -777,7 +883,7 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
           : deliveryLine === 'main'
             ? 'git 事实探测判 main，冲突以声明为准'
             : 'git 事实探测判不了，以声明为准';
-        return routeDocsLineDelivery(input, `docs 线交付（派单声明 target_repo=docs；${probeNote}）`);
+        return await routeDocsLineDelivery(input, `docs 线交付（派单声明 target_repo=docs；${probeNote}）`);
       }
       if (declared === 'server' || declared === 'world') {
         if (deliveryLine === 'docs') {
@@ -789,7 +895,7 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
         }
         // 声明 server / world ⇒ 不走 docs 路由，落回下面的既有主线路径（门零 / mergeIn）。
       } else if (deliveryLine === 'docs') {
-        return routeDocsLineDelivery(
+        return await routeDocsLineDelivery(
           input,
           `docs 线交付（分叉点 ${input.baseCommit.slice(0, 12)} 在 ${DOCS_LINE_BRANCH} 血统上）`,
         );
@@ -839,7 +945,7 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
             };
           }
           // 回落成立：在开发检出里跑**同一套**守卫 + no-ff 合并流（mergeIn，不存在第二把尺子）。
-          const receipt = mergeIn(fallbackRoot, input);
+          const receipt = await mergeIn(fallbackRoot, input);
           const via = `${whyDetached} → 回落 ${fallbackRoot}`;
           return {
             ...receipt,
@@ -868,7 +974,7 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
 
       // 门一/二/三 + no-ff 合并：**同一套**合并流（mergeIn）在主根里走一遍 ——
       //   分支态守卫（门零）留在上面（含回落裁定），主根正路与回落正路共用一份合并流。
-      return mergeIn(cwd, input);
+      return await mergeIn(cwd, input);
     },
 
     /** 已并回判定（毫秒级只读；探测不了按「没有」落地 —— merge-base 的退出码口径）。 */

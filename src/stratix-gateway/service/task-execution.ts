@@ -71,6 +71,10 @@ import {
 } from '../../app/services/cli-transport/cgroup-limit';
 import { resolveDshGlobalNodeBinDir } from '../../app/services/cli-transport/dsh-node-runtime';
 import {
+  readTaskWorkspaceRegistry,
+  WORKTREE_GIT_DIR_SANDBOX_NOTICE,
+} from '../../app/services/task-workspace-lifecycle-node';
+import {
   noteDshModelEndpointParseResult,
 } from '../../app/services/cli-transport/dsh-endpoint';
 import { laneOf } from '../../app/services/cli-transport/lane-warmup';
@@ -545,7 +549,28 @@ export function createNodeCliTransportFactory(
       registry: treeRegistry,
       ...(options.logger ? { logger: options.logger } : {}),
     });
-    return wrapTransportWithWorkerVersionGate(watched);
+    // —— git 目录沙箱只读告警（@since task_1798577558521_1 · mission_1798572043428_48 落件 b）——
+    //   **只对 dsh 通道生效**（该通道 worker 沙箱双层 bwrap 的可写根 = 工作区 + 合同 extra_rw_paths
+    //   + /tmp，不含任务 git 目录 ⇒ worker 内 git commit / fetch 撞 EROFS —— 实证与根因链见
+    //   reports/weak-model/task_1798577558521_1）。别的 kind **不包** ⇒ 产物与本改动之前逐字一致。
+    //   告警事实源 = 任务工作区登记处（entry.gitDirSandboxNotice，prepare 探测 git 目录形态后落下）；
+    //   dataDir 没给（注入 transport 的测试路径）⇒ 不包（读口无从谈起）。装在版本门**外层**：
+    //   最终 prompt = 告警 + bootstrap 块 + 原 prompt —— 告警在最前，版本门标记逻辑不受影响
+    //   （它只认自己 bootstrap 块的防重标记，两个包装互不干扰）。
+    const noticeDataDir = options.dataDir;
+    if (kind !== 'dsh' || noticeDataDir === undefined) {
+      return wrapTransportWithWorkerVersionGate(watched);
+    }
+    return wrapTransportWithWorkerVersionGate(
+      wrapTransportWithGitDirSandboxNotice(watched, {
+        readNotice: async (taskId) => {
+          const entries = await readTaskWorkspaceRegistry(noticeDataDir);
+          const hit = entries.find((entry) => entry.taskId === taskId && entry.state === 'active');
+          return hit?.gitDirSandboxNotice ?? null;
+        },
+        taskIdOf: launchSessionTaskIdOf,
+      }),
+    );
   };
 }
 
@@ -568,6 +593,80 @@ export function wrapTransportWithWorkerVersionGate(transport: TaskTransportPort)
     ...transport,
     spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
       return transport.spawn(workerPromptWithVersionGate(prompt, options?.workspace?.path), options);
+    },
+  };
+}
+
+/** git 目录沙箱只读告警的**传输层装配选项**（@since task_1798577558521_1）。 */
+export interface GitDirSandboxNoticeTransportOptions {
+  /**
+   * 任务号 → 告警文案读口（缺省没有告警 = null）。实现侧读任务工作区登记处
+   * （entry.gitDirSandboxNotice，prepare 探测 git 目录形态后落下）；读不到 / 条目不在 ⇒ null。
+   */
+  readonly readNotice: (taskId: string) => Promise<string | null>;
+  /** 本轮工作区路径 → 任务号（与失联探测的 {@link launchSessionTaskIdOf} 同一把尺）。 */
+  readonly taskIdOf: (workspacePath: string | null | undefined) => string | null;
+}
+
+/**
+ * **git 目录沙箱只读告警包装层**（@since task_1798577558521_1 · mission_1798572043428_48 根因落件 b）：
+ *
+ * 实证：DSH 通道的 worker 沙箱（双层 bwrap）可写根 = 任务工作区 + 合同 extra_rw_paths + /tmp，
+ * **不含任务 git 目录** ⇒ worker 内 git commit / fetch 撞 EROFS；prepare 已把形态告警随登记处
+ * 落盘（entry.gitDirSandboxNotice），本层把它**按通道拼进 worker prompt** —— 消费面在传输层，
+ * 因为租约接口（task-workspace-lifecycle.ts）与本文件是两条构造链，告警走登记处才是单一事实源。
+ *
+ * 零行为变更口径：
+ *   - 只换 spawn（`kind` / `binary` / `buildArgs` 不经本层 —— 换整个 transport 会丢 buildArgs
+ *     破 argv 合同，包装用 `{...transport, spawn}` 形状，与版本门同款）；
+ *   - 只对本层判出「有告警」的首轮 prepend（防重：prompt 已含告警标记的续轮 / steer 重发
+ *     **原样透传**，不叠两遍）；没读到告警（null）⇒ prompt 一字不变；
+ *   - 事件流逐字节透传；读口抛错按「没有告警」落（fail-open，不阻断执行面）；
+ *   - 告警按 taskId 缓存（有界 512，超界丢最旧）—— 正常轮零登记处读；缓存未命中时经
+ *     异步生成器桥接（spawn 契约是同步返回迭代器，等待读口期间事件一个不发）。
+ */
+export function wrapTransportWithGitDirSandboxNotice(
+  transport: TaskTransportPort,
+  options: GitDirSandboxNoticeTransportOptions,
+): TaskTransportPort {
+  // 有界缓存（PERFORMANCE_GUIDELINES：不许无限增长）—— taskId 是每任务一条的小键，
+  //   超界整体清空即可（代价 = 那一轮多读一次登记处，正确性不变）。
+  const noticeCache = new Map<string, string | null>();
+  const readNoticeSafe = async (taskId: string): Promise<string | null> => {
+    const cached = noticeCache.get(taskId);
+    if (cached !== undefined) return cached;
+    let notice: string | null = null;
+    try {
+      notice = await options.readNotice(taskId);
+    } catch {
+      notice = null;
+    }
+    if (noticeCache.size >= 512) noticeCache.clear();
+    noticeCache.set(taskId, notice);
+    return notice;
+  };
+  return {
+    ...transport,
+    spawn(prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> {
+      const taskId = options.taskIdOf(spawnOptions?.workspace?.path);
+      // 无工作区轮（预热 ping / 裸会话）⇒ 与告警无关，原样透传。
+      if (taskId === null) return transport.spawn(prompt, spawnOptions);
+      // 已带告警的 prompt（steer / 重启重发同一 prompt）⇒ 不叠两遍。
+      if (prompt.includes(WORKTREE_GIT_DIR_SANDBOX_NOTICE)) return transport.spawn(prompt, spawnOptions);
+      const cached = noticeCache.get(taskId);
+      if (cached !== undefined) {
+        return cached === null
+          ? transport.spawn(prompt, spawnOptions)
+          : transport.spawn(`${cached}\n\n${prompt}`, spawnOptions);
+      }
+      // 缓存未命中：读口是异步的 ⇒ 用异步生成器桥接（spawn 必须同步返回迭代器；
+      //   等待读口期间不产任何事件，事件流从读口落定后才逐字节透传）。
+      const bridged = async function* (): AsyncIterable<TransportEvent> {
+        const notice = await readNoticeSafe(taskId);
+        const effective = notice === null ? prompt : `${notice}\n\n${prompt}`;
+        yield* transport.spawn(effective, spawnOptions);
+      };
+      return bridged();
     },
   };
 }
