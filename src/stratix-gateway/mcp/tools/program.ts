@@ -18,8 +18,9 @@
  */
 
 import type { ProgramServiceFailure } from '../../../app/services/program-service';
+import { normalizeProgramGoalText, normalizeProgramMaxRounds } from '../../../core/goal';
 import { MAX_GOAL_TEXT_LEN, MAX_GOAL_ROUNDS } from '../../../core/types';
-import { optionalInteger, optionalString, requireString } from '../args';
+import { optionalBoolean, optionalInteger, optionalString, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ProgramMcpPort, ToolSpec } from '../types';
 
@@ -96,6 +97,9 @@ export const programCreateTool: ToolSpec = {
     '何时不用：单条任务的爬山 —— 用 stratix_goal_get / stratix_goal_advance（task 级 goal，E15）；只是派一批不相干的活 —— 直接入队，不用编组。',
     '边界：goal_text 非空白、最长 20000 码点；max_rounds 正整数（缺省 5，上限 50）—— 聚合轮数触顶如实 stalled；',
     '建档不改任何任务（叶子后挂），也不跑任何一轮聚合。',
+    'audit=true（审计干跑）：校验照常走同一套门（goal_text 归一 / max_rounds 钳制），回执带 dry_run: true',
+    '且 program.id / created_at / updated_at 为 null 的「将要建出的形状」—— 不落库、不建轨迹、零副作用',
+    '（服务面 createProgram 不下调；探针 / 审计调用的零残留形态，缺省 false 照旧真建）。',
     '错误：invalid_arguments（goal_text 空白或超长）/ internal_error。',
   ].join('\n'),
   inputSchema: {
@@ -113,6 +117,13 @@ export const programCreateTool: ToolSpec = {
         maximum: MAX_GOAL_ROUNDS,
         description: `聚合轮数上限（可选，缺省 5，上限 ${MAX_GOAL_ROUNDS}）：触顶仍未收敛如实 stalled。`,
       },
+      audit: {
+        type: 'boolean',
+        default: false,
+        description:
+          '审计干跑开关（可选，缺省 false = 正常建档）。true：只做入参校验并回执「将要建出的 program 形状」'
+          + '（dry_run: true），不落库、不建轨迹、零副作用 —— 探针 / 审计调用用这一档保证零残留。',
+      },
     },
     required: ['goal_text'],
     additionalProperties: false,
@@ -122,6 +133,38 @@ export const programCreateTool: ToolSpec = {
   handler: async (args, host) => {
     const goalText = requireString(args, 'goal_text');
     const maxRounds = optionalInteger(args, 'max_rounds', { min: 1, max: MAX_GOAL_ROUNDS });
+    const audit = optionalBoolean(args, 'audit', false);
+    // —— audit 干跑（task_1798519307408_92）：校验照常、服务面零调用 ——
+    // 与服务面同一套判据（normalizeProgramGoalText / 码点上限 / normalizeProgramMaxRounds），
+    // 但 createProgram 绝不下调：零落库、零轨迹、零泵副作用；回执带 dry_run: true。
+    if (audit) {
+      const text = normalizeProgramGoalText(goalText);
+      if (text === null || Array.from(text).length > MAX_GOAL_TEXT_LEN) {
+        throw new McpToolError(
+          'invalid_arguments',
+          `goal_text 必须是 1–${MAX_GOAL_TEXT_LEN} 码点的非空白字符串`,
+        );
+      }
+      return toToolResult({
+        ok: true,
+        data: {
+          dry_run: true,
+          program: {
+            id: null,
+            goal_text: text,
+            goal_version: 1,
+            goal_phase: 'climbing',
+            max_rounds: normalizeProgramMaxRounds(maxRounds ?? null),
+            round: 0,
+            score_history: [],
+            human_review: { passed: false },
+            created_at: null,
+            updated_at: null,
+          },
+          next: 'audit 干跑：只校验并回执「将要建出的形状」，program 未建档 —— 去掉 audit 参数重发同一句 goal_text 才会真建。',
+        },
+      });
+    }
     const service = requireProgramService(host);
     const outcome = await service.createProgram(goalText, maxRounds ?? null);
     if (!outcome.ok) throwProgramFailure(outcome);
