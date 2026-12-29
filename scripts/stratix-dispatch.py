@@ -3946,6 +3946,50 @@ def print_json(value) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
+# 「没拿到回执 ≠ 没发生」附注（task_1798516859291_87）：请求可能已在网关侧受理，调用方不许把它
+#   当成「没发生」—— 真机事故 mission_1798509009035_108：回执空 ⇒ 误判失败 ⇒ 重试 ⇒ 编组被撤单；
+#   父会话 2026-12-29 12:25 实证：7724 短暂无响应期，stratix-mcp.py 打裸 null + 退出码 0。
+INDETERMINATE_NOTE = ("注意：没拿到回执 ≠ 未生效 —— 请求可能已在网关侧受理；"
+                      "重试前先用只读工具（stratix_mission_status / stratix_world_snapshot / "
+                      "stratix_task_result）核对实际状态，别盲重试")
+
+
+class EmptyReceiptError(RuntimeError):
+    """网关受理（isError 未置位）却没有回业务数据 —— 调用是否生效未知，不许当成功。"""
+
+
+def warn_if_indeterminate(error: BaseException) -> None:
+    """传输类失败 / 回执异常 ⇒ stderr 多一行「可能已生效」附注。
+
+    判据：EmptyReceiptError（受理但没回数据），以及 OSError 族（urllib.error.URLError /
+    socket.timeout 都是它的子类）与 ValueError 族（响应体不是 JSON）。其余 RuntimeError 是
+    request / call 对**确定性**失败（JSON-RPC error / isError / ok=false）抛的 ⇒ 网关已明确拒绝，不附注。
+    """
+    if isinstance(error, EmptyReceiptError) or (
+            isinstance(error, (OSError, ValueError)) and not isinstance(error, RuntimeError)):
+        print(INDETERMINATE_NOTE, file=sys.stderr)
+
+
+def checked_receipt(value, tool: str):
+    """回执完整性闸：网关受理却没有回业务数据（缺 data / null / {}）⇒ 抛 EmptyReceiptError。
+
+    why（task_1798516859291_87 · 父会话 2026-12-29 12:25 实证）：7724 短暂无响应期，调用方拿到
+    裸 null + 退出码 0，分不清「空数据」与「调用失败」⇒ 盲重试。assign / result / merge 的回执
+    不许是裸 null / 空 JSON；正常回执（非空 dict，以及任何 list / 标量）原样放行、形状逐字不变
+    （list 原样透传；本闸不碰 status 子命令 —— driver_status=[] 的既有输出由套件钉住）。
+    """
+    if value is None or (isinstance(value, dict) and not value):
+        raise EmptyReceiptError(
+            f"{tool} 回执异常: 网关没有返回业务数据（非错误信封、isError 未置位）—— 调用是否生效未知")
+    return value
+
+
+def print_receipt(value, tool: str) -> None:
+    """打印 stdout 回执并立即 flush：成功路径至少一行 JSON（先过回执完整性闸），字节当拍离开进程。"""
+    print_json(checked_receipt(value, tool))
+    sys.stdout.flush()
+
+
 def summary_value(value) -> str:
     """摘要行里的值：字符串原样打印，其余（None / 缺省）打印 null。
 
@@ -3976,11 +4020,13 @@ def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) 
     """
     if not wait:
         try:
-            envelope = call(base, "stratix_task_result", {"task_id": task_id})
+            envelope = checked_receipt(
+                call(base, "stratix_task_result", {"task_id": task_id}), "stratix_task_result")
         except Exception as error:
             print(f"读取任务 {task_id} 结果失败: {error}", file=sys.stderr)
+            warn_if_indeterminate(error)
             return 1
-        print_json(envelope)
+        print_receipt(envelope, "stratix_task_result")
         print_goal_title(envelope)
         return 0
 
@@ -4005,15 +4051,18 @@ def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) 
         return 1
     except Exception as error:
         print(f"等待任务 {task_id} 失败: {error}", file=sys.stderr)
+        warn_if_indeterminate(error)
         return 1
 
     print(f"等待到终态: {json.dumps(waited, ensure_ascii=False)}", file=sys.stderr)
     try:
-        final = call(base, "stratix_task_result", {"task_id": task_id})
+        final = checked_receipt(
+            call(base, "stratix_task_result", {"task_id": task_id}), "stratix_task_result")
     except Exception as error:
         print(f"读取任务 {task_id} 结果失败: {error}", file=sys.stderr)
+        warn_if_indeterminate(error)
         return 1
-    print_json(final)
+    print_receipt(final, "stratix_task_result")
     print_goal_title(final)
     status = final.get("status") if isinstance(final, dict) else None
     if status in ("failed", "cancelled"):
@@ -4041,11 +4090,14 @@ def run_merge(base: str, args) -> int:
         payload["merge_failed"] = True
     try:
         # 合并是真实 git 动作（no-ff 合并可能碰大 diff），超时给足 300s（不吃 call 缺省 90s）。
-        receipt = call(base, "stratix_delivery_merge", payload, timeout=300)
+        receipt = checked_receipt(
+            call(base, "stratix_delivery_merge", payload, timeout=300), "stratix_delivery_merge")
     except Exception as error:
         print(f"merge 失败: {error}", file=sys.stderr)
+        warn_if_indeterminate(error)
         return 1
-    print_json(receipt)
+    # 回执完整性已过闸（空回执在上面就按失败退出）：stdout 至少一行 JSON；退出码按真实 status 判。
+    print_receipt(receipt, "stratix_delivery_merge")
     status = receipt.get("status") if isinstance(receipt, dict) else None
     print(f"merge_status: {summary_value(status)}", file=sys.stderr)
     if isinstance(receipt, dict):
@@ -4852,8 +4904,14 @@ def main(argv: list[str] | None = None) -> int:
     # 请求体里不出现 baselinePreflight 键（既有请求形状逐字不变，零回归）。
     if a.baseline_preflight is not None:
         args["baselinePreflight"] = a.baseline_preflight
-    out = call(base, "stratix_task_assign", args)
-    print_json(out)
+    try:
+        out = checked_receipt(call(base, "stratix_task_assign", args), "stratix_task_assign")
+    except Exception as error:
+        # 失败走 stderr + 非零退出码；传输类失败 / 回执异常额外附注「可能已生效」（重试会建出第二条任务）。
+        print(f"assign 失败: {error}", file=sys.stderr)
+        warn_if_indeterminate(error)
+        return 1
+    print_receipt(out, "stratix_task_assign")
     task_id = task_id_of(out)
     if task_id:
         print(f"task_id: {task_id}")
@@ -4899,10 +4957,17 @@ def main(argv: list[str] | None = None) -> int:
         if not task_id:
             print("assign 回执缺少 task_id，无法等待", file=sys.stderr)
             return 1
-        waited = wait_until_terminal(base, task_id, a.wait_timeout)
-        print_json(waited)
-        final = call(base, "stratix_task_result", {"task_id": task_id})
-        print_json(final)
+        try:
+            waited = wait_until_terminal(base, task_id, a.wait_timeout)
+            print_receipt(waited, "stratix_task_wait")
+            final = checked_receipt(
+                call(base, "stratix_task_result", {"task_id": task_id}), "stratix_task_result")
+        except Exception as error:
+            print(f"等待任务 {task_id} 失败: {error}", file=sys.stderr)
+            warn_if_indeterminate(error)
+            return 1
+        print_receipt(final, "stratix_task_result")
+    sys.stdout.flush()
     return 0
 
 
