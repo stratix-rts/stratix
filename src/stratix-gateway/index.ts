@@ -68,6 +68,7 @@ import {
   inspectNodeCheckout,
 } from '../app/services/project-registry-node';
 import {
+  createProjectCharacterMaterializer,
   createProjectRoleMaterializer,
   type ProjectRoleMaterializer,
 } from '../app/services/project-role-materializer';
@@ -923,6 +924,21 @@ export async function startGatewayService(
     store: service.store,
     logger: (line) => console.log(line),
   });
+  // 「把角色登记到指定副本」口（@since task_1798582816926_20 · 断点②）——
+  //   `stratix_character_create` 的 `instance_id` 分支的落点：此前**没有任何合规入口**能造出
+  //   归属某个项目名下的角色（默认角色只在项目登记带 default_roles 时才物化）⇒
+  //   「注册项目 → 项目名下有角色 → 立刻能派单」闭环断在这里。
+  //   走既有 roster 物化通道（落库 + 镜像发布）：幂等与容量守门都在那一份里，不自造写路径。
+  const registerCharacterInInstance = createProjectCharacterMaterializer({
+    db: db.getDatabase() as unknown as SqliteDatabaseLike,
+    store: service.store,
+    logger: (line) => console.log(line),
+    // 副本存在性：**已注册项目 id** 或**实例清单里的既有实例 id**（两层都查得到才算存在 ——
+    //   拼错的 id 不许凭空造出一个副本）。
+    instanceExists: (instanceId) =>
+      projectRegistry.list().some((project) => project.projectId === instanceId) ||
+      instanceRegistry.get(instanceId) !== undefined,
+  });
   // 旧 wsp 前缀迁移映射的一次性落地（@since task_1797345040499_19）：
   //   `wsp_sandbox`（默认沙盒）→ 项目 `stratix`，检出 = 进程 cwd 快照（即宿主自身的仓库）。
   //   幂等：已登记过就不动（补登记 / 改检出路径都不覆盖 —— 那是 update 的活）。
@@ -1467,6 +1483,10 @@ export async function startGatewayService(
     // 项目注册表（@since task_1797345040499_19）：项目域四件工具的落点。
     //   公共端点与副驾端点**同一个实例** —— 同一把尺子（副驾要能纳管新仓库）。
     projectRegistry,
+    // 「把角色登记到指定副本」口（@since task_1798582816926_20 · 断点②）：
+    //   `stratix_character_create` 的 instance_id 分支的落点（走既有 roster 物化通道）。
+    //   公共端点与副驾端点**同一个实例** —— 同一把尺子。
+    ...{ registerCharacterInInstance },
     // 有序管线口（@since task_1798220727984_47）：三件管线工具（create / query / advance）的落点
     //   —— 窄口直指 mission manager（判据单源在 core，MCP 层只做形状翻译）。
     // 服务端版本发现口（@since task_1797448002857_5）：公共端点与副驾端点同一个取值器。
@@ -1597,6 +1617,9 @@ export async function startGatewayService(
     // 项目注册表（@since task_1797345040499_19）：副驾端点与公共端点同一个实例 ——
     //   副驾要能纳管新仓库（register）、查清单（list）、改配置（update）、收起项目（archive）。
     projectRegistry,
+    // 「把角色登记到指定副本」口（@since task_1798582816926_20 · 断点②）：副驾端点与公共端点
+    //   同一个实例 —— 同一把尺子。
+    ...{ registerCharacterInInstance },
   }), ...runReceiptPorts };
   // /mcp 端点鉴权（A34，可选 Bearer token）：显式入参优先，环境变量 STRATIX_MCP_TOKEN 后备
   //   （systemd 凭据导入的环境同样生效 —— 凭据只走环境，不落配置文件明文）。

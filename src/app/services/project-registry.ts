@@ -30,6 +30,7 @@
 import {
   PROJECT_ID_PATTERN,
   canonicalProjectId,
+  canonicalRegisteredProjectId,
   pathsOverlap,
 } from './project-data-paths';
 
@@ -451,12 +452,63 @@ export function createProjectRegistryService(options: ProjectRegistryOptions): P
     return { ok: true, inspected };
   };
 
+  /**
+   * **目标定位**（写口口径）——「这个 id 指的是注册表里的哪一条？」@since task_1798582816926_20。
+   *
+   * ★ **只给写口用**（`update` / `archive`）。读口（`get`）刻意**不走这里** ——
+   *   读口是迁移期兼容语义（见 `get` 的注释）；写口才是本单的修复面。
+   *
+   * ============ 为什么不能只 canonical 化（断点①的根因）============
+   *   `canonicalProjectId`（读口）把**所有** `wsp_*` 前缀通配折到宿主项目 `stratix`
+   *   （旧动态副本 id 的迁移映射）。但「项目 id」是一等模型字段（`PROJECT_ID_PATTERN`
+   *   明确允许 `_`），`wsp_world` 是**显式登记过的真实项目** ⇒ 前缀通配与显式注册冲突。
+   *   实证事故 2026-12-30 06:17：`stratix_project_update {project_id:"wsp_world"}`
+   *   实际改写了宿主项目 `stratix`（name / default_roles 被误写，事后手工回滚）。
+   *
+   * ============ 口径（顺序即优先级）============
+   *   ① **原样精确匹配**：注册表里存在同名的条目 ⇒ 命中**它自己**
+   *      （`wsp_world` 按本名命中，不再被通配吸走）；
+   *   ② **显式迁移映射**（`LEGACY_PROJECT_ID_MAP`）：`wsp_sandbox` / `wsp_demo` ⇒ `stratix`
+   *      （旧别名的既有口径，逐字不变）；
+   *   ③ 都没有 ⇒ **查不到**（not_found）—— 不折到宿主项目（折过去就是又一次错靶）。
+   *
+   * why 空 id 也算「查不到」：空参数折成 `stratix` = 「空参数改写宿主项目」，同样是错靶。
+   */
+  const resolveRegistration = (
+    projects: readonly ProjectRegistration[],
+    rawId: string,
+  ): ProjectRegistration | undefined => {
+    if (typeof rawId !== 'string') return undefined;
+    const trimmed = rawId.trim();
+    if (trimmed.length === 0) return undefined;
+    // ① 原样精确命中（注册表里存在的 wsp_ 项目按本名命中）。
+    const literal = projects.find((item) => item.projectId === trimmed);
+    if (literal) return literal;
+    // ② 显式迁移映射（旧别名 `wsp_sandbox` / `wsp_demo` → 宿主项目；逐字不变的既有口径）。
+    //    `canonicalRegisteredProjectId` 只认显式映射，`wsp_*` 前缀通配**不参与**（写口口径）。
+    const canonical = canonicalRegisteredProjectId(trimmed);
+    if (canonical === null) return undefined;
+    // ③ 查不到就是查不到（不折到宿主项目 —— 折过去就是错靶）。
+    return projects.find((item) => item.projectId === canonical);
+  };
+
   const service: ProjectRegistryService = {
     list(): readonly ProjectRegistration[] {
       return [...readAll()].sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0));
     },
 
     get(projectId: string): ProjectRegistration | undefined {
+      // ★ **读口口径，刻意保持不变**（@since task_1798582816926_20）：
+      //   `get` 是**读**口（迁移期兼容别名展示 / 项目级备忘录分域 / 派单根回落都用它），
+      //   它的语义是「这个旧 id 算哪个项目」⇒ 仍按 `canonicalProjectId` 的迁移映射口径
+      //   （含 `wsp_*` 前缀通配）。
+      //
+      //   why 不跟着写口一起收窄：写口（update / archive）的错靶会**改错项目的字段**
+      //   （2026-12-30 06:17 事故面）；读口的通配是**迁移期兼容的既有语义**
+      //   （`wsp_<hash>` 本来就是宿主进程管的目录）⇒ 收窄它会改三个越界读口的行为
+      //   （project-aggregate / ledger-projection-service / tools/task.ts），且违反
+      //   「读口行为逐字不变」的边界。写口与读口因此**分家**（两把尺）——
+      //   写口走 `resolveRegistration`，读口走 `canonicalProjectId`。
       if (typeof projectId !== 'string') return undefined;
       const wanted = canonicalProjectId(projectId);
       return readAll().find((item) => item.projectId === wanted);
@@ -529,12 +581,13 @@ export function createProjectRegistryService(options: ProjectRegistryOptions): P
     },
 
     update(projectId: string, patch: ProjectUpdateInput): ProjectRegistryResult {
-      const wanted = canonicalProjectId(projectId);
       const projects = readAll();
-      const existing = projects.find((item) => item.projectId === wanted);
+      const existing = resolveRegistration(projects, projectId);
       if (!existing) {
         return { ok: false, code: 'not_found', error: `项目「${projectId}」未注册` };
       }
+      // 变更目标 = **命中到的那一条自己**（不用入参再算一遍 —— 算两遍会漂）。
+      const wanted = existing.projectId;
       if (patch.name !== undefined) {
         const name = typeof patch.name === 'string' ? patch.name.trim() : '';
         if (name.length === 0) {
@@ -578,12 +631,13 @@ export function createProjectRegistryService(options: ProjectRegistryOptions): P
     },
 
     archive(projectId: string, archived: boolean): ProjectRegistryResult {
-      const wanted = canonicalProjectId(projectId);
       const projects = readAll();
-      const existing = projects.find((item) => item.projectId === wanted);
+      const existing = resolveRegistration(projects, projectId);
       if (!existing) {
         return { ok: false, code: 'not_found', error: `项目「${projectId}」未注册` };
       }
+      // 变更目标 = 命中到的那一条自己（同 update 的口径）。
+      const wanted = existing.projectId;
       if (typeof archived !== 'boolean') {
         return { ok: false, code: 'invalid_arguments', error: 'archived 必须是布尔值' };
       }

@@ -13,6 +13,8 @@
  *   3. 编造初始等级 / 经验 —— core 建档口径恒为 level 1 / exp 0（契约如此），MCP 不另设参数；
  *   4. 把人设全文无界地灌进回执 —— 人设随 WorldState 全量广播，必须有界（core 上限 32000，
  *      MCP 侧再自设一层更紧的上限，见 MAX_PERSONA_LEN）。
+ *   5. 给「登记到指定副本」（instance_id 分支）自造写路径 —— 落库 + 镜像发布只有
+ *      roster 物化通道那一份（经 host.registerCharacterInInstance 端口）。
  *
  * @since task_254_01 角色级模型绑定（**只做契约与读写面**）：
  *   - `stratix_character_create` 增可选 `model`；回执带 `model`（没绑定 = null）；
@@ -46,7 +48,7 @@ import {
 } from '../../../core/types';
 import { countCodePoints, optionalEnum, optionalString, requireString, truncateText } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
-import type { ToolSpec } from '../types';
+import type { McpHost, ToolCallResult, ToolSpec } from '../types';
 
 /** 角色原型的可选取值 = core 的内置 agent 词表（六家）—— 不另抄一份。 */
 const ARCHETYPES = AGENT_KINDS;
@@ -142,7 +144,8 @@ export const characterCreateTool: ToolSpec = {
     '模型标识会**原样**交给角色绑定的 CLI：哪些 agent 种类支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw）；其余种类照常执行，但会话里记一条「模型绑定未生效」；',
     'core **不校验模型是否存在** —— 写错的模型名要等绑定 CLI 在运行期自己报，这里不替它猜、不替它查。',
     '建档即上场：角色落库的同时在战场上多一个单位（unit_id 一并回给你），可直接拿去指派。',
-    '错误：invalid_arguments（名字缺失 / 超长 / 非人格名 / 重名 / 人设超长 / 原型或皮肤取值非法 / 名册已满 / model 空白、含换行或超长）/ internal_error。',
+    'instance_id 选填（@since task_1798582816926_20）：把角色登记到**指定副本**（须为已注册项目 id 或既有实例 id）—— 缺省建在缺省归属，行为逐字不变；给了则角色归那一本副本名下（派单时用同一个 instance 指派）。副本不存在 / 该副本已有同名角色 ⇒ 零副作用拒收。',
+    '错误：invalid_arguments（名字缺失 / 超长 / 非人格名 / 重名 / 人设超长 / 原型或皮肤取值非法 / 名册已满 / model 空白、含换行或超长 / 目标副本不存在 / 目标副本已有同名角色）/ internal_error。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -178,6 +181,18 @@ export const characterCreateTool: ToolSpec = {
         maxLength: MAX_CHARACTER_MODEL_LEN,
         description: `角色级模型绑定（选填）。≤ ${MAX_CHARACTER_MODEL_LEN} 码点、单行、trim 后非空；缺省 = 不绑定（用该 CLI 的默认模型）。模型标识原样交给绑定的 CLI：是否支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw），其余种类照常执行但会话里记一条「模型绑定未生效」；core 不校验模型是否存在。`,
       },
+      // @since task_1798582816926_20：把角色登记到**指定副本**（项目）——
+      //   此前没有任何合规入口能造出归属某个项目名下的角色（默认角色只在项目登记带
+      //   default_roles 时才物化）⇒「注册项目 → 项目名下有角色 → 立刻能派单」闭环断在这里。
+      instance_id: {
+        type: 'string',
+        minLength: 1,
+        description:
+          '可选：把新角色登记到指定副本（须为**已注册项目 id**或**既有实例 id**）。' +
+          '缺省 = 建在缺省归属（默认沙盒），行为与既有建档逐字不变。' +
+          '给了 = 角色归那一本副本名下（派单时用同一个 instance 指派即可）；' +
+          '副本不存在 / 该副本已有同名角色 ⇒ 零副作用拒收（不建一半）。',
+      },
     },
     required: ['name'],
     additionalProperties: false,
@@ -205,6 +220,21 @@ export const characterCreateTool: ToolSpec = {
         MODEL_REJECTIONS[resolvedModel.error].message,
         { hint: MODEL_REJECTIONS[resolvedModel.error].hint }
       );
+    }
+
+    // —— 目标副本（可选；@since task_1798582816926_20）——
+    //   给了 = 把角色登记到那一本副本名下（走既有 roster 物化通道：落库 + 镜像发布）。
+    //   不给 = 沿用既有建档口径（core 总线 → 当前活跃副本），行为**逐字不变**。
+    const instanceId = optionalString(args, 'instance_id');
+    if (instanceId !== undefined) {
+      return registerCharacterInInstance(host, {
+        instanceId,
+        name,
+        agentKind: archetype,
+        ...(persona ? { persona } : {}),
+        ...(skinId ? { skinId } : {}),
+        ...(resolvedModel.model ? { model: resolvedModel.model } : {}),
+      });
     }
 
     // —— 准入快筛（只读，不改状态；权威裁决在 core 的 setState 内）——
@@ -266,6 +296,78 @@ export const characterCreateTool: ToolSpec = {
     });
   },
 };
+
+/**
+ * **把角色登记到指定副本**（@since task_1798582816926_20 · 断点②）——
+ * `stratix_character_create` 的 `instance_id` 分支。
+ *
+ * why 走端口而不是 core 总线：core 的建档命令落进**当前活跃副本**（`HudCommand.character.create`
+ *   不带归属参数），改不了「建在别的副本名下」这件事；而本仓既有的合规入口只有一个 ——
+ *   roster 物化通道（`materializeRosterCharacters` + 镜像发布）。
+ *   ⇒ 工具层零 fs / 零 sqlite ⇒ 经 `host.registerCharacterInInstance` 端口（组合根注入）。
+ *
+ * 禁止事项：
+ *   1. 在工具层自己写库 —— 落库 / 镜像发布只有那一份（不自造写路径）；
+ *   2. 登记失败还回一半成功 —— 端口是全有或全无（要么行在库里 + 镜像发布，要么什么都没发生）；
+ *   3. 编造战场单位 —— 登记到副本的角色**不上场**（上场单位由 core 的建档通道投影）⇒ unit_id = null。
+ */
+function registerCharacterInInstance(
+  host: McpHost,
+  spec: {
+    readonly instanceId: string;
+    readonly name: string;
+    readonly agentKind: string;
+    readonly persona?: string;
+    readonly skinId?: string;
+    readonly model?: string;
+  },
+): ToolCallResult {
+  const register = host.registerCharacterInInstance;
+  if (!register) {
+    throw new McpToolError('internal_error', '本进程没有「登记到指定副本」这条通道', {
+      hint: '该通道要任务库与项目注册表（service 进程）；换端点重试，或不传 instance_id 建在缺省归属',
+    });
+  }
+  const outcome = register({
+    instanceId: spec.instanceId,
+    name: spec.name,
+    agentKind: spec.agentKind,
+    ...(spec.persona !== undefined ? { persona: spec.persona } : {}),
+    ...(spec.skinId !== undefined ? { skinId: spec.skinId } : {}),
+    ...(spec.model !== undefined ? { model: spec.model } : {}),
+  });
+  if (!outcome.ok) {
+    // 失败码 → MCP 错误码：副本不存在 / 重名 / 参数非法 ⇒ invalid_arguments（调用方改输入就能重试）；
+    //   库异常 ⇒ internal_error（重试没用，得查库）。
+    const code = outcome.code === 'internal_error' ? 'internal_error' : 'invalid_arguments';
+    throw new McpToolError(
+      code,
+      outcome.error,
+      outcome.hint !== undefined ? { hint: outcome.hint } : undefined,
+    );
+  }
+  const character = outcome.character;
+  return toToolResult({
+    ok: true,
+    data: {
+      character_id: character.id,
+      // 战场单位 id：登记到副本的角色**不上场**（上场单位由 core 的建档通道投影）—— 没有就是 null，不编造。
+      unit_id: null,
+      // 归属副本（回执里说清角色归谁名下 —— 派单时要按它指派）。
+      instance_id: spec.instanceId,
+      character: toCharacterPayload(character),
+      next: {
+        tool: 'stratix_task_assign',
+        args: { character: character.id, instance: spec.instanceId },
+        hint: '派单时带上同一个 instance（那本副本），角色才会落在它名下（不带 = 按角色归属副本解析，也对）',
+      },
+      poll: {
+        tool: 'stratix_registry',
+        args: {},
+      },
+    },
+  });
+}
 
 /**
  * 角色对象 → 回执载荷（snake_case，与既有工具的载荷风格一致）。
