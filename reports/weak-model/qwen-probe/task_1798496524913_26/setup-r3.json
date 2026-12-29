@@ -1,0 +1,110 @@
+{
+  "r3": true,
+  "replayOf": "task_1798496524913_26",
+  "base": "39654f4d",
+  "gateway": "http://127.0.0.1:7845",
+  "dataDir": ".stratix-scratch/probe-data",
+  "logDir": ".stratix-scratch/probe-logs",
+  "isolation": {
+    "PORT": 7845,
+    "WS_PORT": 7846
+  },
+  "toolCount": 108,
+  "llmTimeoutMs": 2700000,
+  "maxSteps": 4,
+  "model": "qwen4-35b-a3b",
+  "apiBase": "http://127.0.0.1:3000/v1",
+  "scheduling": "per-question serial",
+  "toolFeedback": "envelope compact: ok/ids/state/code/message kept, arrays>3 truncated, strings>400 truncated",
+  "fixtureRebuild": {
+    "characterId": "character_1798515235276_1",
+    "unitId": "unit_character_1798515235276_1",
+    "missionId": "mission_1798515235292_1",
+    "seedCalls": [
+      {
+        "tool": "stratix_team",
+        "args": {
+          "action": "roster_create",
+          "name": "砌墨",
+          "archetype": "claude-code"
+        },
+        "result": "character_id=\"character_1798515235276_1\" unit_id=\"unit_character_1798515235276_1\" extraKeys=ok,characterId,character_id,unit_id,character,next",
+        "isError": false
+      },
+      {
+        "tool": "stratix_mission",
+        "args": {
+          "action": "create",
+          "title": "种子编组：冒烟演练",
+          "priority": "P2",
+          "units": [
+            "unit_character_1798515235276_1"
+          ],
+          "brief": {
+            "requirements": "任务可被结构化读取；编组可被取消",
+            "deliverables": "任务清单可查询，编组可整体撤销"
+          }
+        },
+        "result": "state=\"running\" mission_id=\"mission_1798515235292_1\" extraKeys=ok,missionId,state,mission_id,title,phase,priority,auto_confirm_applied,units,dropped_units,created_at,brief_fields,next",
+        "isError": false
+      },
+      {
+        "tool": "stratix_driver",
+        "args": {
+          "action": "claim",
+          "instance": "wsp_sandbox",
+          "driver": "external:mcp"
+        },
+        "result": "instance_id=\"wsp_sandbox\" extraKeys=ok,driverName,instance_id,driver,previous_driver,updated_at,changed",
+        "isError": false
+      },
+      {
+        "tool": "stratix_task",
+        "args": {
+          "action": "enqueue",
+          "missionId": "mission_1798515235292_1",
+          "title": "冒烟：结构化读取演练",
+          "prompt": "本任务仅为探针播种：验证任务可被结构化读取",
+          "kind": "docs",
+          "delivery": {
+            "allowedPaths": [
+              "reports/weak-model/**"
+            ],
+            "verificationCommands": [
+              "bash -c 'true'"
+            ]
+          }
+        },
+        "result": "state=\"queued\" task_id=\"task_1798515235304_1\" instance_id=\"wsp_sandbox\" mission_id=\"mission_1798515235292_1\" extraKeys=ok,taskId,state,task_id,title,status,source,instance_id,kind,requires,excludes,needs,pool_hint,priority,mission_id,driver,pipeline,workspace,timeout_ms,queued_at,claim",
+        "isError": false
+      },
+      {
+        "tool": "stratix_task",
+        "args": {
+          "action": "enqueue",
+          "missionId": "mission_1798515235292_1",
+          "title": "冒烟：失败样本演练",
+          "prompt": "本任务为探针播种：提供一条含失败原因的任务样本",
+          "kind": "docs",
+          "delivery": {
+            "allowedPaths": [
+              "reports/weak-model/**"
+            ],
+            "verificationCommands": [
+              "bash -c 'true'"
+            ]
+          }
+        },
+        "result": "state=\"queued\" task_id=\"task_1798515235312_3\" instance_id=\"wsp_sandbox\" mission_id=\"mission_1798515235292_1\" extraKeys=ok,taskId,state,task_id,title,status,source,instance_id,kind,requires,excludes,needs,pool_hint,priority,mission_id,driver,pipeline,workspace,timeout_ms,queued_at,claim",
+        "isError": false
+      }
+    ]
+  },
+  "endpointPreflight": "2026-12-29 11:06–11:19 实测 qwen 端点 GPU hang（3 连败：load warm-up forward / worker ended / innocent victim）；glm 通道同 new-api 正常。开跑以 SMOKE_OK 为准。",
+  "questions": [
+    "q3",
+    "q4",
+    "q5"
+  ],
+  "startedAt": "2026-12-29T03:33:55.315Z"
+}

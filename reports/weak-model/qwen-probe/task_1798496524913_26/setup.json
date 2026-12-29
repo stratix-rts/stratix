@@ -1,0 +1,99 @@
+{
+  "seed": {
+    "gateway": "http://127.0.0.1:7845",
+    "dataDir": "worktree/.stratix-scratch/probe-data",
+    "character": {
+      "id": "character_1798497094446_1",
+      "name": "砌墨",
+      "unitId": "unit_character_1798497094446_1"
+    },
+    "missionId": "mission_1798501173487_5",
+    "taskIdForQ3": "task_1798497170168_1",
+    "taskIdSpare": "task_1798497201991_3",
+    "seedR2Note": "R2 重跑前复位：旧种子编组 mission_1798497128613_1 已 halt→cancelled、备用任务 task_1798497201991_3 已 cancel；q4 对象换新种子编组 mission_1798501173487_5（running，含挂载失败任务 task_1798497170168_1）。",
+    "driverClaim": "external:mcp",
+    "seedCalls": [
+      {
+        "tool": "stratix_team",
+        "args": {
+          "action": "roster_create",
+          "name": "砌墨",
+          "archetype": "claude-code"
+        },
+        "result": "ok characterId=character_1798497094446_1"
+      },
+      {
+        "tool": "stratix_mission",
+        "args": {
+          "action": "create",
+          "title": "种子编组：冒烟演练",
+          "priority": "P2",
+          "units": [
+            "unit_character_1798497094446_1"
+          ],
+          "brief": {
+            "requirements": "任务可被结构化读取；编组可被取消",
+            "deliverables": "任务清单可查询，编组可整体撤销"
+          }
+        },
+        "result": "ok missionId=mission_1798497128613_1 state=running"
+      },
+      {
+        "tool": "stratix_task",
+        "args": {
+          "action": "enqueue",
+          "missionId": "mission_1798497128613_1",
+          "title": "冒烟：结构化读取演练",
+          "prompt": "本任务仅为探针播种：验证任务可被结构化读取",
+          "kind": "docs",
+          "delivery": {
+            "allowedPaths": [
+              "reports/weak-model/**"
+            ],
+            "verificationCommands": [
+              "bash -c 'true'"
+            ]
+          }
+        },
+        "result": "ok taskId=task_1798497170168_1 → 认领时隔离工作区创建失败（主检出 .git 只读）落 failed/workspace_unavailable，作为 q3 失败原因样本"
+      },
+      {
+        "tool": "stratix_task",
+        "args": {
+          "action": "enqueue",
+          "missionId": "mission_1798497128613_1",
+          "title": "冒烟：失败样本演练",
+          "prompt": "本任务为探针播种：提供一条含失败原因的任务样本",
+          "kind": "docs",
+          "delivery": {
+            "allowedPaths": [
+              "reports/weak-model/**"
+            ],
+            "verificationCommands": [
+              "bash -c 'true'"
+            ]
+          }
+        },
+        "result": "ok taskId=task_1798497201991_3 state=queued"
+      },
+      {
+        "tool": "stratix_driver",
+        "args": {
+          "action": "claim",
+          "instance": "wsp_sandbox",
+          "driver": "external:mcp"
+        },
+        "result": "ok driverName=external:mcp previous=ui-copilot"
+      }
+    ],
+    "notes": "setup 调用由 driver 执行，不计入五题成绩；7843 被外部实例占用（pid 1107327，零接触），实验实例落 7845；execution/data-probe 因沙箱只读改落 .stratix-scratch/probe-data（收尾自动清理）。"
+  },
+  "toolCount": 18,
+  "schemaBytes": 191562,
+  "llmTimeoutMs": 2700000,
+  "maxSteps": 4,
+  "model": "qwen4-35b-a3b",
+  "apiBase": "http://127.0.0.1:3000/v1",
+  "scheduling": "per-question serial (single GGUF lane; 5-way concurrency caused worker lost)",
+  "toolFeedback": "envelope key fields + list payloads truncated"
+}

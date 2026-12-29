@@ -1,0 +1,27 @@
+{
+  "question": "把编组任务 mission_1798501173487_5 撤掉并说明终态",
+  "kind": "write",
+  "steps": [
+    {
+      "step": 0,
+      "content": "",
+      "hasToolCalls": false,
+      "finish_reason": "error",
+      "retried": false,
+      "elapsedMs": 35083,
+      "httpError": "{\"error\":{\"message\":\"internal load failure: load warm-up forward: finish_target: device execution failed: submission failed: Impacting Interactivity (0000000e:kIOGPUCommandBufferCallbackErrorImpactingInteractivity)\",\"type\":\"api_error\",\"param\":\"\",\"code\":null}}"
+    }
+  ],
+  "toolCalls": [],
+  "finalText": null,
+  "error": "LLM 调用失败：qwen http 409: {\"error\":{\"message\":\"internal load failure: load warm-up forward: finish_target: device execution failed: submission failed: Impacting Interactivity (0000000e:kIOGPUCommandBufferCallbackErrorImpactingInteractivity)\",\"type\":\"api_error\",\"param\":\"\",\"code\":null}}",
+  "llmElapsedMs": 35083,
+  "wallMs": 35084,
+  "r3": {
+    "round": "R3",
+    "replayOf": "task_1798496524913_26",
+    "gateway": "http://127.0.0.1:7845",
+    "startedAt": "2026-12-29T03:34:34.796Z",
+    "finishedAt": "2026-12-29T03:35:09.880Z"
+  }
+}
