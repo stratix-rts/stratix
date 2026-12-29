@@ -41,6 +41,8 @@
  *   pool_backoff         上游报错后的短退避还没到期（DESIGN §9.7）；
  *   pool_breaker_open    限流熔断器那边这条通道还在冷却（复用它的读口）；
  *   pool_half_open       退避期满的半开态：只放一个探活名额，名额已被占；
+ *   pool_lane_unhealthy  零产出判死账达熔断阈值的车道（@since task_1798549269842_121）——
+ *                        排除（本拍别派它），不是挂起；心跳/复位清账 ⇒ 自动回岗；
  *   pool_full            池的在办数（含没消费的唤醒票）到了策略的 concurrency；
  *                        口径（R4「派单式 C−N」）：C = 池的总容量（concurrency），
  *                        N = 拉取保留槽数（缺省 1，可配 0 关闭）——
@@ -118,6 +120,13 @@ export interface DispatchPoolState {
   readonly breakerUntil: number;
   /** 半开态的探活名额已被占。 */
   readonly probeBusy: boolean;
+  /**
+   * 零产出判死账达阈值 ⇒ 这条车道**排除**（@since task_1798549269842_121）——
+   * 泵按熔断读口的 `view.zeroOutputDeaths` 算好（匹配只认入参，判据在 pump.ts）。
+   * why 用布尔而不是计数：匹配面只回答「这个池此刻能不能接」，阈值判据单源在泵。
+   * why 可选：`DispatchPoolState` 是跨面契约，旧桩没带它 = 没出过事（缺省不排除）。
+   */
+  readonly laneUnhealthy?: boolean;
   /** 本小时已花（token）。 */
   readonly spent: number;
   /** 下一次允许唤醒的最早时刻（池级唤醒节流；0 = 不节流）。 */
@@ -133,6 +142,7 @@ export type PoolBlock =
   | 'pool_backoff'
   | 'pool_breaker_open'
   | 'pool_half_open'
+  | 'pool_lane_unhealthy'
   | 'pool_full'
   | 'pool_budget'
   | 'pool_budget_reserved';
@@ -166,6 +176,7 @@ const MATCH_STAGES: readonly (readonly MatchBlock[])[] = [
     'pool_backoff',
     'pool_breaker_open',
     'pool_half_open',
+    'pool_lane_unhealthy',
     'pool_full',
     'pool_budget',
     'pool_budget_reserved',
@@ -542,6 +553,15 @@ function poolGate(
   }
   if (state.probeBusy) {
     return { block: 'pool_half_open', detail: `池 ${pool} 半开：探活名额已被占` };
+  }
+  if (state.laneUnhealthy === true) {
+    // 零产出判死账达阈值（@since task_1798549269842_121）：这条车道连续零产出判死
+    //   达熔断阈值 ⇒ 排除（本拍不派它）——**不是挂起**（别的池照常派）；
+    //   账在成功心跳 / 人工复位时清零 ⇒ 车道自动回岗。
+    return {
+      block: 'pool_lane_unhealthy',
+      detail: `池 ${pool} 的通道零产出判死累计达熔断阈值（lane_unhealthy），本拍排除、等心跳/复位回岗`,
+    };
   }
   if (state.capacity > 0) {
     // R4「派单式 C−N」口径：拉取式用满 C，派单式只能用 C−N（份额让位给保留槽）。

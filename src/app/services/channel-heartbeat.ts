@@ -66,6 +66,24 @@ export const CHANNEL_HEARTBEAT_INTERVAL_MULTIPLIER = 8;
 export const CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD = 3;
 
 /**
+ * 零产出判死的**通道健康账**进账阈值（缺省 3 次）—— @since task_1798549269842_121。
+ *
+ * what：「零产出判死」= **受理后零产出**的运营死因族（失败分类码 `idle_timeout`：
+ *   空闲看门狗判死 / 空闲零产出豁免连坐到顶强制收尸 / openclaw 受理段
+ *   provision_timeout 主动 fail-fast —— 死亡链 cat 不同，任务级失败码同源）。
+ *   同一条通道累计这么死够阈值 ⇒ 这条车道**不再进派单均衡的候选**（挪过去就是再烧一单
+ *   ⇒ 白派），心跳**继续探**（恢复即回岗）。
+ *
+ * why 是 3：与 {@link CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD} 同款口径 ——
+ *   一次判死可能是个别单子的问题，两次可能是赶上了通道抖动的尾巴；
+ *   **三单连续零产出判死**（2026-12-29 openclaw 车道真机实证：三连
+ *   provision_timeout，m143/m150 连坐）才够格说「这条车道坏了」。
+ *   与心跳账**同册不同格**：这个计数只进**均衡排除**的判据，
+ *   不改观察态三档（unavailable 仍是心跳账专属的档），也不占失败退避档位。
+ */
+export const LANE_ZERO_OUTPUT_UNAVAILABLE_THRESHOLD = 3;
+
+/**
  * 心跳探测的**最短间隔**（30 秒）—— @since mission_1797720454678_8。
  *
  * why 要这道地板：心跳间隔被配得很小（甚至 0）时，若照排期立刻再探，
@@ -97,6 +115,11 @@ export interface ChannelHeartbeatTuning {
   /** 连续失败多少次 ⇒ 标注疑似永久不可用。 */
   readonly unavailableThreshold: number;
   /**
+   * 连续**零产出判死**多少次 ⇒ 派单均衡排除这条车道（@since task_1798549269842_121；
+   * 缺省 {@link LANE_ZERO_OUTPUT_UNAVAILABLE_THRESHOLD}）。
+   */
+  readonly zeroOutputThreshold: number;
+  /**
    * 两次探测之间的**地板**（ms）—— @since mission_1797720454678_8。
    *
    * why 独立一项：它约束的是**探测频率**（防探针自旋），
@@ -111,6 +134,7 @@ export const DEFAULT_CHANNEL_HEARTBEAT_TUNING: ChannelHeartbeatTuning = {
   maxIntervalMs: CHANNEL_HEARTBEAT_MAX_INTERVAL_MS,
   intervalMultiplier: CHANNEL_HEARTBEAT_INTERVAL_MULTIPLIER,
   unavailableThreshold: CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD,
+  zeroOutputThreshold: LANE_ZERO_OUTPUT_UNAVAILABLE_THRESHOLD,
   minIntervalMs: CHANNEL_HEARTBEAT_MIN_INTERVAL_MS,
 };
 
@@ -138,6 +162,12 @@ export interface ChannelHeartbeatState {
   readonly unavailableNotified: boolean;
   /** 副驾传参覆盖的间隔（ms；null = 用缺省档）。 */
   readonly overrideIntervalMs: number | null;
+  /**
+   * 连续**零产出判死**次数（@since task_1798549269842_121）——
+   * 通道健康账的另一个格子：成功心跳 / 人工复位**清零**；
+   * 达阈值 ⇒ 派单均衡排除该车道（判据在消费面，见 gateway assign 与调度泵）。
+   */
+  readonly zeroOutputDeaths: number;
 }
 
 /** 心跳结算的结局（与熔断结算同词表：done / rate_limited / failed）。 */
@@ -168,6 +198,7 @@ export function createChannelHeartbeatState(): ChannelHeartbeatState {
     lastHeartbeatOk: null,
     unavailableNotified: false,
     overrideIntervalMs: null,
+    zeroOutputDeaths: 0,
   };
 }
 
@@ -251,6 +282,50 @@ export function ensureHeartbeatScheduled(
 }
 
 /**
+ * **零产出判死进账**（@since task_1798549269842_121）—— 专用窄口，与 429 的
+ *   {@link ensureHeartbeatScheduled} 分开。
+ *
+ * 口径：
+ *   - 计数 +1 **先于一切早退**：每一笔判死都要落到账上（漏一笔 = 漏一次车道故障证据）；
+ *   - 观察态拉 degraded（**不动** unavailable 档 —— 那是心跳账专属）；
+ *   - 排期兜底：没有**未到期**的排期才排（已有排期不推迟 —— 心跳永不停止，
+ *     账满也一样，恢复路径不因账满而断）。
+ *
+ * why 不复用 {@link ensureHeartbeatScheduled}：那扇门同时被 429 结算走
+ *   （「没排期才排期」的原语义）—— 在里面 +1，每笔限流都会给零产出账记账，
+ *   两本账互不顶替的口径就破了。
+ *
+ * @param at 这一刻（ms；调用方注入）。
+ */
+export function noteZeroOutputDeathState(
+  state: ChannelHeartbeatState,
+  at: number,
+  tuning: ChannelHeartbeatTuning = DEFAULT_CHANNEL_HEARTBEAT_TUNING
+): ChannelHeartbeatState {
+  const degraded: ChannelHeartbeatState =
+    state.observation === 'healthy' ? { ...state, observation: 'degraded' } : state;
+  const withDeaths: ChannelHeartbeatState = {
+    ...degraded,
+    zeroOutputDeaths: degraded.zeroOutputDeaths + 1,
+  };
+  if (withDeaths.nextHeartbeatAt !== null && withDeaths.nextHeartbeatAt > at) return withDeaths;
+  return scheduleHeartbeat(withDeaths, at, tuning);
+}
+
+/**
+ * 这条通道是不是被**零产出判死账**推到了「均衡排除」档（@since task_1798549269842_121）。
+ *
+ * why 单独一把尺：阈值判据只有一份（消费面 import 本文件的常量与这一条判据，
+ *   不许各写一份散落漂移）。
+ */
+export function isLaneZeroOutputUnhealthy(
+  state: Pick<ChannelHeartbeatState, 'zeroOutputDeaths'>,
+  tuning: ChannelHeartbeatTuning = DEFAULT_CHANNEL_HEARTBEAT_TUNING
+): boolean {
+  return state.zeroOutputDeaths >= Math.max(1, tuning.zeroOutputThreshold);
+}
+
+/**
  * 心跳结算 ⇒ 新状态。
  *
  * 口径：
@@ -280,6 +355,8 @@ export function applyHeartbeatResult(
         lastHeartbeatOk: true,
         unavailableNotified: false,
         overrideIntervalMs: state.overrideIntervalMs,
+        // 成功心跳 = 上游最新证据说这条通道能用 ⇒ 零产出判死账一并清零（车道回岗）。
+        zeroOutputDeaths: 0,
       },
       becameUnavailable: false,
       recovered,

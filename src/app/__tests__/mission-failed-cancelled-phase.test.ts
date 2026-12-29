@@ -219,7 +219,7 @@ function makeHarness(options: HarnessOptions) {
   };
   const service = createTaskService(deps);
   const stop = service.start();
-  return { store, manager, missionManager, missionReports, stop };
+  return { store, manager, missionManager, missionReports, stop, service };
 }
 
 function assignWorkspaceTask(manager: ReturnType<typeof createTaskManager>): ReturnType<typeof manager.assignTask> {
@@ -245,6 +245,54 @@ function assignWorkspaceTask(manager: ReturnType<typeof createTaskManager>): Ret
 const IDLE_TIMEOUT_EVENTS: readonly TransportEvent[] = [
   { type: 'error', code: 'idle_timeout', message: '连续 900000ms 无输出，已终止本地 CLI 进程' },
 ];
+
+// ============================================================================
+// 零产出判死 ⇒ 通道健康账（@since task_1798549269842_121 · SPEC mission_160R2）
+//   喂账集成钉子：失败收尾链（task.failed）是唯一汇聚点 ⇒ 判死进账走同一拍。
+// ============================================================================
+
+describe('零产出判死进通道健康账（失败收尾链喂账）', () => {
+  it('idle_timeout 判死 ⇒ 快照里该通道 zeroOutputDeaths ≥ 1（2026-12-29 openclaw 三连案的喂账路径）', async () => {
+    const h = makeHarness({ headCommit: BASE_COMMIT, changes: [], events: IDLE_TIMEOUT_EVENTS });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('failed');
+
+      // 进账：claude-code 通道的零产出判死账 ≥ 1（观察态落 degraded —— 证据异常，不是 unavailable）。
+      const channel = h.service
+        .rateLimitSnapshot()
+        .channels.find((item) => item.kinds.includes('claude-code'));
+      expect(channel).toBeDefined();
+      expect(channel!.view.zeroOutputDeaths ?? 0).toBeGreaterThanOrEqual(1);
+      expect(channel!.view.observation).toBe('degraded');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('nonzero_exit（这单做砸了）⇒ 不进账：零产出账只记「受理后零产出」的死因族', async () => {
+    const h = makeHarness({
+      headCommit: BASE_COMMIT,
+      changes: [],
+      events: [{ type: 'error', code: 'nonzero_exit', message: 'connection lost' }],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+      expect(h.store.getState().tasks?.find((item) => item.id === task!.id)?.status).toBe('failed');
+
+      const channel = h.service
+        .rateLimitSnapshot()
+        .channels.find((item) => item.kinds.includes('claude-code'));
+      // 通道存在（跑过单），但零产出账是 0 ——「做砸了」≠「车道坏了」。
+      expect(channel).toBeDefined();
+      expect(channel!.view.zeroOutputDeaths ?? 0).toBe(0);
+    } finally {
+      h.stop();
+    }
+  });
+});
 
 afterEach(() => resetBus());
 
