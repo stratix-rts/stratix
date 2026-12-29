@@ -60,6 +60,8 @@ export type MissionAction =
    * （取消会留墓碑、重建会断掉检查点与子任务链）。
    */
   | { type: 'reopen' }
+  /** `revive` —— cancelled → pending（受控复活；done 仍不可逆）。 */
+  | { type: 'revive' }
   /**
    * `settle-channel-reassign` —— running / awaiting_review → awaiting_review
    * （@since task_1797464840163_27）。
@@ -792,11 +794,9 @@ export function missionTerminalPhaseLabel(phase: MissionPhase): string {
  * 都留不下），交付与回报**无处可落**：交付或成孤儿，收割要手工补账。
  *
  * why 方案①（拒收）而不是方案②（要求显式 reopen）：
- *  - 相位机**没有**终态 → 非终态的既有迁移边（applyMissionAction 对终态一律 reject，
- *    「终态历史不改写」是 core 的铁律）—— 方案② 要么发明第三种出路（契约禁止），
- *    要么要求先改相位机（扩大改动面且违反「历史不改写」纪律）；
- *  - 终态编组任务的既定出路是**新开一条编组任务**（stratix_mission_reopen / cancel /
- *    halt 工具对终态的既有口径都是 mission_terminal + 「要继续就新建一条编组任务」）；
+ *  - 本守卫建立时相位机没有终态 → 非终态迁移边，方案② 当时会扩大改动面；
+ *  - S3a 起仅 `revive` 给 cancelled 开了受控复活边；调用方须显式 mission.reopen，
+ *    挂载守卫仍在原地拒绝，绝不靠新任务挂载偷偷复活；done 仍只能新建编组任务；
  *  - 口径 B 的先例（missionBlocksTaskMount）：校验前移、受理前零副作用拒收 ——
  *    本守卫同形状，工具侧不另写相位判定。
  *
@@ -807,7 +807,9 @@ export function missionTerminalMountRejection(phase: MissionPhase): MissionTermi
   return {
     code: phase === 'cancelled' ? 'mission_terminal_cancelled' : 'mission_terminal_done',
     label: missionTerminalPhaseLabel(phase),
-    hint: '终态编组任务不接受任务终态回报（历史不改写）；要继续就新建一条编组任务（stratix_mission_create + stratix_mission_confirm）后挂 mission_id 派单',
+    hint: phase === 'cancelled'
+      ? '已取消编组不接受新任务挂载；先显式 stratix_mission_reopen 回 pending 再 confirm，或用 stratix_mission_create 新建后挂 mission_id 派单'
+      : 'done 不可逆；要继续就新建一条编组任务（stratix_mission_create + stratix_mission_confirm）后挂 mission_id 派单',
   };
 }
 
@@ -1085,7 +1087,9 @@ export function applyMissionMetadata<
 }
 
 export function applyMissionAction(current: MissionView, action: MissionAction): MissionTransition {
-  if (isTerminalPhase(current.phase)) return reject(current);
+  if (isTerminalPhase(current.phase) && !(action.type === 'revive' && current.phase === 'cancelled')) {
+    return reject(current);
+  }
 
   switch (action.type) {
     case 'assign': {
@@ -1157,6 +1161,11 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
     case 'reopen': {
       if (current.phase !== 'awaiting_review') return reject(current);
       return move(current, 'running');
+    }
+    // cancelled → pending（S3a · C 方案）：只开这一条受控复活边，其余字段与原检查点保留。
+    case 'revive': {
+      if (current.phase !== 'cancelled') return reject(current);
+      return move(current, 'pending');
     }
     case 'complete': {
       // 只认 awaiting_review（@since task_1797009318241_10）：done 只认**复核后的显式关闭**。

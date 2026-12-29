@@ -11,6 +11,9 @@
  *   3. 不在测试里自写一套相位判定 —— 断言全部对着 core 落库后的真实状态。
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
+
 import { emitCommand } from '../../../core/bus';
 import { createMissionManager } from '../../../core/mission';
 import { createCoreRuntime } from '../../../core/runtime';
@@ -274,19 +277,21 @@ describe('stratix_mission_reopen（task_1797384993509_29）：受控重开', () 
     ).toBe('done');
   });
 
-  it('cancelled 拒绝 mission_terminal（墓碑不改写）', async () => {
-    const host = makeHost();
-    const manager = createMissionManager({ store });
-    const missionId = createMissionViaManager(manager);
-    expect(manager.cancelMission(missionId)?.phase).toBe('cancelled');
+  it('cancelled → pending 受控复活（原检查点保留，相位真过 core）', async () => {
+    const dataDir = fs.mkdtempSync(path.join('/tmp', 'stratix-mission-reopen-'));
+    try {
+      const host = makeHost({ dataDir });
+      const manager = createMissionManager({ store });
+      const missionId = createMissionViaManager(manager);
+      expect(manager.cancelMission(missionId)?.phase).toBe('cancelled');
 
-    const error = await expectToolError(
-      missionReopenTool,
-      host,
-      { mission_id: missionId, reason: '叫停了再开' },
-      'mission_terminal'
-    );
-    expect(error.message).toContain('cancelled');
+      const data = await call(missionReopenTool, host, { mission_id: missionId, reason: '叫停了再开' });
+      expect(data.previous_phase).toBe('cancelled');
+      expect(data.phase).toBe('pending');
+      expect((store.getState().missions ?? []).find((item) => item.id === missionId)?.phase).toBe('pending');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('任务不存在 → mission_not_found', async () => {

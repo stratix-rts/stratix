@@ -80,7 +80,7 @@ export const MISSION_STATE_MACHINE_LINES: readonly string[] = [
   'awaiting_review → running：重开（reopen，仅此一相可 reopen）/ 自动重试（retry-automatic）/ 释放人工复核（release-manual-review）',
   'awaiting_review → done：收尾（complete，只认复核后的显式关闭）；pending → done：撤回确认 / 交付已并回血统的收割关单（withdraw-confirm / harvest-complete）',
   'confirmed / running / awaiting_review → halted：可逆挂起（suspend，stratix_mission 域的独立 action；resume 与它配对恢复）；halted → 原相位：恢复（resume）—— halt 超时策略（haltPolicy.onTimeout=resume）到点由编排面自动 resume；挂起级联把名下在办角色任务逐条 hold（status 原值不动 + hold 留痕，pending 不动）',
-  '任意相位 → cancelled：叫停（cancel）；终态 done / cancelled 不可逆（cancelled → pending 的重开在 core 尚无实现）',
+  '任意相位 → cancelled：叫停（cancel）；cancelled → pending：受控复活（revive，原检查点保留并追加 mission_reopen 台账）；done 不可逆',
   '级联（实况）：任务失败按失败码分流 —— 连坐码把编组带去 cancelled（可配豁免），hold 码只记检查点、编组保持 running 可返修重派；在办撤单不连坐',
 ];
 
@@ -89,7 +89,7 @@ export const ENUM_TABLE_LINES: readonly string[] = [
   '■ 枚举表',
   `priority：${MISSION_PRIORITIES.join(' / ')}（缺省 P2）`,
   `task.state：${TASK_STATES.join(' / ')}（done≙completed 唯一不可逆终态；failed / cancelled 可 reopen → queued；awaiting_approval 可 resume → running）`,
-  `mission.state：${MISSION_PHASES.join(' / ')}（终态 done / cancelled；halted 非终态可 resume 回原相位；reopen 只认 awaiting_review → running）`,
+  `mission.state：${MISSION_PHASES.join(' / ')}（done 不可逆；cancelled 可 revive → pending；halted 非终态可 resume 回原相位；reopen 认 awaiting_review → running）`,
   `unit.state：${UNIT_STATES.join(' / ')}（角色单位的忙闲投影；设计词 idle / claimed / running 对应驱动权与车道口径，以 unit.state 为准）`,
   `review.decision：${REVIEW_DECISIONS.join(' / ')}（stratix_governance review_submit；设计词 verdict pass / fail 尚未落地）`,
   `escalate.level：${ESCALATE_LEVELS.join(' / ')}（stratix_escalate_report；设计词 owner / ops 尚未落地）`,
