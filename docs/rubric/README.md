@@ -8,6 +8,7 @@
 docs/rubric/
 ├── README.md                    ← 本文件
 ├── SOLO_OBE_RUBRIC.md          ← 通用量表体系（三阶段流水线 + D1-D6/C1-C6 + SOLO 判定细则）
+├── agent_acceptance_presets.md  ← 受影响面验收预设（派单方写 brief 的验证命令 / 写范围时查；按受影响面分域，MCP 面为首节）
 ├── v3/                          ← V3 实验组（D1-D6 + C1-C6）
 │   ├── CC_V3_RUBRIC.md         ← V3 任务专属代码量表（C1-C6）
 │   ├── CC_V3_REQUIREMENTS_RUBRIC.md ← V3 需求设计量表（R1-R5）
