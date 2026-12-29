@@ -121,4 +121,3 @@
 | 101 | `stratix_governance` | governance | review_submit/escalate_report/eval_confirm | 38.4 | 写 |
 | 102 | `stratix_vision` | vision | describe | 38.5 | 只读 |
 | 103 | `stratix_label` | label | define | 38.6 | 写 |
-

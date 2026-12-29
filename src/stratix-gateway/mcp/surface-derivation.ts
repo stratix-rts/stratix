@@ -433,4 +433,3 @@ export function verifyLegacySurface(
   }
   return problems;
 }
-
