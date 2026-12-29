@@ -4058,7 +4058,8 @@ scripts/stratix-dispatch.py assign \
 > **鉴权**：与 `stratix_task_assign` 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 `driver_not_active`（不可重试）；任务信封不在当前副本作用域按 `task_not_found` 拒收。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算），**审计行的 actor 就是过鉴权的那个身份**。
 > **driver 入参（可选 · v1.72 补 · task_1797399499333_14）**：`driver`（string，1..100 码点）—— 行使身份。端点缺省身份是**端点属性**、不是调用方属性：公共端点被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方被挡死（2026-12-16 真机事故）。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
 > **failed 交付的原生并回通道（v1.88 补 · @since task_1797854573942_16）**：任务已 failed 但这次失败**留下了交付快照**（工作区分支长出过提交）⇒ 交付是可以并回基线的（典型形态：门禁全绿后死在「写交付报告」步，真机 m35）—— 传 `merge_failed=true`，本产品直接把交付并回基线并记台账，**取代**「父会话手工 git merge + rescue=true 补台账」两步绕路，回执带 `source=failed_merged`。资格门三道缺一不可：① **快照成形**（信封 `workspace.headCommit ≠ baseCommit`）；② **门禁证据不是红的**（信封里有 `g2` / `postMortem` 段且 `status ≠ 'passed'` ⇒ 拒；**没有**门禁段 ⇒ **放行**，由父会话用 `merge_failed=true` 这一显式动作裁决 —— failed 任务多半死在交付复核之前，压根没有机器可核的门禁段，真机 m35 就是这一形态：worker 自跑门禁全绿但信封里没有 `g2` 段；这与 completed 主路那把「必须有绿证据」的尺**故意不同**）；③ **失败分类码不是门禁红 / 人为否决**（`verification_failed` / `write_scope_violation` / `delivery_evidence_incomplete` / `size_limit_exceeded` / `proxy_rejected` / `aborted`）。任一不满足即拒（`illegal_transition`）—— **被门禁判死**的失败交付绝不进主线（但「没验过」不拒）。**`rescue=true` 的既有窄门（只补台账、绝不跑 git）逐字不变**：不传 `merge_failed` 时 failed 交付的拒收文案与错误码照旧。
-> **错误**：`driver_not_active` / `task_not_found`（没有这条任务，或它不在当前副本作用域）/ `illegal_transition`（任务没跑完 / 门禁证据不足 / 信封缺 workspace / 合并失败 —— 现场保留）/ `invalid_arguments`（taskId 缺失）/ `internal_error`（本进程没有合并端口或任务结果读口）。
+> **假红裁决通道（v1.115 补 · @since task_1798569526236_40 · R2）**：资格门把 `verification_failed` 列入显式拒绝（道 ③ 的失败码名单 + 道 ② 的红证据），而**验收命令自身的缺陷**也会产出同一个码 —— 实证 task_1798565207495_26：验收命令 `test -n "$(git status --porcelain docs/ reports/)"` 只看未提交改动，worker 按合同提交后恒空 ⇒ `verification_failed` 假红；交付内容完整（父会话 diff 抽查通过）却被窄门照拒，只剩整轮 R2 零内容重交付。⇒ 只带 `review_override=true` + `review_evidence`（对象：`reviewer` 复核人 / `sampled_scope` 抽查范围 / `reason` 理由；三字段 trim 后非空、各 ≤500 码点、不许表外键）**直调强行并回并留痕**（failed 交付快照成形 ⇒ 走正门默认档，资格门 ②③ 由 override 强开）。**开门范围只有 verification_failed 形态那一支**：道 ③ 的任务失败码必须是 `verification_failed`（`write_scope_violation` / `delivery_evidence_incomplete` / `size_limit_exceeded` / `proxy_rejected` / `aborted` 等其余码一律不放宽），道 ② 的红证据自己标的 `failureCode` 也必须是 `verification_failed`；道 ①（快照成形）与落盘侧全部守卫（dirty tree / detached / docs 路由 / 幂等门）不因它放宽。**不给 override 时行为逐字不变**（照拒、错误信息不变）；给了但不适用 ⇒ 照拒（错误正文与不给时相同，`details.review_override.applied=false` + 不适用原因）。**留痕三处**：回执多一个 `review_override` 键（来源 / 复核人 / 抽查范围 / 理由 / 被强开的失败码）、台账行多一个 `reviewOverride` 附加键、任务挂了编组时自动记一条 `mission.checkpoint`（并回提交 + 复核证据）；任务保持 `failed`（`failed_is_truth`，completed/failed 状态机不动）。**互斥照 supersede 先例**：`review_override` 与 `rescue=true` / `merge_failed=true` / `supersede=true` 同给 ⇒ `invalid_arguments`（零副作用拒收）；`review_evidence` 不能单独给（同样 `invalid_arguments`）；`dry_run` 预检不消费 override（它如实报红证据）；两道门本来就放行时 override **不被消费、不留痕**（留痕只记「真的开了门」的事实）。
+> **错误**：`driver_not_active` / `task_not_found`（没有这条任务，或它不在当前副本作用域）/ `illegal_transition`（任务没跑完 / 门禁证据不足 / 信封缺 workspace / 合并失败 —— 现场保留）/ `invalid_arguments`（taskId 缺失 / override 形状不合规或与 rescue / merge_failed / supersede 同给）/ `internal_error`（本进程没有合并端口或任务结果读口）。
 
 **inputSchema**
 
@@ -4069,7 +4070,9 @@ scripts/stratix-dispatch.py assign \
       "description": "要并回的交付的任务号（stratix_unmerged_deliveries 清单里的 taskId）" },
     "instance": { "type": "string", "description": "可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）" },
     "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" },
-    "mergeFailed": { "type": "boolean", "default": false, "description": "可选：true = failed 交付的原生并回（这次失败留下了交付快照 ⇒ 直接并回基线并记台账；没快照 / 门禁判死（门禁证据是红的）/ 失败码被门禁或人工否决一律拒；没有门禁证据 ⇒ 由你这次显式调用裁决）。缺省 false = 既有主路（completed 交付并回），failed 交付照旧拒收。" }
+    "mergeFailed": { "type": "boolean", "default": false, "description": "可选：true = failed 交付的原生并回（这次失败留下了交付快照 ⇒ 直接并回基线并记台账；没快照 / 门禁判死（门禁证据是红的）/ 失败码被门禁或人工否决一律拒；没有门禁证据 ⇒ 由你这次显式调用裁决）。缺省 false = 既有主路（completed 交付并回），failed 交付照旧拒收。" },
+    "reviewOverride": { "type": "boolean", "default": false, "description": "可选：true = 假红裁决通道（资格门因 verification_failed 拒收、父会话复核 diff 确认是验收命令自身缺陷 ⇒ 强开并回并留痕；只开 verification_failed 形态，快照成形与落盘侧守卫不放宽）。与 mergeFailed / rescue / supersede 互斥（同给 invalid_arguments）；必须与 reviewEvidence 同给。缺省 false = 行为逐字不变。" },
+    "reviewEvidence": { "type": "object", "description": "复核裁决证据（reviewOverride=true 时必给）：reviewer 复核人 / sampledScope 抽查范围 / reason 理由，三字段 trim 后非空、各 ≤500 码点、不许表外键。" }
   },
   "required": ["taskId"]
 }
@@ -4089,6 +4092,30 @@ failed 原生并回（`mergeFailed=true`）的回执形状与上面**逐字同�
 `"poll": { "tool": "stratix_unmerged_deliveries", "args": {} }`
 （并回后的下一步是「确认它已从未并回清单里排除」，不是再读一次任务结果）。
 
+假红裁决通道（只带 `review_override=true` + `review_evidence` 直调）的回执形状与
+failed 正门默认档（`source=delivered-from-failed`）**逐字同款**，只多一个键：
+
+{ "ok": true, "data": {
+  "task_id": "task_1798..._26", "status": "merged", "branch": "stratix/task_1798..._26",
+  "base_commit": "abc1234", "merge_commit": "def5678", "detail": null, "scene": null,
+  "source": "delivered-from-failed",
+  "review_override": { "source": "review_override",
+    "reviewer": "寻迹（父会话）", "sampled_scope": "docs/ 与 reports/ 全部增量 diff",
+    "reason": "验收命令 test -n \"$(git status --porcelain docs/ reports/)\" 在 worker 提交后恒空 —— 假红",
+    "override_failure_code": "verification_failed" },
+  "audit_file": "delivery-merges-audit.jsonl",
+  "poll": { "tool": "stratix_unmerged_deliveries", "args": {} } } }
+```
+
+最小调用（方言归一后 wire 上就是这两个 snake 键）：
+
+```
+stratix_delivery_merge { "taskId": "task_1798..._26",
+  "reviewOverride": true,
+  "reviewEvidence": { "reviewer": "寻迹（父会话）", "sampledScope": "docs/ 与 reports/ 全部增量 diff",
+                      "reason": "验收命令提交后恒空 —— 假红" } }
+```
+
 `status` = `merged`（真合并了）/ `already_merged`（已在基线里，幂等回执）/ `dirty_tree`（工作区不干净，拒收不动手）。合并失败的**错误信封**：`illegal_transition` + `details.taskId` / `branch` / `base_commit` / `scene`（现场目录）—— 现场只保留不清洗（绝不自动 reset / stash / checkout），人工接手后重试。
 
 > **detached 场景行为（v1.95 补 · @since task_1798154863587_1）**：发版部署把项目根置于游离头（detached HEAD）是有意行为。主根 detached 时，**已并回的交付照回 `already_merged` 幂等回执**（merge-base 祖先 / 同树两个探针与主正路同一把尺，零副作用零引用变化，先问幂等再拒）—— 门零不再拦在幂等门前面（2026-12-25 06:4x 实证：completed 交付在门零被拒、幂等门走不到 ⇒ 收割死锁，父会话被迫做三步引用手术）。**真未并回才拒收**（游离头上不产没有引用指向的孤儿合并提交），死因在 detached at <sha> 之外**必须含回落根变量名 `STRATIX_DELIVERY_MERGE_DEV_CHECKOUT` 与一行修复线索**（设为开发检出路径并重启服务走回落正门，或将交付人工并回基线）。
@@ -4096,6 +4123,8 @@ failed 原生并回（`mergeFailed=true`）的回执形状与上面**逐字同�
 > **回落根语义（@since task_1797783090699_42 · task_1798154863587_1 补文档）**：环境变量 `STRATIX_DELIVERY_MERGE_DEV_CHECKOUT` 指向主仓的开发检出（同一仓 `git worktree add` 出的检出，HEAD 在分支上）——主根 detached 且真未并回时，合并改在这个检出里执行（同一套守卫 + 同一套 no-ff 合并流），回执 `scene` 写实际合并根。**没配（空白归一为没配）⇒ 不猜旁门**：已并回走幂等（见上），真未并回按上面拒收信封报「回落根未配置」；配了但回落检出不在分支上 / 判不了 ⇒ 照 failed 落，死因写明回落检出的毛病。
 
 **门禁证据（只读信封，不重跑）**：信封有 `g2` 段 ⇒ `g2.status='passed'` 且 `g2.verification` 至少一条 `exitCode=0`；没有 g2 的老信封 ⇒ 回落 `verification.exitCode===0`；证据不足 = `illegal_transition`（不重新跑门禁 —— 门禁是执行环的职责，本工具只读它的结论）。
+
+> **强开只在工具层（v1.115 补）**：`review_override` 的资格门强开（②③ 两道因 `verification_failed` 拒收那一支）全部发生在**工具层**（orchestration.ts 的 handler）；落盘侧合并端口对 override **一条守卫都不放宽**（dirty / detached / docs 路由 / 幂等门照旧）、合并动作与提交说明一字不变，只在真跑 `git merge` 的那一刻留一行进程日志。留痕三处（回执键 / 台账 `reviewOverride` 附加键 / mission checkpoint）全归工具层。
 
 **映射与落点**：工具 `src/stratix-gateway/mcp/tools/orchestration.ts` 的 `deliveryMergeTool`；执行面 = `McpHost.mergeDelivery`（生产实现 `createDeliveryMergeNode({ cwd: () => booted.resolveDispatchRoot(), fallbackCwd: () => booted.resolveDeliveryMergeDevCheckout() })`，组合根接线，公共端点与副驾端点同一实例；串行化归工具层的进程内 promise 链）；审计 = `<dataDir>/delivery-merges-audit.jsonl`（≤500 行滚动，append-only，先动作后审计 —— git 动作回退不了，审计缺记只告警不拦）。**写面**：`readOnly=false`。
 
@@ -5747,6 +5776,7 @@ tool_count 恒等注册表件数（103）、结果面唯一性（result 动词�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.115 | 2026-12-30 | **假红裁决通道 + 派单验收命令词形提示（§2.64 增两入参 · tools/list 不变）**（task_1798569526236_40 · R2 续 task_1798567595020_35）：① **`stratix_delivery_merge` 增 `review_override` + `review_evidence` 两个可选入参（§2.64）** —— 资格门因 `verification_failed` 拒收（实证 task_1798565207495_26：验收命令 `test -n "$(git status --porcelain docs/ reports/)"` 在 worker 按合同提交后恒空 ⇒ 假红）、父会话复核 diff 确认交付完好时强开并回并留痕（回执 `review_override` 键 / 台账 `reviewOverride` 附加键 / mission checkpoint 三处）；只开 verification_failed 形态那一支，快照成形与落盘侧守卫一条不放宽；与 rescue / merge_failed / supersede **互斥**（照 supersede 先例，invalid_arguments 拒收）；不给 ⇒ 行为逐字不变。② **派单验收命令词形提示（warn-and-continue）** —— 验收命令或 brief 含 `git status --porcelain` / `-s` / `--short` 词形 ⇒ stderr 提醒「只看未提交改动、提交后恒空 / 恒真」，不拦派单不改写合同；MCP 侧 `contract-consistency.ts` 与 `scripts/stratix-dispatch.py` 同源（跨语言测试钉死） | ✅ 新增可选参数，缺省行为不变（不给 override ⇒ 既有拒收文案与错误码逐字不动；词形提示零命中零输出）；零新增工具（`tools/list` 不变）、零新增错误码（复用 `invalid_arguments` / `illegal_transition`）、零新增状态词；failed_is_truth 不动（override 并回后任务保持 failed） |
 | v1.113 | 2026-12-30 | **派单预设补契约面网（§4.3 Step 5 测试表增「MCP 面契约测试」行 · tools/list 不变 · 纯文档）**（task_1798565207495_26 · mission_1798565126900_23 · 照野）：收割 task_1798562255951_13 实证——brief 改了 `mcp/tools/` + `copilot.ts` 却没列 `tests/contract/mcp-face.test.ts`，worker 照 brief 自验全绿交付，父会话全量 jest 才发现 known 集合漏拼 `MISSION_ARCHIVE_MCP_TOOLS` 源（master 一度红，`841da03c` 修）。本批：① §4.3 Step 5 表末增一行——改 MCP 面（工具源 / 白名单 / 清单源五路径）必跑 `npx jest tests/contract/mcp-face.test.ts`；② 受影响面验收预设落 `docs/rubric/agent_acceptance_presets.md`（触发判据 + 验收命令 + 写范围配套 `tests/contract`——不并入则派单合同一致性预检零副作用拒派——+ 交付须知；非 MCP 面零变化）；③ 缺口定位写进预设 §2：现有两道派单预检都是从验收命令反推写范围、无反向 | ✅ **纯文档**：工具名 / 入参 / 返回 / 错误码 / `tools/list` 顺序全部未动；运行时零改动（派单入口预检、门禁表、引擎一字不动）；预设是派单方纪律，非运行时强制；非 MCP 面任务验收零变化 |
 | v1.112 | 2026-12-30 | **名册归档查询面 A+B（§2.92 新增 · 主面 /mcp 一百零八 → 一百零九件）**（task_1798562255951_13 · mission_1798562221891_15 · 设计稿 `reports/design/mission-roster-archive-probe.md`）：① **A 段 · 新工具 `stratix_mission_archive`**（§2.92，mission 域只读面，排序位 29.93）—— 查**不在名册里**的编组任务：终态事实（收尾台账 `mission-settlements.jsonl`）+ 名册条目归档（新增 `mission-archive.jsonl`）+ 名下交付（生产库 `character_tasks` 的 `mission_id` 列）**三源拼装**；入参 `mission_id?` / `limit?` / `instance_id?`；② **B 段 · 终态拍追加归档**：core 终态迁移落地那一拍（与收尾台账上报**同一拍**）把名册条目追加归档（`mission-archive.jsonl`，append-only 一行一条，512 条上限按收尾时刻淘汰最旧并**留水位**）—— 补上被名册挤出后彻底丢掉的那半（title / brief 建单值 / unitIds / dependsOn / parentId / createdAt）；③ **双源口径写死**「名册为准、归档只补历史」（回执标 `source`；不静默合并）；④ 归档面**纯只读、绝不参与关单裁决**（读回与关单不同源，正面写进 docs/DATA-RETENTION.md） | ✅ 纯增量：既有工具的名字、入参、语义与缺省行为**均未变**（`DEFAULT_MCP_TOOLS` 逐字未动 —— 组合根自装，照管线三件 / 执行体上架两件的既有先例）；不新增错误码（复用 `internal_error`）、不新增相位；**状态机 / 在办名册语义 / `dropSettledMissions` / `MAX_MISSIONS=100` 零改动**；⚠️ **新增持久化面** `<dataDir>/mission-archive.jsonl`（只追加，512 条上限，淘汰留水位）；⚠️ **主面 /mcp 一百零八 → 一百零九件**（注册序变化是客户端提示词缓存的一部分）；⚠️ 新工具**进副驾白名单**（worker 白名单不变）；报告见 `reports/weak-model/task_1798562255951_13.md` |
 | v1.111 | 2026-12-29 | **halt 口径同步：`stratix_mission_halt` 的「取消墓碑、不可恢复」与可恢复挂起的 suspend 指路（§2.45 描述块 + 工具描述串同源对齐 · tools/list 一百零三件不变）**（task_1798509478141_68 · R2 改派砌墨）：① **口径缺口（实测）**——旧 halt 描述只写「任意非终态 → cancelled 并留终态墓碑」，既没写明这是**不可恢复**的取消墓碑，也没给可恢复挂起的指路 ⇒ 操作者想「暂停一下」却调 `stratix_mission_halt`，拿到的是终态墓碑（`previous_phase` 被打成终态 `cancelled`；原相位不保留、无配对 resume、挂起账 `haltedAt` / `haltedFrom` 不写）—— 暂停与终止被当成同一个动作。② **本批只改文案、两处同源**——`src/stratix-gateway/mcp/tools/mission.ts` 的 `stratix_mission_halt` 描述串，与 §2.45 的 **description** 块同步同一口径：halt = 取消墓碑、**不可恢复**（写明 `previous_phase` 被打成的终态）+ **要可恢复挂起用 `stratix_mission { action: "suspend" }`**（confirmed / running / awaiting_review → halted，带 `haltedFrom` 恢复落点，配对 `resume` 回原相位）。③ **边界（明确不做）**——halt 运行时行为**逐字未变**（仍是 core 的 `mission.cancel`：任意非终态 → `cancelled` 墓碑，挂载任务照跑、原相位不改）；「halt 代理到 suspend / 返回可恢复 halted 相」属**语义变更**，单列待 owner 裁决，本批**不实现**；相位词表与终态词表（终态只认 done / cancelled）零改动。 | ✅ **零行为变更**：工具名 / 入参（`mission_id` / `reason`）/ 返回形状（`previous_phase` / `phase` / `halted` / `mounted_tasks` / `note` / `poll`）/ 错误码目录逐字不变；halt 相位机语义逐字不变（`applyMissionAction` 的 `cancel` → `cancelled`）。✅ 零新增工具（tools/list 一百零三件不变）、零新增错误码、零新增状态词（`halted` 是既有可逆挂起相位，本批不碰）。⚠ **可见面变化**：`tools/list` 里 `stratix_mission_halt` 的 description 串多了两句口径（提示词缓存内容变；工具签名与回执形状不变） |

@@ -2,7 +2,8 @@
  * 文件职责：`stratix_delivery_merge` 的落盘侧 Node 实现 —— 对交付分支跑 `git merge --no-ff`
  *   与已并回基线的只读判定（`git merge-base --is-ancestor`），被 MCP 工具层经
  *   `host.mergeDelivery` 端口调用（@since task_1797327504494_37 · v1.64）。
- * 输入：交付分支与基线提交（来自任务信封的 workspace 段）、调用方自称（driver 身份）。
+ * 输入：交付分支与基线提交（来自任务信封的 workspace 段）、调用方自称（driver 身份）、
+ *   （可选）review_override 的复核证据（只留痕、不改任何判定）。
  * 输出：合并回执（结局 / 合并提交 / 分支 / 现场）；失败 = 结构化回执（outcome: 'failed'），
  *   **不清洗现场** —— MCP 工具层据此转 illegal_transition（failed_is_truth），现场留给人工接手。
  * 禁止事项：
@@ -78,6 +79,8 @@
  * @since task_1798415991026_31 · docs 线交付路由（git 事实识别 + docs 检出同套合并流 / 幂等识别 / 明确拒收）
  * @since task_1798427409286_5 · docs 识别 merge-base 语义修正（钉 docs 分支头派单不再误判）
  *   + 交付线声明优先（target_repo 声明赢过 git 事实探测，冲突留痕）
+ * @since task_1798569526236_40 · reviewOverride 留痕上下文（review_override 强开资格门的复核证据随入参带下；
+ *   落盘侧守卫不因它放宽、合并动作一字不变，只在真跑 git merge 的那一刻留一行进程日志）
  */
 
 import { spawnSync } from 'child_process';
@@ -145,6 +148,28 @@ export interface MergeDeliveryInput {
    * 缺省（undefined / null / false）⇒ 既有合并行为逐字不变。
    */
   readonly supersede?: boolean | null;
+  /**
+   * 显式复核裁决的留痕上下文（可选；@since task_1798569526236_40 · R2）——
+   * `stratix_delivery_merge review_override=true` 强开资格门（verification_failed 形态）时，
+   * 工具层把复核证据随入参带下来。**落盘侧守卫一条不因它放宽**（dirty / detached / docs 路由 /
+   * 幂等门照旧）、合并动作与提交说明一字不变；本层只在真跑 `git merge` 的那一刻留一行进程日志
+   * （审计账本 / 回执 / checkpoint 三处留痕仍归工具层 —— 文件头禁止事项 5 不变）。
+   * 缺省（undefined / null）⇒ 既有调用形状逐字不变、零日志。
+   */
+  readonly reviewOverride?: DeliveryReviewOverrideEvidence | null;
+}
+
+/**
+ * review_override 的复核证据（@since task_1798569526236_40 · R2）：父会话复核 diff 确认交付完好时，
+ * 带着它强行并回被 verification_failed 拒收的交付。三个字段 trim 后都非空（工具层把关）。
+ */
+export interface DeliveryReviewOverrideEvidence {
+  /** 复核人。 */
+  readonly reviewer: string;
+  /** 抽查范围（看过哪些文件 / 哪段 diff）。 */
+  readonly sampledScope: string;
+  /** 理由（为什么判这条红是验收命令自身的缺陷、不是交付缺陷）。 */
+  readonly reason: string;
 }
 
 export interface MergeDeliveryNodeOptions {
@@ -596,6 +621,16 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
       };
     }
 
+    // 显式复核裁决并回（@since task_1798569526236_40 · R2）：资格门由工具层强开，落盘侧守卫一条不放宽 ——
+    //   守卫全过、真要动手的这一刻留一行进程日志（账本 / 回执 / checkpoint 在工具层，本文件不写审计）。
+    const overrideEvidence = input.reviewOverride ?? null;
+    if (overrideEvidence !== null) {
+      console.warn(
+        `[Stratix][delivery-merge] review_override 并回：branch=${input.branch} 复核人=${overrideEvidence.reviewer} `
+        + `抽查范围=${overrideEvidence.sampledScope} 理由=${overrideEvidence.reason}`
+        + '（资格门由 review_override 显式裁决强开；落盘侧守卫不因它放宽）',
+      );
+    }
     const merged = run(runner, root, ['merge', '--no-ff', '--no-edit', input.branch], timeoutMs);
     const mergedOk = merged.status === 0;
     let mergeCommit: string | null = null;
