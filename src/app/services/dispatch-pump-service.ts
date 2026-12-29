@@ -33,6 +33,7 @@ import {
   deriveGoalTitle,
   isPullTask,
   matchesPathPrefix,
+  pendingBlockingQuestionOfTask,
   pipelineAfterQuestion,
   pipelineAfterSteerAnswer,
   type TaskPipeline,
@@ -1092,25 +1093,49 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     const granted = question.requestedPaths.filter((candidate) =>
       allowedPaths.some((prefix) => matchesPathPrefix(candidate, prefix)),
     );
-    if (granted.length === 0) return;
     const missing = question.requestedPaths.filter((candidate) => !granted.includes(candidate));
+    // 时序守门（@since task_1798521783946_102 · R5 时序缺陷）：blocking 且合同还没全覆盖时，
+    //   「缺路径」不等于「裁决完毕」。实证 task_1798510930750_72：泵在父会话裁决前落了 partial
+    //   且被 worker 读走 ⇒ worker 顺着「只写覆盖到的那几条」走必红降级路；十分钟后父会话才
+    //   steer 补授权 ⇒ granted 回执又被「文件已存在」的读法吞掉。挂起期间的真相是「还没裁决」。
+    //
+    //   判据单源：pendingBlockingQuestionOfTask（治理文档钦定的唯一位判据）。位被清 =
+    //   父会话已经裁决过 —— stratix_task_steer 的两条受理分路（无现场的「回答」分路与
+    //   有现场的续轮前清标记）都会 pipelineAfterSteerAnswer 清位；allowed_paths 补授权不清位
+    //   （合同当场扩开，由下面的 granted 全覆盖路收口）。两道防误报的合取与取数口径：
+    //   ① 位必须**曾被置上**（这条提问抬升成功过）——没抬成功的提问父会话根本没见过，
+    //     「位不在」只是没置过，不是裁决过；
+    //   ② 读**任务表的本拍现值**而非开拍快照 —— 抬升刚把位写上去（ask / pipeline 写口都落
+    //     任务表），开拍抓的 task 引用是旧的，判据要对准父会话看到的那份事实。
+    //   alreadyRaised 本身就含「这条提问抬升成功过」⇒ 没抬成功的提问位从没置上，
+    //   「位不在」只是没置过，不造 rejected（守门③的双保险长在 positionRuled 的前提里）。
+    const raisedTask = options.ports.getState().tasks?.find((item) => item.id === task.id);
+    const positionRuled = alreadyRaised ? pendingBlockingQuestionOfTask(raisedTask) === null : false;
+    // 守门①：blocking + 缺路径 + 还没裁决 ⇒ 整段 no-op：回执不写、提问不归档、pipeline 不动
+    //   （提问保持挂起、stage 停 needs_copilot，「需要你」继续看得到），下一拍再看。
+    if (question.blocking && missing.length > 0 && !positionRuled) return;
+    // 守门②：一条都没覆盖 ⇒ 不写（既有语义：什么都没批就落「全被拒」的回执是误报）；
+    //   例外：裁决已落 + blocking —— 那条 steer 没批任何路径就是**显式拒绝**，要给终局回执。
+    if (granted.length === 0 && !(positionRuled && question.blocking)) return;
     await writeContractAnswer(entry.directory, {
       taskId: task.id,
-      verdict: missing.length === 0 ? 'granted' : 'partial',
+      verdict: missing.length === 0 ? 'granted' : question.blocking ? 'rejected' : 'partial',
       allowedPaths,
       grantedPaths: granted,
       missingPaths: missing,
       at,
     });
-    if (missing.length === 0) {
-      // 全覆盖 ⇒ 收口：提问文件归档，下一拍不会重复抬升这一条。
+    if (missing.length === 0 || question.blocking) {
+      // granted 全覆盖 / rejected 显式拒绝 ⇒ 收口：提问文件归档，下一拍不会重复抬升这一条。
+      //   rejected 不 patchPipeline：位是 steer 受理时清的（裁决即回答），泵不再动一次
+      //   （重复 patch 会把 attempts 再抬一位，还会把清位后的阶段再写一遍）。
       await archiveContractQuestion(entry.directory);
       contractQuestions.delete(task.id);
       // 收口同时把 pipeline 上的阻塞提问挪出去（stage 回 implementing、question 键剔除）——
       //   补授权是经 stratix_task_steer 落的，裁决即回答：worker 读到回执就继续原 run，
       //   父会话的「需要你」不该再挂这条（mission_status 的 pending_question 同口径）。
       //   patchPipeline 端口可能没接（回路只接了 ask 那条口）⇒ 防空，接线了才写。
-      if (patchPipeline !== undefined) {
+      if (missing.length === 0 && patchPipeline !== undefined) {
         patchPipeline(task.id, pipelineAfterSteerAnswer(task.pipeline));
       }
     }

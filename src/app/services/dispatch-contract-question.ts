@@ -76,11 +76,20 @@ export interface ContractQuestion {
   readonly askedAt?: number;
 }
 
-/** 裁决回执的形状（父会话扩域后由泵写下）。 */
+/** 裁决回执的形状（父会话裁决后由泵写下）。 */
 export interface ContractAnswer {
   readonly taskId: string;
-  /** granted = 所请路径全部被合同覆盖；partial = 只覆盖了一部分（worker 只写覆盖到的那几条）。 */
-  readonly verdict: 'granted' | 'partial';
+  /**
+   * granted = 所请路径全部被合同覆盖；partial = 只覆盖了一部分且提问**不阻塞**
+   *   （worker 只写覆盖到的那几条）；rejected = 父会话**显式拒绝**（stratix_task_steer
+   *   受理即裁决：位已被清、合同没扩 ⇒ 别再等，也别硬写缺的那些路径）。
+   *
+   * why blocking 缺路径不给 partial（@since task_1798521783946_102 · R5 时序缺陷）：
+   *   抬升的同一拍合同还没扩是常态，partial 会被 worker 读走当成最终裁决，
+   *   顺着「只写覆盖到的那几条」走必红降级路；随后父会话补授权的 granted 回执
+   *   又被「回执文件已存在」的读法吞掉 ⇒ 时序冤案。挂起期间的真相是「还没裁决」，不落回执。
+   */
+  readonly verdict: 'granted' | 'partial' | 'rejected';
   /** 此刻合同的写范围（worker 按这一份判断哪些路径可以写；按目录前缀理解）。 */
   readonly allowedPaths: readonly string[];
   /** 所请路径里**已被合同覆盖**的那些（granted 时 = 所请全集）。 */
@@ -355,14 +364,20 @@ export function buildContractQuestionPromptBlock(input: {
       + '同样走本通道：先问，补进合同写范围再动笔。',
     `2. 写完后停下等回执：每 10 秒读一次 ${answerPath}（最多等 30 分钟）。`,
     '   · 回执 verdict=granted ⇒ 按回执里的 allowed_paths 继续干（那是合同此刻的写范围）。',
-    '   · 回执 verdict=partial ⇒ 只写 granted_paths 里的落点；missing_paths 里的别写。',
+    '   · 回执 verdict=partial ⇒ 只写 granted_paths 里的落点；missing_paths 里的别写（partial 只会落在非阻塞提问上）。',
     // 拒收这一档是本单补的（@since task_1798224473936_62）：此前 worker 只被教了两种裁决，
     //   拿到第三种（rejected）时不知道那是什么意思 ⇒ 继续干等（实证 task_1798217753500_37：连拒 6 次零反馈）。
-    '   · 回执 verdict=rejected ⇒ **你的提问文件被拒收了**（父会话那边没收到你的问题，文件本身有问题）：',
-    '     回执的 rejection 段里 reason 是拒收原因、field 点名是哪个字段不对、fields 是每个字段该写成什么样、',
-    '     retry.shape 是可以照抄的正确示例、retry.rules 是规矩（字段名用蛇形 task_id/question/blocking/…）。',
-    '     按它逐字段改写提问文件再等回执；同一份坏文件被连拒 3 次会升级（rejection.escalated=true）',
-    '     ⇒ 别反复重写同一份坏文件，把这个阻塞点如实写进报告。',
+    //   两种 rejected 要分清（@since task_1798521783946_102 · R5）：**裁决拒绝**（父会话看过你的提问、
+    //   决定不批）时回执有 missing_paths/granted_paths、没有 rejection 段 —— 别等了，也别硬写缺的路径；
+    //   **拒收**（文件本身不合法，父会话根本没收到）时回执带 rejection 段 —— 按它改写提问文件重试。
+    '   · 回执 verdict=rejected ⇒ 先看回执里有没有 rejection 段：',
+    '     · 没有 rejection 段 = 父会话**裁决拒绝**（看过提问、决定不批）：别等了，也别硬写缺的落点；',
+    '       把这个阻塞点如实写进报告。',
+    '     · 有 rejection 段 = **拒收**（你的提问文件本身不合法，父会话那边没收到）：',
+    '       回执的 rejection 段里 reason 是拒收原因、field 点名是哪个字段不对、fields 是每个字段该写成什么样、',
+    '       retry.shape 是可以照抄的正确示例、retry.rules 是规矩（字段名用蛇形 task_id/question/blocking/…）。',
+    '       按它逐字段改写提问文件再等回执；同一份坏文件被连拒 3 次会升级（rejection.escalated=true）',
+    '       ⇒ 别反复重写同一份坏文件，把这个阻塞点如实写进报告。',
     '   · 30 分钟还没有回执 ⇒ 不要硬写：把这个阻塞点如实写进报告。',
     `3. ${CONTRACT_SCRATCH_DIR} 这个目录不在写范围审计里（写提问文件不算越界），也不是交付物（收尾自动清理）。`,
   ].join('\n');
