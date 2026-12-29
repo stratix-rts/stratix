@@ -680,6 +680,22 @@ def side_effect_exempt_path_text(value: str) -> str:
     return trimmed
 
 
+def workspace_exclude_path_text(value: str) -> str:
+    """把 --workspace-exclude-path 校验成一条可透传的环境产物排除追加条目。
+
+    透传模式与 --preset-path 同形：trim 后透传，不本地判业务
+    （worktree 内相对路径的形态裁决留在 MCP —— 合同解析禁绝对路径、..、
+    反斜杠和 .git 段，非法条目零副作用拒收）。入口只设一条门禁（argparse
+    退出码 2，零副作用）：trim 后非空（与 MCP 侧 optionalStringArray
+    同口径：空串条目当场拒收）。
+    """
+    trimmed = str(value).strip()
+    if not trimmed:
+        raise argparse.ArgumentTypeError(
+            "不能为空（--workspace-exclude-path 要么不给，要么给一条非空相对路径）")
+    return trimmed
+
+
 def whitespace_exempt_path_text(value: str) -> str:
     """把 --whitespace-exempt-path 校验成一条可透传的 G2 空白豁免路径前缀。
 
@@ -4528,6 +4544,24 @@ def parser() -> argparse.ArgumentParser:
                          "（trim 后透传，形态裁决留在 MCP）；"
                          "可重复，每出现一次按序追加一条进 sideEffectExemptPaths；"
                          "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
+    # workspaceExcludePaths（环境产物排除追加 · task_1798573079346_1）：往任务 worktree
+    # 的 git exclude 追加**本单点名**的环境产物条目（网关 prepWorkspace 相位照写；
+    # 默认清单 node_modules / scripts/repo-split/dev-fallback-manifest.json /
+    # .git-local/ / .stratix-scratch/ 代码内置，合同只承载追加）。旗标名 kebab
+    # （--workspace-exclude-path）、请求键 camel（workspaceExcludePaths）—— 线上名
+    # 零映射（MCP schema 就是 workspaceExcludePaths，见 src/stratix-gateway/mcp/tools/task.ts）。
+    # 缺省 [] ⇒ 请求体不出现该键（与 presetPaths 同一形态：缺省不物化，
+    # 既有请求形状逐字不变）。
+    ap.add_argument("--workspace-exclude-path", dest="workspace_exclude_path",
+                    action="append", default=[], type=workspace_exclude_path_text,
+                    metavar="PATH",
+                    help="环境产物排除追加（往任务 worktree 的 git exclude 追加本单点名"
+                         "的条目；默认清单 node_modules、dev-fallback-manifest.json、"
+                         ".git-local/、.stratix-scratch/ 代码内置）：条目是 worktree 内"
+                         "相对路径（目录带尾斜杠整树排除、文件不带，trim 后透传，"
+                         "形态裁决留在 MCP —— 禁绝对路径 / .. / 反斜杠 / .git 段）；"
+                         "可重复，每出现一次按序追加一条进 workspaceExcludePaths；"
+                         "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
     # baselinePreflight 基线预检档位（mission_1798151338933_9 · task_1798153945382_13）：
     # 旗标名 kebab（--baseline-preflight）、请求键 camel（baselinePreflight）——
     # 线上名零映射（MCP schema 就是 baselinePreflight，见
@@ -4803,6 +4837,7 @@ def main(argv: list[str] | None = None) -> int:
                             ("--whitespace-exempt-path", a.whitespace_exempt_path or None),
                             ("--preset-path", a.preset_path or None),
                             ("--side-effect-exempt-path", a.side_effect_exempt_path or None),
+                            ("--workspace-exclude-path", a.workspace_exclude_path or None),
                             ("--target-repo", a.target_repo),
                             ("--continue-from-task-id", a.continue_from_task_id),
                             ("--allow-reroute", a.allow_reroute),
@@ -5283,6 +5318,11 @@ def main(argv: list[str] | None = None) -> int:
     # argv 顺序）；不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
     if a.side_effect_exempt_path:
         args["sideEffectExemptPaths"] = a.side_effect_exempt_path
+    # 环境产物排除追加（task_1798573079346_1）：只在调用方显式给旗标时拼进请求 ——
+    # workspaceExcludePaths 线上键名 camelCase 零映射（trim 后的条目、append 顺序即
+    # argv 顺序）；不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
+    if a.workspace_exclude_path:
+        args["workspaceExcludePaths"] = a.workspace_exclude_path
     # 基线预检档位（mission_1798151338933_9）：只在调用方显式给旗标时透传 ——
     # 线上键名 camelCase 零映射（baselinePreflight，值原样透传，不改名、
     # 不改档位语义；MCP 侧 optionalEnum 枚举校验是权威门禁）；缺省不发送 ——
@@ -5329,6 +5369,9 @@ def main(argv: list[str] | None = None) -> int:
     # 已知副产物豁免登记回显：显式给了才打一行，调用方一眼核对进请求的 sideEffectExemptPaths。
     if a.side_effect_exempt_path:
         print(f"sideEffectExemptPaths: {', '.join(a.side_effect_exempt_path)}")
+    # 环境产物排除追加回显：显式给了才打一行，调用方一眼核对进请求的 workspaceExcludePaths。
+    if a.workspace_exclude_path:
+        print(f"workspaceExcludePaths: {', '.join(a.workspace_exclude_path)}")
     # 基线预检档位回显：显式给了才打一行，调用方一眼核对进请求的 baselinePreflight。
     if a.baseline_preflight is not None:
         print(f"baselinePreflight: {a.baseline_preflight}")

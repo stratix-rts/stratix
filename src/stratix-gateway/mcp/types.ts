@@ -994,6 +994,92 @@ export function parseTaskCredentialPresets(raw: unknown): TaskCredentialPresetPa
   return { ok: true, presets };
 }
 
+// ============================================================================
+// 环境产物排除（@since task_1798573079346_1 · mission_1798572022726_45）
+// ============================================================================
+
+/** 合同面读环境产物排除清单的结论（缺省 = 只用内置缺省清单）。 */
+export type TaskEnvironmentExcludesParseResult =
+  | { readonly ok: true; readonly excludes: readonly string[] }
+  | { readonly ok: false; readonly error: string };
+
+/** 合同追加的排除条目数上限（与凭据预置 / presetPaths 的量级同口径）。 */
+export const MAX_TASK_ENVIRONMENT_EXCLUDES = 32;
+
+/** 一条环境产物排除条目只允许这一个键 —— 表外键一律拒收（照 credential 范式）。 */
+const ENVIRONMENT_EXCLUDE_ALLOWED_KEYS: ReadonlySet<string> = new Set(['pattern']);
+
+/** 排除条目禁用的段（`..` 逃出 worktree；`.git` 篡改 git 元数据）。 */
+const ENVIRONMENT_EXCLUDE_FORBIDDEN_SEGMENTS: ReadonlySet<string> = new Set(['..', '.git']);
+
+/** 归一一条排除条目：必须是仓内相对路径，禁绝对路径 / 反斜杠 / 逃逸与 git 元数据段。 */
+function normalizeEnvironmentExclude(
+  raw: string,
+  at: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  const pattern = raw.trim();
+  if (pattern.length === 0) return { ok: false, error: `${at}的 pattern 必须是非空字符串` };
+  if (pattern.startsWith('/')) {
+    return { ok: false, error: `${at}的 pattern 必须是 worktree 内相对路径（禁绝对路径）` };
+  }
+  if (pattern.includes('\\')) {
+    return { ok: false, error: `${at}的 pattern 禁用反斜杠（POSIX 相对路径）` };
+  }
+  const segments = pattern.split('/').filter((segment) => segment.length > 0 && segment !== '.');
+  if (segments.length === 0) return { ok: false, error: `${at}的 pattern 不是有效相对路径` };
+  for (const segment of segments) {
+    if (ENVIRONMENT_EXCLUDE_FORBIDDEN_SEGMENTS.has(segment)) {
+      return { ok: false, error: `${at}的 pattern 含禁用段「${segment}」（逃逸 / 篡改 git 元数据）` };
+    }
+  }
+  return { ok: true, value: segments.join('/') };
+}
+
+/**
+ * 读并校验派单合同里的**环境产物排除追加清单**（`workspace.environment_excludes`）。
+ *
+ * why 校验落在合同面：与 parseTaskCredentialPresets 同一口径 —— **零副作用拒收**，
+ *   形状不对就在建单之前拒掉，不让 worker 在沙箱里撞「合同键非法」才暴露。
+ *
+ * 口径：
+ *   - 缺省 / `null` ⇒ 追加清单为空（网关只写内置缺省清单，行为零差异）；
+ *   - 每项只允许 `pattern`（worktree 内相对路径；禁绝对路径 / `..` / `.git` 段 / 反斜杠）；
+ *   - 别的键 ⇒ 拒收（照 credential 预置范式：合同键词表机器执行，不靠人记）；
+ *   - 同名条目按合同面去重（解析面归一后的字面量重复只收一条）。
+ */
+export function parseTaskEnvironmentExcludes(raw: unknown): TaskEnvironmentExcludesParseResult {
+  if (raw === undefined || raw === null) return { ok: true, excludes: [] };
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: '环境产物排除清单 workspace.environment_excludes 必须是数组' };
+  }
+  if (raw.length > MAX_TASK_ENVIRONMENT_EXCLUDES) {
+    return { ok: false, error: `环境产物排除清单超过 ${MAX_TASK_ENVIRONMENT_EXCLUDES} 条上限` };
+  }
+  const excludes: string[] = [];
+  for (const [index, item] of raw.entries()) {
+    const at = `环境产物排除清单第 ${index + 1} 项`;
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      return { ok: false, error: `${at}必须是对象 {pattern}` };
+    }
+    const record = item as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      if (!ENVIRONMENT_EXCLUDE_ALLOWED_KEYS.has(key)) {
+        return {
+          ok: false,
+          error: `${at}含未知键「${key}」（只允许 pattern）`,
+        };
+      }
+    }
+    const check = normalizeEnvironmentExclude(
+      typeof record.pattern === 'string' ? record.pattern : '',
+      at,
+    );
+    if (!check.ok) return check;
+    if (!excludes.includes(check.value)) excludes.push(check.value);
+  }
+  return { ok: true, excludes };
+}
+
 /** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
 export interface AtlasMcpHost {
   readonly projection: Pick<AtlasProjectionService, 'snapshot'>;
