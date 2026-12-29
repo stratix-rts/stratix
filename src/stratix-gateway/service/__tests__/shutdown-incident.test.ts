@@ -329,9 +329,20 @@ describe('停机事故件：SIGKILL 后下次启动落事故件（心跳 + 开�
       ],
     });
 
+    // --no-warnings：DEP0205 治理（mission_1798562276198_19）—— tsx loader 在 node 23 下的
+    //   `module.register()` 弃用警告会写进子进程 stderr，而本用例断言钉的是「stderr 为空」
+    //   ⇒ 顺序跑（--runInBand / 受限 CI）就假红。与 backend-face 三处同款口径：夹具侧滤噪。
     const cli = spawn(
       process.execPath,
-      ['--import', 'tsx', path.join(REPO_ROOT, 'src', 'app', 'services', 'shutdown-incident-cli.ts'), '--data-dir', root, '--json'],
+      [
+        '--no-warnings',
+        '--import',
+        'tsx',
+        path.join(REPO_ROOT, 'src', 'app', 'services', 'shutdown-incident-cli.ts'),
+        '--data-dir',
+        root,
+        '--json',
+      ],
       { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     let out = '';
