@@ -736,6 +736,34 @@ describe('调度泵决策：池的退避与半开', () => {
     expect(decision.plans.map((plan) => plan.worker.pool)).toEqual(['pro']);
     expect(decision.pools).toMatchObject({ mini: { phase: 'backoff', backoffLevel: 1 }, pro: { phase: 'closed' } });
   });
+
+  test('零产出判死账达阈值 ⇒ 该车道本拍排除、别的池照常（排除≠挂起；未达阈值照旧）', () => {
+    const channelsFor = (deaths: number): PumpBreakerChannel[] => [
+      // mini 池的通道（openclaw）：零产出判死账 deaths 笔；pro 池的通道（codex）健康。
+      { key: 'openclaw', kinds: ['openclaw'], view: { status: 'closed', cooldownUntil: 0, failures: 0, generation: 0, zeroOutputDeaths: deaths } },
+      { key: 'codex', kinds: ['codex'], view: { status: 'closed', cooldownUntil: 0, failures: 0, generation: 0 } },
+    ];
+    const scenario = (deaths: number) =>
+      decide(
+        state({
+          tasks: [task('t1'), task('t2')],
+          registry: [record('mini'), record('pro', { key: 'codex+pro', runtime: 'codex', concurrency: 2 })],
+          breaker: { now: T0, channels: channelsFor(deaths) },
+        }),
+        T0
+      );
+
+    // 未达阈值（2 < 3）⇒ 均衡照旧：mini 在前、照常接单。
+    const below = scenario(2);
+    expect(below.plans.map((plan) => plan.worker.pool)).toEqual(['mini', 'pro']);
+
+    // 达阈值（3）⇒ mini 本拍排除（它没有退避、熔断也没开 —— 排除只来自零产出账），
+    //   pro 照常接满；排除算瞬态门 ⇒ 不计 unmatched（车道能自己回岗，不报「无人可领」）。
+    const reached = scenario(3);
+    expect(reached.plans.map((plan) => plan.worker.pool)).toEqual(['pro', 'pro']);
+    expect(reached.unmatched).toEqual([]);
+    expect(reached.pools.mini).toMatchObject({ phase: 'closed', backoffLevel: 0 });
+  });
 });
 
 describe('调度泵决策：无人可领', () => {
@@ -980,6 +1008,7 @@ describe('调度泵决策：无人可领', () => {
       'pool_backoff',
       'pool_breaker_open',
       'pool_half_open',
+      'pool_lane_unhealthy',
       'pool_full',
       'pool_budget',
       'pool_budget_reserved',
@@ -991,8 +1020,9 @@ describe('调度泵决策：无人可领', () => {
         'modality_unavailable',
         'pool_backoff',
         'pool_breaker_open',
-        'pool_full',
         'pool_half_open',
+        'pool_lane_unhealthy',
+        'pool_full',
         'pool_throttled',
         'worker_busy',
       ].sort()

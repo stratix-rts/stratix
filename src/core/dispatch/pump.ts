@@ -104,6 +104,16 @@ export const MAX_BACKOFF_LEVEL = 5;
 /** 读口里保留多少条最近的事件。 */
 export const MAX_PUMP_EVENTS = 50;
 
+/**
+ * 泵侧的**零产出判死均衡排除阈值**（@since task_1798549269842_121）。
+ *
+ * why 不 import app 层常量：core 不 import app（铁律）；阈值 3 与 app 层
+ *   `LANE_ZERO_OUTPUT_UNAVAILABLE_THRESHOLD` 同源同值（同一口径的双镜像 ——
+ *   app 层记的账按这条阈值消费，gateway 均衡排除同值）。改缺省要两边一起改，
+ *   已在两边注释互相点名。
+ */
+export const PUMP_LANE_ZERO_OUTPUT_THRESHOLD = 3;
+
 /** 不随策略走的可调项（策略 A2 的形状里没有这些；服务可覆盖）。 */
 export interface PumpTuning {
   /** 一拍最多派几条唤醒计划。 */
@@ -176,6 +186,14 @@ export interface PumpBreakerChannel {
     readonly cooldownUntil: number;
     readonly failures: number;
     readonly generation: number;
+    /**
+     * 连续**零产出判死**次数（@since task_1798549269842_121；可选 —— 旧快照/桩没有它 = 0）。
+     *
+     * why 进读口：这是「lane_unhealthy（零产出判死）」的**均衡排除**判据 ——
+     *   熔断器拒绝时给 retryAfterMs，泵不能无限等（下一拍要能派**别的**池）；
+     *   所以这里只做**排除**（本拍别往这条车道派），不做**阻塞**（不挂起、不重试等它）。
+     */
+    readonly zeroOutputDeaths?: number;
   };
 }
 
@@ -788,6 +806,7 @@ const UNMATCHED_REASON: Readonly<Record<MatchBlock, UnmatchedReason>> = {
   pool_backoff: 'pool',
   pool_breaker_open: 'pool',
   pool_half_open: 'pool',
+  pool_lane_unhealthy: 'pool',
   pool_full: 'pool',
   pool_budget: 'pool',
   pool_budget_reserved: 'pool',
@@ -810,6 +829,9 @@ export const TRANSIENT_MATCH_BLOCKS: ReadonlySet<MatchBlock> = new Set<MatchBloc
   'pool_backoff',
   'pool_breaker_open',
   'pool_half_open',
+  // 零产出判死排除（@since task_1798549269842_121）算**瞬态**：成功心跳 / 人工复位会清账
+  //   ⇒ 车道能自己回岗（它是「坏着」不是「没了」）—— 不计 unmatched（不把整批任务报成无人可领）。
+  'pool_lane_unhealthy',
   'pool_full',
   'worker_busy',
   'modality_unavailable',
@@ -910,6 +932,7 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
   const runtimes: Record<string, PoolRuntime> = {};
   const effects: Record<string, PoolEffect> = {};
   const breakerUntilOf: Record<string, number> = {};
+  const laneUnhealthyOf: Record<string, boolean> = {};
   const basePools: Record<string, DispatchPoolState> = {};
   const capacityOf: Record<string, number> = {};
   for (const pool of poolNames) {
@@ -923,12 +946,20 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
       planned: 0,
     };
     let breakerUntil = 0;
+    let laneUnhealthy = false;
     for (const channel of poolChannels) {
       if (channel.view.status === 'open' && channel.view.cooldownUntil > breakerUntil) {
         breakerUntil = channel.view.cooldownUntil;
       }
+      // 零产出判死账达阈值 ⇒ 这条车道**排除**（@since task_1798549269842_121）——
+      //   不并进 breakerUntil（那会挂起派单等它恢复；零产出账的正确处置是
+      //   「本拍别派它，别的池照常」，恢复靠心跳/人工复位，不靠泵等）。
+      if ((channel.view.zeroOutputDeaths ?? 0) >= PUMP_LANE_ZERO_OUTPUT_THRESHOLD) {
+        laneUnhealthy = true;
+      }
     }
     breakerUntilOf[pool] = breakerUntil;
+    laneUnhealthyOf[pool] = laneUnhealthy;
     const capacity = poolCapacityOf(pool, policy, groups);
     capacityOf[pool] = capacity;
     let inFlight = 0;
@@ -942,6 +973,7 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
       backoffUntil: runtime.backoffUntil,
       breakerUntil,
       probeBusy: runtime.probeStartedAt !== null,
+      ...(laneUnhealthyOf[pool] === true ? { laneUnhealthy: true } : {}),
       spent: state.spend?.[pool] ?? 0,
       throttledUntil:
         runtime.lastWakeAt === null

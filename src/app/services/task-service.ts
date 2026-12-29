@@ -441,7 +441,9 @@ import {
   heartbeatDue,
   heartbeatIntervalFor,
   isChannelUsable,
+  LANE_ZERO_OUTPUT_UNAVAILABLE_THRESHOLD,
   markDegraded,
+  noteZeroOutputDeathState,
   requestHeartbeatNow as requestHeartbeatNowState,
   scheduleHeartbeat,
   setHeartbeatIntervalOverride,
@@ -1235,6 +1237,14 @@ export interface RateLimitBreakerOptions {
    */
   readonly heartbeatMinIntervalMs?: number;
   /**
+   * 连续**零产出判死**多少次 ⇒ 派单均衡排除这条车道（@since task_1798549269842_121；
+   * 缺省 {@link LANE_ZERO_OUTPUT_UNAVAILABLE_THRESHOLD}）。
+   *
+   * why 与心跳账分开配：零产出判死是**任务侧证据**（受理后零产出 = 车道坏了），
+   *   心跳失败是**探测侧证据**（上游还认不认我们）—— 阈值可以按各自的实际灵敏度配。
+   */
+  readonly zeroOutputDeathThreshold?: number;
+  /**
    * 配额分组（@since task_260）—— 同组的 kind **共用一条熔断通道**。
    *
    * why 需要：`claude-code` 与 `minimax` 在本机**共用同一个 MiniMax Token Plan** ——
@@ -1375,6 +1385,16 @@ export interface RateLimitChannelView {
   readonly lastHeartbeatOk: boolean | null;
   /** 这条通道是不是「疑似永久不可用」（连续心跳失败达阈值；心跳仍在继续）。 */
   readonly unavailable: boolean;
+  /**
+   * 连续**零产出判死**次数（@since task_1798549269842_121）—— 通道健康账的另一个格子。
+   *
+   * why 进视图：派单均衡的排除判据（gateway assign / 调度泵）只吃**读口快照**，
+   *   不摸熔断器内部态 —— 计数不进视图，两处消费面就看不见这本账。
+   *   why 可选：`RateLimitChannelView` 是跨层契约面，旧快照 / 桩没带它 = 从没出过事
+   *   （消费面按 `(view.zeroOutputDeaths ?? 0)` 判，缺字段语义无损）。
+   *   进程内计数（**不落盘**，见 persist 的取舍注）：成功心跳 / 人工复位清零。
+   */
+  readonly zeroOutputDeaths?: number;
   /** 连续 429 次数（退避档位；成功清零）。 */
   readonly failures: number;
   /**
@@ -1458,6 +1478,13 @@ export interface RateLimitAdmission {
 
 /** 终局口径：done（成功）/ rate_limited（限流）/ failed（其它失败）。 */
 export type RateLimitOutcome = 'done' | 'rate_limited' | 'failed';
+
+/**
+ * 零产出判死的**均衡排除阈值**常量转发（@since task_1798549269842_121）——
+ *   真值与纯判据都收在 `./channel-heartbeat`（单一出处）；这里转发一份，
+ *   给 gateway 均衡排除判据（`incidentLaneReason` 第三档）用 —— 阈值只有一份。
+ */
+export { LANE_ZERO_OUTPUT_UNAVAILABLE_THRESHOLD } from './channel-heartbeat';
 
 /**
  * 限流结算的**附加信息**（@since task_248）—— `settle` 的可选末参。
@@ -1593,6 +1620,20 @@ export interface RateLimitBreaker {
    * @returns 有没有生效（通道压根没建过 ⇒ false）。
    */
   setHeartbeatInterval(kind: AgentKind, intervalMs: number | null): boolean;
+  /**
+   * **记一笔零产出判死**（@since task_1798549269842_121）——
+   *   受理后**零产出**的运营死因（失败分类码 `idle_timeout`：空闲看门狗判死 /
+   *   空闲零产出豁免连坐到顶 / openclaw 受理段 provision_timeout fail-fast）进**通道健康账**：
+   *   同通道累计达阈值（缺省 3，可配）⇒ 观察态落 degraded + 心跳排期兜底，
+   *   **派单均衡排除该车道**（受理判据零改动 —— 拒单门仍只认既有口径）。
+   *
+   * why 走窄口而不是直接改观察态：观察态的其余写入口都有各自的证据链
+   *   （429 结算 / 心跳结算 / 人工复位），零产出判死是**任务侧**的新证据源 ——
+   *   从窄口进，谁在什么时候喂了账，一眼看得见。
+   *
+   * @returns 有没有生效（通道压根没建过 ⇒ false；生效即 true）。
+   */
+  noteZeroOutputDeath(kind: AgentKind): boolean;
   /**
    * **复位观察态**（@since mission_1797720454678_8）—— **逃生舱**。
    *
@@ -1747,6 +1788,10 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     unavailableThreshold: Math.max(
       1,
       options.heartbeatUnavailableThreshold ?? CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD
+    ),
+    zeroOutputThreshold: Math.max(
+      1,
+      options.zeroOutputDeathThreshold ?? LANE_ZERO_OUTPUT_UNAVAILABLE_THRESHOLD
     ),
     minIntervalMs: Math.max(
       0,
@@ -1943,6 +1988,9 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
           lastHeartbeatOk: channel.lastHeartbeatOk,
           unavailableNotified: channel.unavailableNotified,
           overrideIntervalMs: null,
+          // 零产出判死账是**进程内**计数，快照里没有 ⇒ 从零起账（取舍：重启清零，
+          //   快照 v2 形状零改动）。
+          zeroOutputDeaths: 0,
         },
         heartbeatKind: key,
       });
@@ -1967,7 +2015,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
 
   /** 通道态指纹（判「这次结算到底改没改状态」用；只在接了持久化时算）。 */
   const fingerprintOf = (state: RateLimitChannel): string =>
-    `${state.status}|${state.cooldownUntil}|${state.failures}|${state.quotaFailures}|${String(state.lastKind)}|${state.generation}|${state.heartbeat.observation}|${String(state.heartbeat.nextHeartbeatAt)}|${state.heartbeat.failures}|${String(state.heartbeat.lastHeartbeatAt)}|${String(state.heartbeat.lastHeartbeatOk)}|${String(state.heartbeat.unavailableNotified)}`;
+    `${state.status}|${state.cooldownUntil}|${state.failures}|${state.quotaFailures}|${String(state.lastKind)}|${state.generation}|${state.heartbeat.observation}|${String(state.heartbeat.nextHeartbeatAt)}|${state.heartbeat.failures}|${String(state.heartbeat.lastHeartbeatAt)}|${String(state.heartbeat.lastHeartbeatOk)}|${String(state.heartbeat.unavailableNotified)}|${state.heartbeat.zeroOutputDeaths}`;
 
   /**
    * 落盘（@since task_1796755150215_15）—— 把**当前**的 open / half_open 通道写成一份快照。
@@ -2379,6 +2427,33 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   let heartbeatTokenSeq = 0;
 
   /**
+   * **零产出判死进账**（@since task_1798549269842_121）—— 见
+   *   {@link RateLimitBreaker.noteZeroOutputDeath}。
+   *
+   * why 走 {@link noteZeroOutputDeathState}：进账是**专用窄口** —— 429 结算也走
+   *   ensureHeartbeatScheduled（「没排期才排期」的原语义），在那里 +1 会让限流证据
+   *   污染零产出账；两本账互不顶替，窄口必须分开。
+   */
+  const noteZeroOutputDeath = (kind: AgentKind): boolean => {
+    const key = groupChannel.get(kind) ?? kind;
+    const existing = channels.get(key);
+    if (!existing) return false; // 通道没建过 = 从没出过事（如实不记账）。
+    const at = now();
+    const before = fingerprintOf(existing);
+    existing.heartbeat = noteZeroOutputDeathState(existing.heartbeat, at, heartbeatTuning);
+    logBreaker(
+      `[task-service] 零产出判死进账：${key}（${labelFor(kind)}）累计 ${existing.heartbeat.zeroOutputDeaths} 次` +
+        `（阈值 ${heartbeatTuning.zeroOutputThreshold}；` +
+        (existing.heartbeat.zeroOutputDeaths >= heartbeatTuning.zeroOutputThreshold
+          ? `已达阈值 ⇒ 该车道退出派单均衡候选`
+          : `未达阈值，均衡照旧`) +
+        `）`
+    );
+    if (persistence && fingerprintOf(existing) !== before) persist();
+    return true;
+  };
+
+  /**
    * 下一次心跳到期时刻（ms；null = 没有待探测的通道）—— 调度器据此排定时器。
    *
    * 口径：只算**观察态异常**的通道（健康的不必探）；已被认领的（在途）不算。
@@ -2563,6 +2638,9 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     lastHeartbeatAt: state.heartbeat.lastHeartbeatAt ?? 0,
     lastHeartbeatOk: state.heartbeat.lastHeartbeatOk,
     unavailable: state.heartbeat.observation === 'unavailable',
+    ...(state.heartbeat.zeroOutputDeaths > 0
+      ? { zeroOutputDeaths: state.heartbeat.zeroOutputDeaths }
+      : {}),
     failures: state.failures,
     quotaFailures: state.quotaFailures,
     ...(state.lastKind !== undefined ? { lastKind: state.lastKind } : {}),
@@ -2616,6 +2694,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     releaseHeartbeat,
     requestHeartbeatNow,
     setHeartbeatInterval,
+    noteZeroOutputDeath,
     resetObservation,
   };
 }
@@ -2638,6 +2717,14 @@ export const STRATIX_CHANNEL_HEARTBEAT_MIN_INTERVAL_MS_ENV =
 /** **「疑似永久不可用」的判定阈值**（连续心跳失败次数）—— @since mission_1797720454678_8。 */
 export const STRATIX_CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD_ENV =
   'STRATIX_CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD';
+/**
+ * **「零产出判死」的均衡排除阈值**（连续判死次数）的环境变量名 ——
+ * @since task_1798549269842_121。
+ *
+ * 口径与心跳阈值那四个 env 同款：值不是正整数 ⇒ 忽略该项（回落缺省
+ *   {@link LANE_ZERO_OUTPUT_UNAVAILABLE_THRESHOLD}，不抛）。
+ */
+export const STRATIX_LANE_ZERO_OUTPUT_THRESHOLD_ENV = 'STRATIX_LANE_ZERO_OUTPUT_THRESHOLD';
 
 /**
  * **配额冷却终点**的环境变量名（ms）—— @since task_1798078688024_14。
@@ -2729,6 +2816,8 @@ export function rateLimitBreakerOptionsFromEnv(
     env,
     STRATIX_CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD_ENV
   );
+  // 零产出判死的均衡排除阈值（@since task_1798549269842_121）：同纪律 —— 配错回落缺省，不抛。
+  const zeroOutputThreshold = readNonNegativeIntEnv(env, STRATIX_LANE_ZERO_OUTPUT_THRESHOLD_ENV);
   return {
     quotaGroups: parseRateLimitQuotaGroups(env?.STRATIX_RATE_LIMIT_QUOTA_GROUPS, AGENT_KINDS),
     // 配额冷却终点（**上游没给恢复时刻**时的那一档）—— 缺省 45 分钟，可由 env 覆盖。
@@ -2740,6 +2829,9 @@ export function rateLimitBreakerOptionsFromEnv(
     ...(minIntervalMs !== undefined ? { heartbeatMinIntervalMs: minIntervalMs } : {}),
     ...(threshold !== undefined && threshold > 0
       ? { heartbeatUnavailableThreshold: threshold }
+      : {}),
+    ...(zeroOutputThreshold !== undefined && zeroOutputThreshold > 0
+      ? { zeroOutputDeathThreshold: zeroOutputThreshold }
       : {}),
   };
 }
@@ -6762,6 +6854,35 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (verdictSettledTasks.has(task.id)) return;
     sweepWorkerCgroupAfterVerdict(task.id);
     releaseVerdictSlotAfterFailure(task.id, task.characterId);
+  };
+
+  /**
+   * 零产出判死 → **通道健康账**的喂账口（@since task_1798549269842_121）。
+   *
+   * what：失败分类码 = `idle_timeout`（失败输出首句「空闲超时：」⇒
+   *   `taskFailureCode` 判定；空闲看门狗判死 / 零产出豁免连坐到顶强制收尸 /
+   *   openclaw 受理段 provision_timeout fail-fast 三条死亡路径**同码**）⇒
+   *   给该任务所在通道（角色 agentKind → 配额分组通道）记一笔零产出判死。
+   *
+   * why 落在 task.failed 汇聚点（本函数是它的下游第一拍）：失败收尾链
+   *   （failTaskWithRescue ⇒ manager.failTask ⇒ task.failed 事件）是**唯一汇聚点** ——
+   *   三条死亡路径都恰好流经这里一次，在事件分叉（拉取式早退 / 挂单释放）
+   *   **之前**喂账，早退也漏不掉。
+   *   旁路纪律（同判死连清）：账口抛错只记日志，绝不绑架失败收尾。
+   *   「这单做砸了」的死因（nonzero_exit / boot_crash 等）**不进账** ——
+   *   那不是车道坏了，是活儿没干成（SPEC 口径：只记「受理后零产出」）。
+   */
+  const noteZeroOutputDeathIfIdle = (task: CharacterTask): void => {
+    try {
+      if (taskFailureCode(task) !== IDLE_TIMEOUT_FAILURE_CODE) return;
+      const kind = deps
+        .getState()
+        .characters.find((item) => item.id === task.characterId)?.agentKind;
+      if (!kind) return;
+      breaker.noteZeroOutputDeath(kind);
+    } catch (error) {
+      logger(`[task-service] 零产出判死进账抛错（不影响失败收尾）：${describe(error)}`);
+    }
   };
 
   /**
@@ -11387,6 +11508,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   全旁路 + 一任务一次（verdictSettledTasks 去重）；挂单占位的既有口径不破：
         //   补拉的兜底释放走 releaseBusy（带挂单闸），挂单在场时照旧不释放。
         settleVerdictTerminal(event.task);
+        // 零产出判死 → 通道健康账（@since task_1798549269842_121）：排在拉取式早退之前
+        //   （早退会让这一拍消失：拉取式的判死同样要进账）。
+        noteZeroOutputDeathIfIdle(event.task);
         if (isPullTask(event.task)) {
           settlePullTaskTerminal(event.task);
           return;

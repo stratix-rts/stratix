@@ -61,6 +61,7 @@ describe('心跳常量与档位函数（mission_1797720454678_8）', () => {
       maxIntervalMs: 30 * MIN,
       intervalMultiplier: 8,
       unavailableThreshold: 3,
+      zeroOutputThreshold: 3,
       minIntervalMs: 30_000,
     });
   });
@@ -96,6 +97,7 @@ describe('观察态迁移：健康 ⇄ 异常（mission_1797720454678_8）', () 
       lastHeartbeatOk: null,
       unavailableNotified: false,
       overrideIntervalMs: null,
+      zeroOutputDeaths: 0,
     });
     expect(isChannelUsable(createChannelHeartbeatState())).toBe(true);
   });
