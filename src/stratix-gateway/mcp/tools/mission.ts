@@ -68,6 +68,12 @@
  *   本工具侧的语义（已写进工具描述 + docs/MCP-SPEC.md §3.2）：
  *   在办的一条不丢、终态历史按收尾先后排队；刚关的单立刻可查，
  *   早于保留期的历史被挤出后回 mission_not_found（错误文案与 hint 说清这一条，不再让调用方猜）。
+ * @since task_1798562094611_11 **lineage 回执读口网关接线**（mission_1798560228574_3 第二棒 R2）：core 的血统重评
+ *   已有第四证据桶 mergeReceipts（守门零证据时追加查 delivery-merges-audit 的 merged 回执，合并提交经复核
+ *   探针判图可达才算证据），但 core 零 IO —— 读口没人登记 ⇒ 生产行为与旧版逐字一致（真机四连的断点
+ *   原样保留）。`stratix_mission_status` 现在在血统惰性重评**之前**：板上有待复核候选 ⇒ 读两本账（合并台账 +
+ *   归属台账）→ core 的 indexDeliveryMergeReceiptsByMission 拼装 → setMissionDeliveryMergeReceiptReader
+ *   登记同步读口；无候选不读盘；账本 missing ⇒ 空集、读不到 / degraded / 没有 dataDir ⇒ null（fail closed，不猜）。
  */
 
 // 任务域「什么算终态」只有 @stratix-rts/task-engine 那一份（isTerminalTaskStatus）—— 与 task.ts 取
@@ -130,9 +136,11 @@ import {
   evaluateParentMissionCompletionWithSettlementRuling,
   findMissingDependencies,
   getDualTrackRecord,
+  indexDeliveryMergeReceiptsByMission,
   MISSION_SUPERSEDE_CHECKPOINT_PREFIX,
   formatSupersedeCheckpointNote,
   parseSupersedeCheckpointNote,
+  setMissionDeliveryMergeReceiptReader,
   setMissionMergeCommitProbe,
   setMissionPatchIdProbe,
   setMissionWorldMissionsReader,
@@ -195,6 +203,11 @@ import {
   type DualTrackSynthesisTrack,
 } from '../dualtrack-store';
 import { McpToolError, toToolResult } from '../envelope';
+// 收割回执读口接线的两本账读口（@since task_1798562094611_11 · R2）：合并台账（delivery-merges-audit.jsonl）
+//   与任务→编组归属台账（delivery-mission-bindings.jsonl）—— 与未并回清单 / failed 救援同一份只读读口，
+//   不在这里另写一份 jsonl 解析（抄一份必然漂）。
+import { readMissionBindingLedger } from './delivery-convergence';
+import { readDeliveryMergeLedger } from './delivery-merge-ledger';
 // 纯报告豁免交付的并回重 settle（m30-R2 · task_1797884477841_3）：读路径触发面在本文件旁的
 //   mission-exempt-settle.ts —— 判据与留痕口径只此一份，status 工具只管「什么时候评」。
 import { settleExemptDeliveriesOnStatusRead } from './mission-exempt-settle';
@@ -1809,6 +1822,66 @@ const MAX_LINEAGE_REEVALUATIONS_PER_STATUS_CALL = 8;
 /** 触发时机的留痕串（写进关单那次的检查点 —— 事后能追「谁在什么时候关的单」）。 */
 const LINEAGE_REEVALUATION_TRIGGER = 'stratix_mission_status 读面（血统惰性重评）';
 
+/* ── 收割回执读口接线（@since task_1798562094611_11 · mission_1798560228574_3 第二棒 R2）────────
+ *
+ * 缺口（上一棒 task_1798560256867_5 已把判据与拼装落 core；core 零 IO ⇒ 读口没人登记）：
+ *   血统重评的第四证据桶 mergeReceipts 只能经 setMissionDeliveryMergeReceiptReader 登记的**同步**读口
+ *   取数（重评是同步命令总线上的判定，读口必须同步 —— 与 settlement.ts 的外部归宿读口同款理由）。
+ *   不登记 ⇒ 读口缺席 ⇒ decideMergeReceiptFallback 一律按「读不到账」处理 ⇒ 生产行为与旧版逐字一致
+ *   （真机四连的断点原样保留）。本函数就是那个「网关侧在重评前登记」。
+ *
+ * what（候选口径与 reevaluateLineageOnStatusRead 同一份）：板上有待复核（awaiting_review）候选 ⇒
+ *   await 读两本账（合并台账：任务 id ↔ 并回提交；归属台账：任务 id → 编组 id）
+ *   → core 的 indexDeliveryMergeReceiptsByMission 拼装（归属规则只有 core 那一份，网关不抄）
+ *   → 登记一个**同步**读口（闭包持这次读到的快照；下一次有待复核候选的看板调用重读重登记）。
+ *
+ * fail closed（读口是端口 —— 给什么都要能自证）：
+ *   - 没有 dataDir（stdio 等宿主）/ 任一本账 degraded（读不动 / 整档没有一行有效 —— 含整档都是没并成的账，
+ *     这是账本读口自己的口径：账本坏了要人来看，不冒充「没并过」）/ 读账抛错 ⇒ 读口回 null
+ *     （**读不到账** ≠ 没有账，不猜）；
+ *   - 账 missing（还没并过账 / 没记过归属）⇒ 按空集拼装 ⇒ 读口回空（查了、这条编组名下没有）；
+ *   - 无待复核候选 / 宿主没挂重评口 ⇒ 不读盘、登记处原样不动（读路径不许变成 IO 热点）。
+ *
+ * why 有候选就重读重登记、不缓存到底：合并台账是 append-only 滚动的（stratix_delivery_merge 每并回
+ *   一笔就追加一行）—— 缓存「第一次看板时的账」会把后并回的交付挡在外面；两本账各 ≤ 500 / 2000 行、
+ *   只在有候选时读，代价可接受。
+ */
+async function installMergeReceiptReaderOnStatusRead(
+  host: McpHost,
+  missions: readonly MissionView[],
+  missionId: string | null
+): Promise<void> {
+  // 宿主没挂重评口 ⇒ 重评整路缺席（读口不会被问）⇒ 不读盘。
+  if (!host.missionLineageReevaluator) return;
+  // 候选口径与 reevaluateLineageOnStatusRead 同款：单条模式只看被点名的那条，列模式看全板。
+  const candidates = missionId ? missions.filter((mission) => mission.id === missionId) : missions;
+  if (!candidates.some((mission) => mission.phase === 'awaiting_review')) return;
+  const dataDir = host.dataDir;
+  if (!dataDir) {
+    setMissionDeliveryMergeReceiptReader(() => null);
+    return;
+  }
+  try {
+    const [mergeLedger, bindings] = await Promise.all([
+      readDeliveryMergeLedger(dataDir),
+      readMissionBindingLedger(dataDir),
+    ]);
+    // 任一本账读不动 ⇒ 整路按「读不到账」处理：回执读得到但归属读不到，同样证不了「这条编组名下有没有」。
+    if (mergeLedger.state === 'degraded' || bindings.state === 'degraded') {
+      setMissionDeliveryMergeReceiptReader(() => null);
+      return;
+    }
+    const index = indexDeliveryMergeReceiptsByMission(
+      [...mergeLedger.records.values()],
+      bindings.bindings
+    );
+    setMissionDeliveryMergeReceiptReader((id) => index.get(id) ?? []);
+  } catch {
+    // 读账炸了 ⇒ 读口回 null（读不到账，fail closed）；读面不许因为接线失败而失败 —— 看板照常出。
+    setMissionDeliveryMergeReceiptReader(() => null);
+  }
+}
+
 function reevaluateLineageOnStatusRead(
   host: McpHost,
   missions: readonly MissionView[],
@@ -1963,6 +2036,7 @@ export const missionStatusTool: ToolSpec = {
     '边界补记（@since task_1797656063636_3）：第二个例外是**聚合放行** —— decompose 拆出的无角色任务父单（带 decomposition 记录、名下没有角色任务），聚合门全绿（无挡门子单）时在这次查询里受控推进 running → awaiting_review（走的与角色任务完成回报是同一个 core settleMission 通路）；关单仍只认显式 stratix_mission_complete。有挡门子单 / 相位不在 running ⇒ 行为完全不变。',
     '边界补记（@since task_1798364400389_41）：第三个例外是**纯报告豁免交付的并回重评**（m30-R2）—— 待复核态里名下交付逐条「已并回」（纯报告按豁免判、代码型问血统探针、外部归宿按落点放行）且 core 血统门预判无越线时，在这次查询里受控关单（awaiting_review → done，与 stratix_mission_complete 同一条命令通路，检查点留痕）。名下仍有未并回的非报告交付（含附加仓 / core 守门点名）⇒ **不提交关单**，只落一条「纯报告豁免交付并回重评未关单」检查点点名未并回交付（任务 id ↔ commit）；同类裁决已留痕则不重复写（清单增减 / 判决翻转才写新的一条）。除这三处例外，本工具零写入。',
     'R4 起两处口径：① 自动关单的前提是「编组任务名下**全部角色任务已结算**」—— 名下还有活儿在跑就不关单；② 单条模式的回执带 lineage_reevaluation（重评结局码）—— 证据不足（分支未合并 / push 未知）时如实报中间态，相位仍是 awaiting_review（不新造相位）。',
+    '边界补记（@since task_1798562094611_11 · R7）：血统重评的第四路证据是**收割回执** —— 守门零证据（内存台账重启失忆 / 任务离场）时追查 delivery-merges-audit.jsonl 的 merged 回执，合并提交经复核探针判基线图可达才算证据（账 + 图双证）；本次查询在重评前读两本账登记读口（无待复核候选不读盘），账本 missing / 读不到一律按「查了没有 / 读不到账」处理、不关单。回执不救越线、不绕其它门；回执也没有 ⇒ 仍报 no-auditable-merge-evidence。',
     '列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
     '相位词表：draft / pending / confirmed（含 token 超阈值的显式等待确认）/ running / awaiting_review（待复核；manual_review_required=true 时为自动重派超限人工评审）/ done / cancelled。',
     '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
@@ -2002,6 +2076,10 @@ export const missionStatusTool: ToolSpec = {
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     const limit = optionalInteger(args, 'limit', { min: 1, max: MAX_LIMIT }) ?? DEFAULT_LIMIT;
 
+    // 收割回执读口接线（@since task_1798562094611_11 · R2）：在血统惰性重评**之前**登记 ——
+    //   重评是同步命令总线上的判定，读口必须同步 ⇒ 异步读账在这里做、预热成快照再登记；
+    //   没有待复核候选 ⇒ 不读盘（读路径不许变成 IO 热点）。读不到账 ⇒ 读口回 null，一律 fail closed。
+    await installMergeReceiptReaderOnStatusRead(host, host.getWorldState().missions ?? [], missionId);
     // 血统惰性重评（@since mission_1797347877314_48 · R3）：先重评再读状态 ——
     //   回执要反映重评后的相位（自动关单的那条任务在这里就是 done 了）。
     const lineageOutcomes = reevaluateLineageOnStatusRead(
