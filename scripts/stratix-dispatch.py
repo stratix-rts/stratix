@@ -20,7 +20,8 @@
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
-  stratix-dispatch.py merge --task-id task_xxx [--driver DRIVER] [--instance ID] [--rescue] [--merge-failed] [--supersede]
+  stratix-dispatch.py merge --task-id task_xxx [--driver DRIVER] [--instance ID] [--rescue] [--merge-failed] [--supersede] \
+      [--review-override --review-evidence JSON]
 
 收割（仅 merge 生效；@since task_1798427409286_5）：
   merge 子命令以**父会话身份**（--driver，缺省 external:xunji —— 与 assign 的 driver_claim
@@ -40,6 +41,21 @@
   partially_adopted）或调用方显式裁决时，不做真合并 —— 直接把该交付记成 superseded
   终态（排除事实落废弃账本，未并回清单不再列它），回执 merge_status=superseded
   ⇒ 退出码 0。
+  --review-override + --review-evidence JSON 是**假红裁决通道**（@since
+  task_1798569526236_40 · R2，语义与 MCP 侧 review_override / review_evidence 逐字一致）：
+  资格门因 verification_failed 拒收（典型：验收命令 `test -n "$(git status --porcelain …)"`
+  在 worker 提交后恒空的假红）、父会话复核 diff 确认交付完好时强行并回并留痕。
+  只对 verification_failed 形态开放；证据是 JSON 对象 {"reviewer": 复核人,
+  "sampled_scope": 抽查范围, "reason": 理由}（三字段 trim 后非空、各 ≤500 码点、
+  不许表外键）。两个旗标必须同给；与 --rescue / --merge-failed / --supersede 互斥
+  （照 MCP 侧 supersede 先例）；不合形状退出码 2（零副作用）。不给 ⇒ 请求体不出现
+  这两个键（既有请求形状逐字不变）。
+
+验收命令词形提示（warn-and-continue；@since task_1798569526236_40 · R2）：
+  --verification-command 或 --mission-id 的 brief 四段里含 `git status --porcelain` / `-s` /
+  --short 词形 ⇒ stderr 一行提示、不拦派单（exit 0）。它只看**未提交**改动，而交付要求
+  worker 先 commit、G2 在提交之后跑 ⇒ 输出恒空：非空断言恒红（假红，实证
+  task_1798565207495_26）、空断言恒真（验收失效）。零命中不打印（既有派单输出零回归）。
 
 角色参数（仅 assign 生效）：
   --character      须传 stratix_registry characters 里的角色 **id**（形如 character_<id>）；
@@ -684,6 +700,51 @@ def whitespace_exempt_path_text(value: str) -> str:
             "或 `目录/` 前缀匹配；判罚行定位是 `文件:行` 形状，含冒号的条目会被 "
             "MCP 零副作用拒收）")
     return trimmed
+
+
+# review_override 复核证据（task_1798569526236_40 · R2）：--review-evidence 的 JSON 对象形状。
+# 与 MCP 侧 readReviewOverride（orchestration.ts）同一把尺：三字段 trim 后非空、各 ≤500 码点、
+# 不许表外键 —— 形状不对在 argparse 退出码 2（零副作用：不 discover、不发 MCP 请求）。
+MAX_REVIEW_EVIDENCE_CODE_POINTS = 500
+REVIEW_EVIDENCE_FIELDS = ("reviewer", "sampled_scope", "reason")
+
+
+def review_evidence_text(value: str) -> dict:
+    """把 --review-evidence 校验成可透传的复核证据对象（与 MCP 侧同尺）。
+
+    口径与 MCP 侧 orchestration.ts 的 readReviewOverride 一致：
+      - 必须是 JSON 对象（不是数组 / 标量）；
+      - 只认 reviewer / sampled_scope / reason 三个键（表外键拒收 —— 不静默丢数据）；
+      - 三字段都必须是字符串且 trim 后非空；
+      - 长度判 trim 后的 Unicode 码点数（Python 的 str.len 就是码点数）。
+    返回 trim 后的字典，调用方原样透传（脚本不替 MCP 做业务裁决）。
+    """
+    try:
+        parsed = json.loads(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"必须是 JSON 对象（解析失败：{error}）") from error
+    if not isinstance(parsed, dict):
+        raise argparse.ArgumentTypeError(
+            "必须是 JSON 对象（{...}），收到 " + type(parsed).__name__)
+    unknown_keys = [key for key in parsed if key not in REVIEW_EVIDENCE_FIELDS]
+    if unknown_keys:
+        raise argparse.ArgumentTypeError(
+            "带表外键：" + "、".join(unknown_keys)
+            + "（只认 reviewer / sampled_scope / reason）")
+    evidence: dict = {}
+    for field in REVIEW_EVIDENCE_FIELDS:
+        raw = parsed.get(field)
+        if not isinstance(raw, str) or not raw.strip():
+            raise argparse.ArgumentTypeError(
+                f".{field} 缺失或为空（trim 后必须非空）")
+        text = raw.strip()
+        if len(text) > MAX_REVIEW_EVIDENCE_CODE_POINTS:
+            raise argparse.ArgumentTypeError(
+                f".{field} 超过 {MAX_REVIEW_EVIDENCE_CODE_POINTS} 码点"
+                f"（收到 {len(text)} 码点）")
+        evidence[field] = text
+    return evidence
 
 
 # 写范围缺省：派单合同里为每个 allowed-path 自动补「被测源码同目录树的 __tests__」。
@@ -3522,6 +3583,163 @@ def side_effect_rewrite_warning_message(commands: list[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 验收命令词形提示：git status --porcelain / -s / --short（task_1798569526236_40 · R2）
+# ---------------------------------------------------------------------------
+# 事故形态（task_1798565207495_26 · 2026-12-30 实证）：验收命令
+#     test -n "$(git status --porcelain docs/ reports/)"
+# 只看**未提交**改动；而交付要求 worker 先 commit（未提交工作区交付被拒付，
+# service/delivery-commit-gate.ts），G2 在提交之后跑 ⇒ 输出恒空 ⇒ 该命令恒 exit 1 ⇒
+# verification_failed 假红；交付内容完整却被 merge 窄门拒，被迫整轮 R2 零内容重交付。
+# 对称形态：`test -z "$(…)"` 恒真 —— 验收失效（永远过）。
+#
+# 判据（**纯函数、零副作用**，与 MCP 侧 contract-consistency.ts 的
+# detectVerificationCommandLints **同源**）：
+#   1. 复用 _tokenize_command（引号感知 + 操作符切段 + 重定向目标标记）分词；非重定向操作符
+#      切段后逐段看 word token（词形只在同一命令段内认）；
+#   2. 段内找 `git` 紧接（可隔取值型全局选项 -C <path> / -c k=v / --git-dir … 等）`status`，
+#      其后任一 token 是 porcelain 家族旗标：`--porcelain` / `--porcelain=<when>` / `--short` /
+#      含 s 的短旗标簇（-s / -sb / -bs …）⇒ 命中整条命令；
+#   3. 命令替换与反引号：token 含 `$(` ⇒ 剥出 first `$(` 到 last `)` 的内层文本递归判；
+#      token 首尾的替换残片 / 反引号剥掉再判（`$(git` → `git`，`--porcelain)` → `--porcelain`）；
+#   4. `echo "git status --porcelain"`（纯引号字面量、无 `$(`）⇒ 不命中（与 git diff --check
+#      判据的引号感知口径一致：那是字面量，不是探针）；
+#   5. 识别不出 ⇒ 不命中（fail-open，与预检 A / B「识别不出 ⇒ 放行」同口径）。
+# **警告级确定性提示**（warn-and-continue：stderr 打印、exit 0、不拦派单、不改写合同、不进差集、
+# 零命中不打印 —— 既有派单输出零回归）；挂点两段（与预检 A 扫 brief 的两段式同形）：
+#   ① 本地预检段（discover 之前，与编译配置面提示同位置）扫 --verification-command；
+#   ② --mission-id 的 brief 四段读到之后补扫（同一次只读 status 调用，零新增 MCP 调用）——
+#      brief 是散文 + 反引号命令混排，按**行**跑同一判据、报命中的行（噪声容忍：禁令句
+#      提到词形也会提醒一次，warn-only 不为降误报收窄判据）。
+# 边界（如实）：`git diff`（不带提交面区间的未暂存改动探针）同样提交后恒空，但 `git diff --check`
+# 是 G2 内置检查的词形，纳入会每单必报 ⇒ 本提示不扩到它。
+
+_GIT_STATUS_GLOBAL_VALUE_FLAGS = frozenset((
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
+))
+_PORCELAIN_LONG_FLAGS = frozenset(("--porcelain", "--short"))
+_PORCELAIN_LONG_PREFIX = "--porcelain="
+_PORCELAIN_SHORT_CLUSTER_RE = re.compile(r"-[A-Za-z]*s[A-Za-z]*")
+_GIT_STATUS_PORCELAIN_NOTE = (
+    "git status --porcelain / -s / --short 只看未提交改动，而交付要求 worker 先 commit、"
+    "G2 在提交之后跑 ⇒ 输出恒空：非空断言恒红（假红）、空断言恒真（验收失效）"
+)
+
+
+def _is_porcelain_family_flag(token: str) -> bool:
+    """一个 word token 是否是 git status 的 porcelain 家族输出旗标（纯函数）。"""
+    if token in _PORCELAIN_LONG_FLAGS or token.startswith(_PORCELAIN_LONG_PREFIX):
+        return True
+    return _PORCELAIN_SHORT_CLUSTER_RE.fullmatch(token) is not None
+
+
+def _strip_substitution_fragments(token: str) -> str:
+    """剥掉 token 首尾的命令替换 / 反引号残片（`$(git` → `git`，`--porcelain)` → `--porcelain`）。"""
+    stripped = token.strip("`")
+    if stripped.startswith("$("):
+        stripped = stripped[2:]
+    while stripped.endswith(")"):
+        stripped = stripped[:-1]
+    return stripped.strip("`")
+
+
+def _words_hit_git_status_porcelain(words: list[str]) -> bool:
+    """同一命令段内：`git [全局选项…] status <porcelain 旗标…>` ⇒ True（纯函数）。"""
+    for index, word in enumerate(words):
+        if word != "git":
+            continue
+        cursor = index + 1
+        while cursor < len(words) and words[cursor].startswith("-"):
+            if words[cursor] in _GIT_STATUS_GLOBAL_VALUE_FLAGS and cursor + 1 < len(words):
+                cursor += 2
+            else:
+                cursor += 1
+        if cursor < len(words) and words[cursor] == "status":
+            return any(_is_porcelain_family_flag(token) for token in words[cursor + 1:])
+    return False
+
+
+def _command_has_git_status_porcelain(command: str) -> bool:
+    """一条命令文本里是否含 `git status` porcelain 家族词形（引号感知 + 操作符切段 + 递归命令替换）。"""
+    words: list[str] = []
+
+    def flush() -> bool:
+        nonlocal words
+        hit = _words_hit_git_status_porcelain(words)
+        words = []
+        return hit
+
+    for text, kind in _tokenize_command(command):
+        if kind == "operator" and not _is_redirect_operator(text):
+            # 非重定向操作符切段：词形只在同一命令段内认（与 git diff --check 判据同口径）。
+            if flush():
+                return True
+        elif kind == "word":
+            if "$(" in text:
+                inner = text[text.index("$(") + 2:]
+                if ")" in inner:
+                    inner = inner[:inner.rindex(")")]
+                if inner and _command_has_git_status_porcelain(inner):
+                    return True
+            if len(text) > 1 and text.startswith("`") and text.endswith("`"):
+                if _command_has_git_status_porcelain(text[1:-1]):
+                    return True
+            normalized = _strip_substitution_fragments(text)
+            if normalized:
+                words.append(normalized)
+    return flush()
+
+
+def find_git_status_porcelain_commands(commands) -> list[str]:
+    """验收命令链里命中 porcelain 家族词形的整条命令（按序去重，纯函数，无副作用）；无 ⇒ []。"""
+    hits: list[str] = []
+    for command in commands:
+        if command in hits:
+            continue
+        if _command_has_git_status_porcelain(command):
+            hits.append(command)
+    return hits
+
+
+def find_git_status_porcelain_lines(texts) -> list[str]:
+    """散文类文本（brief 四段）里命中词形的**行**（trim 后按序去重，纯函数，无副作用）；无 ⇒ []。"""
+    hits: list[str] = []
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line in hits:
+                continue
+            if _command_has_git_status_porcelain(line):
+                hits.append(line)
+    return hits
+
+
+def verification_command_lint_warning_message(commands: list[str], brief_lines: list[str] = ()) -> str:
+    """验收命令词形提示的警告文案 —— 格式对齐 compile_config_warning_message。
+
+    文案要点（task_1798565207495_26 实证写死进提示）：
+      ① 词形 + 为什么恒空（只看未提交改动 / 交付先 commit / G2 在提交之后跑）；
+      ② 两种坏形态（非空断言恒红 = 假红；空断言恒真 = 验收失效）与事故出处；
+      ③ 主建议：改用基于提交面的探针；warn-and-continue 口径与逐条引用。
+    """
+    entries = [f"  · 验收词形：命令「{command}」→ 只看未提交改动的探针，提交后恒空 / 恒真"
+               for command in commands]
+    entries += [f"  · 验收词形（brief）：`{line}` → brief 里的验收命令同样只看未提交改动"
+                for line in brief_lines]
+    lines = [
+        f"验收命令词形提示（**不进差集**，共 {len(entries)} 条）："
+        "验收命令含 `git status --porcelain` / `-s` / `--short` 词形 —— "
+        + _GIT_STATUS_PORCELAIN_NOTE
+        + "（实证 task_1798565207495_26：验收命令提交后恒空 ⇒ verification_failed 假红，"
+        "好交付被 merge 窄门拒、被迫整轮 R2 零内容重交付）；"
+        "改用基于提交面的探针（如 git diff --name-only <base>..HEAD、git log <base>..HEAD --oneline）。"
+        "warn-and-continue：本提示只提醒、不拦派单、不改写合同。",
+    ]
+    return "\n".join(lines + entries)
+
+
+# ---------------------------------------------------------------------------
 # G2 空白豁免证据目录提示（task_1798315719212_72）
 # ---------------------------------------------------------------------------
 # 事故形态（task_1798308370278_60，2026-12-26）：测量单交付 85 份证据转储进
@@ -4160,6 +4378,12 @@ def run_merge(base: str, args) -> int:
         payload["merge_failed"] = True
     if args.supersede:
         payload["supersede"] = True
+    # 假红裁决通道（@since task_1798569526236_40 · R2）：两个旗标同给时才出现这两个键（入口已拒
+    #   单给形态）；证据原样对象透传（线上键 snake：review_override / review_evidence /
+    #   sampled_scope —— MCP 侧方言层逐层归一）。不给 ⇒ 请求体不出现这两个键。
+    if args.review_override:
+        payload["review_override"] = True
+        payload["review_evidence"] = args.review_evidence
     try:
         # 合并是真实 git 动作（no-ff 合并可能碰大 diff），超时给足 300s（不吃 call 缺省 90s）。
         receipt = checked_receipt(
@@ -4468,6 +4692,26 @@ def parser() -> argparse.ArgumentParser:
                          "记成 superseded 终态（未并回清单不再列它），回执 "
                          "merge_status=superseded；与 --rescue / --merge-failed 互斥"
                          "（同给退出码 2，零副作用）；不给 ⇒ 请求体不出现 supersede 键")
+    # 假红裁决通道（@since task_1798569526236_40 · R2）：旗标名 kebab（--review-override /
+    # --review-evidence）、请求键 snake（review_override / review_evidence）—— 线上名零映射
+    # （MCP schema 就是这两个 snake 键，见 src/stratix-gateway/mcp/tools/orchestration.ts 的
+    # readReviewOverride）。证据走 JSON 对象（脚本首个结构化旗标：理由正文里会有 = / ; ，
+    # 键值串会被撞坏）；缺省都不发 ⇒ 请求体不出现这两个键（既有请求形状逐字不变）。
+    ap.add_argument("--review-override", dest="review_override", action="store_true", default=False,
+                    help="merge 专用：假红显式裁决（透传 MCP 的 review_override，布尔）—— "
+                         "资格门因 verification_failed 拒收（典型：验收命令 "
+                         "test -n \"$(git status --porcelain …)\" 在 worker 提交后恒空的假红）、"
+                         "父会话复核 diff 确认交付完好时强行并回并留痕；"
+                         "只对 verification_failed 形态开放（其余失败码 / 落盘侧守卫照旧不放宽）；"
+                         "必须与 --review-evidence 同给（缺一退出码 2，零副作用）；"
+                         "与 --rescue / --merge-failed / --supersede 互斥（照 MCP 侧 supersede 先例）；"
+                         "不给 ⇒ 请求体不出现该键")
+    ap.add_argument("--review-evidence", dest="review_evidence", type=review_evidence_text,
+                    metavar="JSON", default=None,
+                    help="merge 专用：--review-override 的复核证据，JSON 对象 "
+                         "'{\"reviewer\": 复核人, \"sampled_scope\": 抽查范围, \"reason\": 理由}'"
+                         "（三字段 trim 后非空、各 ≤500 码点、不许表外键；"
+                         "形状不对退出码 2，零副作用）；透传 MCP 的 review_evidence（原样对象）")
     ap.add_argument("--wait", action="store_true",
                     help="循环等待到终态，再调用 result（assign 与 result 均适用）")
     ap.add_argument("--wait-timeout", type=float,
@@ -4527,6 +4771,20 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--rescue / --merge-failed 只适用于 merge")
     if a.cmd != "merge" and a.supersede:
         ap.error("--supersede 只适用于 merge")
+    # 假红裁决通道入口门禁（@since task_1798569526236_40 · R2）：全部在 discover 之前拒收 —— 零副作用
+    #   （不触网、不占 driver、不动任何交付）。语义与 MCP 侧 invalid_arguments 同形：两个旗标
+    #   必须同给（证据没有开关可开 / 开关没有证据不算显式裁决）；与 --rescue / --merge-failed /
+    #   --supersede 互斥（照 MCP 侧 supersede 先例）；只适用于 merge。
+    if a.cmd != "merge" and (a.review_override or a.review_evidence is not None):
+        ap.error("--review-override / --review-evidence 只适用于 merge")
+    if a.cmd == "merge" and a.review_override != (a.review_evidence is not None):
+        ap.error("--review-override 与 --review-evidence 必须同给"
+                 "（复核证据没有开关可开 / 开关没有证据不算显式裁决）"
+                 "—— 对齐 MCP 侧 invalid_arguments")
+    if a.cmd == "merge" and a.review_override and (a.rescue or a.merge_failed or a.supersede):
+        ap.error("--review-override 与 --rescue / --merge-failed / --supersede 不能同时给"
+                 "（「复核后强开并回」与补录 / 原生并回显式档 / 快速放行是互斥的处置裁决）"
+                 "—— 对齐 MCP 侧 invalid_arguments")
     # 预算参数门禁：必须在 discover / driver_claim 之前拒收，保证零副作用
     # （不建单、不派活、不占 driver）。0 是合法值 —— 由 MCP 展开成推荐默认，
     # 脚本不自行展开（权威门禁留在 MCP 侧）。
@@ -4731,6 +4989,16 @@ def main(argv: list[str] | None = None) -> int:
         if side_effect_rewrite_commands:
             print(side_effect_rewrite_warning_message(side_effect_rewrite_commands),
                   file=sys.stderr)
+        # 验收命令词形提示 · 本地段（task_1798569526236_40 · R2）：--verification-command 里含
+        # `git status --porcelain` / `-s` / `--short` 词形 ⇒ stderr 警告 + 继续派单（exit 0）。
+        # 实证 task_1798565207495_26：`test -n "$(git status --porcelain docs/ reports/)"` 在
+        # worker 按合同提交后恒空 ⇒ G2 verification_failed 假红，好交付被迫整轮 R2 重交付。
+        # 与编译配置面提示同位置（discover 之前、零 MCP 调用）；--verification-readonly 不跳过
+        # 本提示（它判的是验收命令的**语义有效性**，不是写范围）；不改写合同、不进差集；
+        # 零命中不打印（既有派单输出零回归）。brief 四段在 brief 读到之后补扫（--mission-id 预检段）。
+        porcelain_commands = find_git_status_porcelain_commands(list(a.verification_command))
+        if porcelain_commands:
+            print(verification_command_lint_warning_message(porcelain_commands), file=sys.stderr)
         # G2 空白豁免证据目录提示 · 本地段（task_1798315719212_72；判据扩宽
         # task_1798317765372_3）：判据 a 恒真（内置空白检查恒在；验收链含
         # git diff --check 词形时提示引用该命令）∧ 写范围里有证据型落点 ∧ 豁免
@@ -4851,6 +5119,14 @@ def main(argv: list[str] | None = None) -> int:
                                          for seen in whitespace_evidence_hints}]
         if brief_whitespace_hints:
             print(whitespace_evidence_warning_message(brief_whitespace_hints), file=sys.stderr)
+        # 验收命令词形提示 · brief 补扫段（task_1798569526236_40 · R2）：brief 四段里的验收命令
+        # （散文 + 反引号混排，按行扫）含 `git status --porcelain` 家族词形 ⇒ 警告放行。
+        # 位置在硬拒之后（拒派的单不必再提醒）；这次只读 status 调用本就发生 —— 零新增 MCP
+        # 调用，仍在 driver_claim 之前。本地段报的是命令原文，这里报的是 brief 命中的行。
+        brief_porcelain_lines = find_git_status_porcelain_lines(mission_brief_texts(brief))
+        if brief_porcelain_lines:
+            print(verification_command_lint_warning_message([], brief_porcelain_lines),
+                  file=sys.stderr)
 
     # --character 解析：名字 → id 的确定性换算发生在 driver_claim **之前** ——
     # 解析失败（不存在 / 重名）保持零副作用拒绝形态：不 discover 之后的所有写侧

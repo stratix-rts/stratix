@@ -87,7 +87,10 @@ import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, ProjectInstanceId, TaskStatus, WorldState } from '../../core/types';
-import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
+import type {
+  DeliveryMergeReceipt,
+  DeliveryReviewOverrideEvidence,
+} from '../../stratix-gateway/service/delivery-merge-node';
 import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { ReleaseDriftOutcome } from '../../stratix-gateway/service/release-drift-node';
@@ -1830,6 +1833,14 @@ export interface McpHost {
      *   工具层只透传（不复制判定）。
      */
     readonly supersede?: boolean | null;
+    /**
+     * 显式复核裁决的留痕上下文（可选；@since task_1798569526236_40 · R2）—— `stratix_delivery_merge`
+     *   `review_override=true` 强开资格门（verification_failed 形态）时，工具层把复核证据随入参带下来。
+     *   **端口实现不因它放宽任何守卫**（dirty / detached / docs 路由 / 幂等门照旧）、合并动作一字不变；
+     *   它只是「这次合并带着显式裁决」这一事实在端口契约上的如实声明。
+     *   缺省（不给 / null）⇒ 既有调用形状逐字不变。
+     */
+    readonly reviewOverride?: DeliveryReviewOverrideEvidence | null;
   }) => Promise<DeliveryMergeReceipt>;
   /**
    * 发版部署口（@since task_1797327504494_37，v1.64）—— `stratix_release_deploy` 的唯一落点：

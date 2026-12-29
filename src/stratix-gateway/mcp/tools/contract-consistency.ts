@@ -33,6 +33,14 @@
  *   **自己往哪儿写**（输出副作用）；本模块管的是验收命令**要读哪个文件**（输入引用）。
  *   两者共用同一把覆盖尺（isPathPrefix，尾缀 glob 折叠口径一致）。
  *
+ * 验收命令词形提示（@since task_1798569526236_40 · R2 · 警告级）：合同↔验收一致性预检（findContractAcceptanceGaps）
+ *   另带一摞 verificationLints —— 验收命令含 `git status --porcelain` / `-s` / `--short` 词形时提醒
+ *   「该探针只看未提交改动、worker 提交后恒空」（实证 task_1798565207495_26：`test -n "$(git status --porcelain …)"`
+ *   恒红 ⇒ verification_failed 假红，好交付被 merge 窄门拒）。判定 detectVerificationCommandLints
+ *   与 scripts/stratix-dispatch.py 同源；**只 warn 不拦**（不进差集 / 不判红线 / 不建议补合同）。
+ *   已知边界：MCP 派单面只在差集非空时渲染整份警告（与 compileConfigHints 同一既有边界），
+ *   脚本层本地预检段是本提示的必达面。
+ *
  * 跨语言同源：scripts/stratix-dispatch.py 的同名判定与文案**逐字对齐**
  *   （守卫见 src/stratix-gateway/mcp/__tests__/task-contract-consistency.test.ts
  *   的「两侧逐字同源」用例）。
@@ -803,6 +811,123 @@ export function detectCompileConfigClosureHints(
   return hints;
 }
 
+/**
+ * 验收命令词形提示的一条命中（@since task_1798569526236_40 · R2）。
+ *
+ * **警告级**（不进差集 / 不判红线 / 不建议补合同）：验收命令含 `git status --porcelain` /
+ * `-s` / `--short` 词形 —— 它只看**未提交**改动，而交付要求 worker 先 commit、G2 在提交之后跑
+ * ⇒ 输出恒空：非空断言恒红（假红，实证 task_1798565207495_26）、空断言恒真（验收失效）。
+ * 派单入口必须看得见（文案与 scripts/stratix-dispatch.py **同源**）。
+ */
+export interface ContractAcceptanceVerificationLint {
+  /** 词形分类（目前只有一族）。 */
+  readonly kind: 'git_status_porcelain';
+  /** 命中它的验收命令原文。 */
+  readonly command: string;
+}
+
+/** git 的取值型全局选项（`git -C <path> status …`：选项后面跟的是值，不是子命令）。 */
+const GIT_STATUS_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix',
+]);
+
+/**
+ * 验收命令词形的成因文案（单一出处；警告段头部与 scripts/stratix-dispatch.py 的
+ * `_GIT_STATUS_PORCELAIN_NOTE` **逐字同源** —— 改这里必须同步改那边）。
+ */
+const GIT_STATUS_PORCELAIN_NOTE =
+  'git status --porcelain / -s / --short 只看未提交改动，而交付要求 worker 先 commit、'
+  + 'G2 在提交之后跑 ⇒ 输出恒空：非空断言恒红（假红）、空断言恒真（验收失效）';
+const PORCELAIN_LONG_FLAGS: ReadonlySet<string> = new Set(['--porcelain', '--short']);
+const PORCELAIN_LONG_PREFIX = '--porcelain=';
+/** 含 s 的短旗标簇（-s / -sb / -bs …；`--show-stash` 这类双划线长旗标不命中）。 */
+const PORCELAIN_SHORT_CLUSTER_PATTERN = /^-[A-Za-z]*s[A-Za-z]*$/;
+
+function isPorcelainFamilyFlag(token: string): boolean {
+  if (PORCELAIN_LONG_FLAGS.has(token) || token.startsWith(PORCELAIN_LONG_PREFIX)) return true;
+  return PORCELAIN_SHORT_CLUSTER_PATTERN.test(token);
+}
+
+/** 剥掉 token 首尾的命令替换 / 反引号残片（`$(git` → `git`，`--porcelain)` → `--porcelain`）。 */
+function stripSubstitutionFragments(token: string): string {
+  let stripped = token.replace(/^`+|`+$/g, '');
+  if (stripped.startsWith('$(')) stripped = stripped.slice(2);
+  while (stripped.endsWith(')')) stripped = stripped.slice(0, -1);
+  return stripped.replace(/^`+|`+$/g, '');
+}
+
+/** 同一命令段内：`git [全局选项…] status <porcelain 旗标…>` ⇒ true。 */
+function wordsHitGitStatusPorcelain(words: readonly string[]): boolean {
+  for (let index = 0; index < words.length; index += 1) {
+    if (words[index] !== 'git') continue;
+    let cursor = index + 1;
+    while (cursor < words.length && words[cursor].startsWith('-')) {
+      if (GIT_STATUS_GLOBAL_VALUE_FLAGS.has(words[cursor]) && cursor + 1 < words.length) cursor += 2;
+      else cursor += 1;
+    }
+    if (cursor < words.length && words[cursor] === 'status') {
+      return words.slice(cursor + 1).some(isPorcelainFamilyFlag);
+    }
+  }
+  return false;
+}
+
+/**
+ * 一条命令文本里是否含 `git status` porcelain 家族词形（引号感知 + 操作符切段 + 递归命令替换）。
+ *
+ * 与 scripts/stratix-dispatch.py 的 `_command_has_git_status_porcelain` **逐字同源**（守卫见
+ * tools/__tests__/contract-consistency-verification-lint.test.ts 的跨语言向量比对）：
+ *   1. 复用 {@link tokenize}；非重定向操作符切段后逐段看 word token；
+ *   2. 段内 `git` 紧接（可隔取值型全局选项）`status`，其后任一 token 是 porcelain 家族旗标 ⇒ 命中；
+ *   3. token 含 `$(` ⇒ 剥出 first `$(` 到 last `)` 的内层文本递归判；首尾残片 / 反引号剥掉再判；
+ *   4. `echo "git status --porcelain"`（纯引号字面量、无 `$(`）⇒ 不命中（字面量不是探针）；
+ *   5. 识别不出 ⇒ 不命中（fail-open）。
+ */
+function commandHasGitStatusPorcelain(command: string): boolean {
+  let words: string[] = [];
+  const flush = (): boolean => {
+    const hit = wordsHitGitStatusPorcelain(words);
+    words = [];
+    return hit;
+  };
+  for (const token of tokenize(command)) {
+    if (token.kind === 'operator' && !isRedirectOperator(token.text)) {
+      if (flush()) return true;
+    } else if (token.kind === 'word') {
+      const text = token.text;
+      const substitutionStart = text.indexOf('$(');
+      if (substitutionStart >= 0) {
+        let inner = text.slice(substitutionStart + 2);
+        const substitutionEnd = inner.lastIndexOf(')');
+        if (substitutionEnd >= 0) inner = inner.slice(0, substitutionEnd);
+        if (inner.length > 0 && commandHasGitStatusPorcelain(inner)) return true;
+      }
+      if (text.length > 1 && text.startsWith('`') && text.endsWith('`') && commandHasGitStatusPorcelain(text.slice(1, -1))) {
+        return true;
+      }
+      const normalized = stripSubstitutionFragments(text);
+      if (normalized.length > 0) words.push(normalized);
+    }
+  }
+  return flush();
+}
+
+/**
+ * 验收命令词形判定（纯函数、零副作用、零 IO）—— 与 scripts/stratix-dispatch.py 的
+ * `find_git_status_porcelain_commands` **逐字同源**：逐条命令整条判，命中按序去重；零命中 ⇒ []
+ * ⇒ gap 字段为空、文案不渲染该段（零回归：无该词形的既有合同预检输出一字不变）。
+ */
+export function detectVerificationCommandLints(
+  verificationCommands: readonly string[],
+): ContractAcceptanceVerificationLint[] {
+  const lints: ContractAcceptanceVerificationLint[] = [];
+  for (const command of verificationCommands) {
+    if (lints.some((lint) => lint.command === command)) continue;
+    if (commandHasGitStatusPorcelain(command)) lints.push({ kind: 'git_status_porcelain', command });
+  }
+  return lints;
+}
+
 /** 合同↔验收一致性预检的判定结果（纯数据，无副作用）。 */
 export interface ContractAcceptanceGap {
   /**
@@ -845,6 +970,19 @@ export interface ContractAcceptanceGap {
    *   ⇒ 验收注定失败 —— 派单入口必须看得见。
    */
   readonly compileConfigHints: readonly ContractAcceptanceCompileConfigHint[];
+  /**
+   * 验收命令词形提示（@since task_1798569526236_40 · R2）。
+   *
+   * **警告级**（不进差集 / 不判红线 / 不建议补合同 —— 零回归：命中才出现，零命中 ⇒ 空数组、
+   * 文案不渲染该段）。验收命令含 `git status --porcelain` / `-s` / `--short` 词形 ⇒ 该探针只看
+   * 未提交改动、提交后恒空（非空断言恒红 = 假红；空断言恒真 = 验收失效）—— 派单入口必须看得见。
+   *
+   * **已知边界（如实记）**：本段与编译配置面提示段共用 `formatContractAcceptanceWarning`
+   * 这一出口，而派单面（tools/task.ts，不在本单写域）只在差集非空时才渲染整份警告 ——
+   * 差集为空的 lint-only 场景在 MCP 派单面**不渲染**（与 compileConfigHints 同一既有边界）；
+   * 脚本层（stratix-dispatch.py 本地预检段）零命中不打印、命中必打印，是本提示的必达面。
+   */
+  readonly verificationLints: readonly ContractAcceptanceVerificationLint[];
 }
 
 /**
@@ -2668,6 +2806,9 @@ export function findContractAcceptanceGaps(
   //   **警告级**（不进差集 / 不判红线 / 不建议补合同）—— 命中才在文案里出现该段，
   //   零命中 ⇒ 空数组 + 不渲染 ⇒ 无 typecheck / jest 命令的既有预检输出一字不变。
   const compileConfigHints = detectCompileConfigClosureHints(input.verificationCommands);
+  // 验收命令词形提示（@since task_1798569526236_40 · R2）：同是**警告级**（不进差集 / 不判红线 /
+  //   不建议补合同）—— 命中才在文案里出现该段，零命中 ⇒ 空数组 + 不渲染（零回归）。
+  const verificationLints = detectVerificationCommandLints(input.verificationCommands);
   return {
     touchPoints,
     uncovered,
@@ -2676,6 +2817,7 @@ export function findContractAcceptanceGaps(
     readReferences,
     impactAdvisories,
     compileConfigHints,
+    verificationLints,
   };
 }
 
@@ -2740,6 +2882,23 @@ export function formatContractAcceptanceWarning(gap: ContractAcceptanceGap): str
     );
     for (const hint of gap.compileConfigHints) {
       lines.push(`  · 编译配置面：命令「${hint.command}」→ 强制读入配置 ${hint.configPaths.join('、')}`);
+    }
+  }
+  // ── 验收命令词形提示段（@since task_1798569526236_40 · R2）────────────────────────
+  //   why 同样是警告级：它判的是验收命令**自身的语义有效性**（提交后恒空的探针），不是写范围 ——
+  //   不进差集、不建议补合同；零命中 ⇒ 不渲染（零回归）。成因文案与 scripts/stratix-dispatch.py 的
+  //   `_GIT_STATUS_PORCELAIN_NOTE` **逐字同源**（改这里必须同步改那边）。
+  if (gap.verificationLints.length > 0) {
+    lines.push(
+      `验收命令词形提示（**不进差集**，共 ${gap.verificationLints.length} 条）：验收命令含 \`git status --porcelain\` / \`-s\` / \`--short\` 词形 —— `
+        + GIT_STATUS_PORCELAIN_NOTE
+        + '（实证 task_1798565207495_26：验收命令提交后恒空 ⇒ verification_failed 假红，'
+        + '好交付被 merge 窄门拒、被迫整轮 R2 零内容重交付）；'
+        + '改用基于提交面的探针（如 git diff --name-only <base>..HEAD、git log <base>..HEAD --oneline）。'
+        + '警告放行，不拦派单。',
+    );
+    for (const lint of gap.verificationLints) {
+      lines.push(`  · 验收词形：命令「${lint.command}」→ 只看未提交改动的探针，提交后恒空 / 恒真`);
     }
   }
   // 与 worker 侧「合同提问通道」的接口（@since task_1797742123403_1 · mission_1797734977554_72 ·

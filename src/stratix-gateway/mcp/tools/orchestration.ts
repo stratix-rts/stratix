@@ -4,7 +4,8 @@
  *   `stratix_release_deploy`（重启本实例 + health.commit 核对）、`stratix_escalate_report`
  *   （事件向副驾 / 人类通道的受控投递 + 留痕）。
  * 输入：调用方参数（task_ids / instance / cursor / limit / task_id / expected_commit / event /
- *   level / context）与 host 端口（taskResults / mergeDelivery / releaseDeploy / dataDir）。
+ *   level / context；merge 的 rescue / merge_failed / supersede / dry_run /
+ *   review_override + review_evidence）与 host 端口（taskResults / mergeDelivery / releaseDeploy / dataDir）。
  * 输出：统一信封回执（ok.data）或 McpToolError（失败信封）。
  * 禁止事项：
  *   1. 新增错误码 —— 附录 A 总表是关死的（§5.4：实现与规范同单），本单复用既有码，
@@ -17,6 +18,15 @@
  *      链串行化）；git 合并 / 发版这类**不可回退**的世界动作（动作已发生）只补记不拦；
  *      纯落盘写口（escalate）仍守「账本先写、审计记不上⇒账本回退」；
  *   5. 不预置 DAG 模板 / 角色流水线 —— 本单只给编排原语，怎么串是调用方（DAG runner）的事。
+ *
+ * review_override · 假红裁决通道（@since task_1798569526236_40，续 task_1798567595020_35 · R2）：
+ *   资格门把 verification_failed 列入显式拒绝（②失败码名单 / ③红证据），而**验收命令自身的缺陷**
+ *   也会产出同一个码（实证 task_1798565207495_26）—— 好交付被拒后只能整轮 R2 零内容重交付。
+ *   override 给父会话一条**显式、留痕、窄口**的强开通道：只开 verification_failed 形态那一支
+ *   （任务失败码与红证据原因都必须是它），其余失败码 / 快照成形 / 落盘侧守卫一条不放宽；
+ *   **叠加在 supersede 快速放行道之上**（同一工具的独立入参；与 supersede / rescue / merge_failed
+ *   互斥，同给 ⇒ invalid_arguments，照 supersede 先例）；不给 override 时行为逐字不变。
+ *   留痕三处（回执键 / 台账 reviewOverride 附加键 / mission checkpoint）+ 落盘侧一行进程日志。
  *
  * @since task_1797327504494_37
  */
@@ -32,10 +42,12 @@ import {
 import type { TaskResultService } from '../../../app/services/task-result';
 import { inInstanceScope } from '../../../core/project/entity-scope';
 import { DEFAULT_INSTANCE_ID } from '../../../core/types';
+import type { DeliveryReviewOverrideEvidence } from '../../service/delivery-merge-node';
 import {
   countCodePoints,
   optionalBoolean,
   optionalInteger,
+  optionalObject,
   optionalString,
   optionalStringArray,
   requireString,
@@ -577,6 +589,180 @@ function judgeFailedGateEvidence(envelope: JsonRecord): { passed: boolean; why: 
   return { passed: true, why: null };
 }
 
+/* ══════════════════ review_override · 假红裁决通道（@since task_1798569526236_40 · R2） ══════════════════ */
+
+/** review_override 复核证据三个字段各自的码点上限（schema / 台账行 / checkpoint 备注共用，封顶防爆账）。 */
+export const MAX_REVIEW_EVIDENCE_CODE_POINTS = 500;
+/** 回执与台账里 override 事实的来源标记（单一出处）。 */
+export const REVIEW_OVERRIDE_SOURCE = 'review_override';
+/** override 唯一能强开的失败码（资格门其余失败码不放宽 —— 那是交付本身被否定，不是验收命令的毛病）。 */
+const REVIEW_OVERRIDE_FAILURE_CODE = 'verification_failed';
+
+/** 复核证据三个字段（内部键；wire 键 = snake：sampled_scope，方言层驼峰 ↔ 下划线双拼写）。 */
+const REVIEW_EVIDENCE_FIELDS = ['reviewer', 'sampled_scope', 'reason'] as const;
+
+/**
+ * 读 `review_override` + `review_evidence`（@since task_1798569526236_40）—— 形状把关只在这里：
+ *   - 两个都不给（缺省）⇒ undefined ⇒ 后续路径与不给 override 时**逐字不变**；
+ *   - `review_override=true` ⇒ `review_evidence` 必须是对象且 reviewer / sampled_scope / reason
+ *     三字段 trim 后非空、各 ≤500 码点，**不许带表外键**（不静默丢数据）；缺一样当场 invalid_arguments；
+ *   - 只给 `review_evidence` 不给 `review_override`（或给了 false）⇒ invalid_arguments（证据没有
+ *     开关可开 —— 不悄悄当「没给」处理）。
+ */
+function readReviewOverride(args: Readonly<Record<string, unknown>>): DeliveryReviewOverrideEvidence | undefined {
+  const flag = optionalBoolean(args, 'review_override', false);
+  const rawEvidence = optionalObject(args, 'review_evidence');
+  if (!flag) {
+    if (rawEvidence !== undefined) {
+      throw new McpToolError('invalid_arguments', '给了 review_evidence 却没给 review_override=true —— 复核证据没有开关可开', {
+        hint: '要显式强开资格门就同给 review_override=true；普通并回两个都不给',
+      });
+    }
+    return undefined;
+  }
+  if (rawEvidence === undefined) {
+    throw new McpToolError('invalid_arguments', 'review_override=true 必须带 review_evidence（复核人 / 抽查范围 / 理由）', {
+      hint: 'review_evidence 是对象：{ "reviewer": 复核人, "sampled_scope": 抽查范围, "reason": 理由 }，三字段 trim 后非空',
+    });
+  }
+  const unknownKeys = Object.keys(rawEvidence).filter((key) => !(REVIEW_EVIDENCE_FIELDS as readonly string[]).includes(key));
+  if (unknownKeys.length > 0) {
+    throw new McpToolError('invalid_arguments', `review_evidence 带了表外键：${unknownKeys.join('、')}（只认 reviewer / sampled_scope / reason）`, {
+      hint: '去掉表外键重试；证据三字段之外的附注请写进 reason',
+    });
+  }
+  const read = (key: (typeof REVIEW_EVIDENCE_FIELDS)[number]): string => {
+    const value = rawEvidence[key];
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      throw new McpToolError('invalid_arguments', `review_evidence.${key} 缺失或为空（trim 后必须非空）`, {
+        hint: '复核证据三字段都要写：复核人 / 抽查范围 / 理由 —— 台账与任务事件要逐字落它',
+      });
+    }
+    const trimmed = value.trim();
+    if (countCodePoints(trimmed) > MAX_REVIEW_EVIDENCE_CODE_POINTS) {
+      throw new McpToolError('invalid_arguments', `review_evidence.${key} 超过 ${MAX_REVIEW_EVIDENCE_CODE_POINTS} 码点上限`, {
+        hint: '压短后重试（证据会逐字落台账与任务事件）',
+      });
+    }
+    return trimmed;
+  };
+  return {
+    reviewer: read('reviewer'),
+    sampledScope: read('sampled_scope'),
+    reason: read('reason'),
+  };
+}
+
+/**
+ * 红的门禁证据段自己标的失败码（与 {@link judgeFailedGateEvidence} 的选段顺序同源：有 g2 看 g2，
+ * 否则看验尸段；都不是对象 ⇒ null）。override 只认这一格是 verification_failed 的红。
+ */
+function redGateEvidenceFailureCode(envelope: JsonRecord): string | null {
+  const g2 = envelope.g2 as JsonRecord | null | undefined;
+  if (g2 && typeof g2 === 'object') return typeof g2.failureCode === 'string' ? g2.failureCode : null;
+  const postMortem = envelope.postMortem as JsonRecord | null | undefined;
+  if (postMortem && typeof postMortem === 'object') {
+    return typeof postMortem.failureCode === 'string' ? postMortem.failureCode : null;
+  }
+  return null;
+}
+
+/**
+ * review_override 能不能打开这条 failed 交付的资格门（@since task_1798569526236_40）。
+ *
+ * 资格门 ②（失败码）与 ③（门禁证据）里**只有 verification_failed 形态那一支**能被强开：
+ *   - ②：任务失败码必须是 verification_failed（write_scope_violation / delivery_evidence_incomplete /
+ *     size_limit_exceeded / proxy_rejected / aborted 等其余码一律不放宽 —— 那是交付本身被否定，
+ *     不是「验收命令自己的毛病」）；
+ *   - ③：门禁证据段本来就绿 ⇒ 无需强开；红的 ⇒ 红的原因必须也是 verification_failed
+ *     （g2 / 验尸段自己标的 failureCode —— 依据 G2 的失败码优先级链，failureCode 落到
+ *     verification_failed 就意味着写范围与体积守卫都已过，红的只有验收命令本身）。
+ * 返回 `opens=false` 时 `why` 写明是哪一条不满足（拒收信封 details 带出，错误正文不变）。
+ * 资格门 ①（快照成形）不在这里 —— 它不因 override 放宽，也不需要：没有快照就没有交付可谈。
+ */
+function judgeReviewOverrideGate(
+  envelope: JsonRecord,
+  failureCode: string | null,
+  gate: { passed: boolean; why: string | null },
+): { opens: boolean; why: string } {
+  if (failureCode !== REVIEW_OVERRIDE_FAILURE_CODE) {
+    return {
+      opens: false,
+      why: `失败码是 ${failureCode ?? '(未标注)'} —— ${REVIEW_OVERRIDE_SOURCE} 只对 ${REVIEW_OVERRIDE_FAILURE_CODE} 形态开放，其余失败码（门禁红 / 人为否决）不放宽`,
+    };
+  }
+  if (gate.passed) {
+    return {
+      opens: true,
+      why: `失败码是 ${REVIEW_OVERRIDE_FAILURE_CODE}；门禁证据段本身不是红的 —— 资格门 ②（失败码）由 ${REVIEW_OVERRIDE_SOURCE} 强开`,
+    };
+  }
+  if (redGateEvidenceFailureCode(envelope) === REVIEW_OVERRIDE_FAILURE_CODE) {
+    return {
+      opens: true,
+      why: `门禁证据红（${gate.why}；failureCode=${REVIEW_OVERRIDE_FAILURE_CODE}）—— 资格门 ②③ 由 ${REVIEW_OVERRIDE_SOURCE} 强开`,
+    };
+  }
+  return {
+    opens: false,
+    why: `门禁证据红的原因不是 ${REVIEW_OVERRIDE_FAILURE_CODE}（${redGateEvidenceFailureCode(envelope) ?? '未标注'}）—— ${REVIEW_OVERRIDE_SOURCE} 不适用`,
+  };
+}
+
+/**
+ * override 事实的留痕投影（回执键，wire 口径 = 下划线；只在 override **真的开了门**时出现）。
+ */
+function projectReviewOverrideReceipt(evidence: DeliveryReviewOverrideEvidence): Record<string, unknown> {
+  return {
+    source: REVIEW_OVERRIDE_SOURCE,
+    reviewer: evidence.reviewer,
+    sampled_scope: evidence.sampledScope,
+    reason: evidence.reason,
+    override_failure_code: REVIEW_OVERRIDE_FAILURE_CODE,
+  };
+}
+
+/** 台账行的 override 附加键（与 deliveredFromFailed 同一张台账、同一套附加键纪律；内部键驼峰）。 */
+function reviewOverrideLedgerKeys(evidence: DeliveryReviewOverrideEvidence): Record<string, unknown> {
+  return {
+    reviewOverride: {
+      source: REVIEW_OVERRIDE_SOURCE,
+      reviewer: evidence.reviewer,
+      sampledScope: evidence.sampledScope,
+      reason: evidence.reason,
+      overrideFailureCode: REVIEW_OVERRIDE_FAILURE_CODE,
+    },
+  };
+}
+
+/**
+ * override 并回的任务事件留痕（@since task_1798569526236_40）：并回**真的并上了**（mergeCommit 非空）
+ * 才留痕 —— 与 `noteFailedMergeCheckpoint` 同一条命令通路（`mission.checkpoint`）、同一套零放大
+ * 纪律（镜像里查不到归属 / 没挂编组 ⇒ 静默跳过）。行首**不用** `交付血统检查：` / `血统重评自动关单`
+ * （防撞既有血统检查点行首标记，读侧判据见 core/mission/lineage.ts）。
+ */
+function noteReviewOverrideCheckpoint(
+  host: McpHost,
+  taskId: string,
+  mergeCommit: string | null,
+  evidence: DeliveryReviewOverrideEvidence,
+): void {
+  if (mergeCommit === null) return;
+  const tasks = host.getWorldState().tasks;
+  if (!tasks || tasks.length === 0) return;
+  const hits = tasks.filter((task) => task.id === taskId);
+  if (hits.length !== 1) return;
+  const missionId = hits[0].missionId ?? null;
+  if (!missionId) return;
+  host.dispatchCommand({
+    type: 'mission.checkpoint',
+    missionId,
+    note: `${REVIEW_OVERRIDE_SOURCE} 显式裁决并回：任务=${taskId} 并回提交=${mergeCommit}；` +
+      `复核人=${evidence.reviewer}；抽查范围=${evidence.sampledScope}；理由=${evidence.reason}；` +
+      `资格门因 ${REVIEW_OVERRIDE_FAILURE_CODE} 拒收、父会话复核 diff 后强开（failed_is_truth：任务保持 failed）`,
+  });
+}
+
 /**
  * supersede 放行道的收编证据复算（@since task_1798560169407_3）—— **只复算，不重写判定**：
  *   判定口径是 delivery-convergence.ts 的既有探针与纯函数（stratix_unmerged_deliveries 同一套），
@@ -643,6 +829,12 @@ const serializedMerge = serializer(async (
     readonly supersede?: boolean;
     /** superseded 回执里附带的 adoption 证据（复算件产出；只作参考，不构成门禁）。 */
     readonly adoptionNote?: Record<string, unknown>;
+    /**
+     * 复核裁决证据（@since task_1798569526236_40）：review_override **真的开了门**时才传 ——
+     *   随入参透传给落盘侧（守卫不因它放宽，只留一行进程日志）、台账行多一个 reviewOverride 附加键、
+     *   回执多一个 review_override 键；不传 ⇒ 三处逐字不变。
+     */
+    readonly reviewOverride?: DeliveryReviewOverrideEvidence;
   } = {},
 ): Promise<ReturnType<typeof toToolResult>> => {
   const mergePort = requirePort(host.mergeDelivery, '合并端口', '未接执行环的宿主');
@@ -661,7 +853,10 @@ const serializedMerge = serializer(async (
     });
   }
   const gate = options.gateEvidence ?? judgeGateEvidence(envelope);
-  if (!gate.passed) {
+  // review_override（@since task_1798569526236_40）：handler 已裁决 override 强开了这道门 ⇒ 这里不再
+  //   二次拒收。门禁证据**仍是红的**（gate 不改写、不谎称已过）—— 留痕里写的是 override 事实，
+  //   不是「门禁绿」。不给 override ⇒ 这一行与既有路径逐字一致。
+  if (!gate.passed && !options.reviewOverride) {
     throw new McpToolError('illegal_transition', `任务 ${taskId} 没过交付门禁 —— 不给并回（${gate.why}）`, {
       hint: '先让交付门禁过（typecheck / jest 有 exitCode=0 的证据），再回来并',
     });
@@ -669,7 +864,14 @@ const serializedMerge = serializer(async (
   // 审计 actor = **过鉴权的那个身份**（@since task_1797399499333_14）：入参给了 driver 就是它，
   //   没给就是端点缺省身份 —— 留痕要看出是谁并的，不能只记端点。
   const actor = driver;
-  const receipt = await mergePort({ branch, baseCommit, headCommit, ...(options.supersede ? { supersede: true } : {}) });
+  const reviewOverride = options.reviewOverride;
+  const receipt = await mergePort({
+    branch,
+    baseCommit,
+    headCommit,
+    ...(options.supersede ? { supersede: true } : {}),
+    ...(reviewOverride ? { reviewOverride } : {}),
+  });
   // supersede 快速放行道（@since task_1798560169407_3）：落盘侧零 git 动作直接回 superseded
   //   ⇒ 先把**排除事实**落废弃账本（unmerged 清单第一类排除事实，立即生效），再照旧记合并
   //   台账行（outcome=superseded —— 台账读口只认 merged/already_merged，superseded 行不产生
@@ -745,7 +947,7 @@ const serializedMerge = serializer(async (
       mergeCommit: receipt.outcome === 'merged' ? receipt.mergeCommit : null,
       outcome: receipt.outcome,
     },
-    options.ledgerExtraKeys,
+    { ...options.ledgerExtraKeys, ...(reviewOverride ? reviewOverrideLedgerKeys(reviewOverride) : {}) },
   );
   if (receipt.outcome === 'failed') {
     throw new McpToolError('illegal_transition', `任务 ${taskId} 的合并失败：${receipt.detail ?? '未知死因'}`, {
@@ -785,6 +987,9 @@ const serializedMerge = serializer(async (
     //   failed 原生并回通道带 source=failed_merged（与救援补录的 failed_rescued 区分开：
     //   那条是「账补上了」，这条是「并回这件事本产品自己做的」）。
     ...(options.receiptSource ? { source: options.receiptSource } : {}),
+    // override 事实（@since task_1798569526236_40）：只在 review_override 真的开了门时带键
+    //   （不给 override 的回执形状逐字不变）。
+    ...(reviewOverride ? { review_override: projectReviewOverrideReceipt(reviewOverride) } : {}),
     branch,
     base_commit: baseCommit,
     merge_commit: receipt.mergeCommit,
@@ -905,6 +1110,7 @@ export const deliveryMergeTool: ToolSpec = {
     '救援窄门（@since task_1797812968636_3，rescue=true；两梯证据 @since task_1797822358372_3）：任务已 failed 但交付**已被并回基线** —— 传 rescue=true 允许**补台账**（不重跑 git merge），证据两梯任一证得即放行 —— 梯一：合并台账里有该任务 outcome=merged 的账目且探针证实台账提交在当前基线血统上（merge_commit 采台账那笔）；梯二：台账没账时对信封 workspace.headCommit（交付分支头）跑同一血统探针，交付 commit 在当前基线血统上 ⇒ 已并回的 git 事实可证（merge_commit 采信封 head —— cherry-pick 手工并回的 failed 交付走这条梯，正是台账永远欠着首行账的那批）⇒ 记一笔 outcome=merged 的台账行（台账读口原样认账，未并回清单的排除立即生效），回执带 source=failed_rescued；探针证不出（不在血统 / 判不了）或信封缺 workspace 照旧拒 —— 补录不跑 git、不猜结论，git 里证不出的并回这里救不了。',
     '原生并回通道（@since task_1797854573942_16，merge_failed=true）：任务已 failed 但这次失败**留下了交付快照**（工作区分支长出过提交）⇒ 交付是可以并回基线的（典型形态：门禁全绿后死在「写交付报告」步）—— 传 merge_failed=true，本产品直接把交付并回基线并记台账，**取代**「父会话手工 git merge + rescue=true 补台账」两步绕路，回执带 source=failed_merged。资格门三道缺一不可：① 快照成形（信封 workspace.headCommit ≠ baseCommit）；② 门禁证据**不是红的**（信封里有 g2 / postMortem 段且 status ≠ passed ⇒ 拒；没有门禁段 ⇒ 放行，由你显式裁决 —— failed 任务多半死在交付复核之前，压根没有机器可核的门禁段）；③ 失败分类码不是门禁红 / 人为否决（verification_failed / write_scope_violation / delivery_evidence_incomplete / size_limit_exceeded / proxy_rejected / aborted）。任一不满足即拒（illegal_transition）—— 被门禁判死的交付绝不进主线。',
     '正门默认档（@since task_1797989670548_3）：任务已 failed 时**不传** merge_failed / rescue 也能把留交付并回 —— 快照已成形（信封 workspace.headCommit ≠ baseCommit）⇒ 默认按交付快照处置，资格门三道与 merge_failed 全量同门（一处不绕），回执带 source=delivered-from-failed，台账行 outcome=merged 外加 deliveredFromFailed:true 的终态标记（读侧台账读口原样认账，未并回清单的排除立即生效），mission checkpoint 自动留痕并回 commit（任务仍保持 failed，failed_is_truth 不动）；快照未成形（无 headCommit / head == base / 指称不可用）⇒ 照旧拒，报错写明「没留下交付快照 —— 没有可并回的交付」。rescue 与 merge_failed 不能同时传 true（两套证据口径，同时传按 invalid_arguments 拒）。',
+    '假红裁决通道（@since task_1798569526236_40 · R2，review_override=true + review_evidence）：failed 交付被资格门以 **verification_failed** 拒收、而父会话复核 diff 确认交付完好（典型：验收命令自身在 worker 提交后恒空 / 恒真 ⇒ 假红。实证 task_1798565207495_26：验收命令 `test -n "$(git status --porcelain docs/ reports/)"` 在 worker 按合同提交后恒空 ⇒ verification_failed，好交付被迫整轮 R2 零内容重交付）⇒ 只带 review_override=true + review_evidence（对象：reviewer 复核人 / sampled_scope 抽查范围 / reason 理由；三字段 trim 后非空、各 ≤500 码点、不许表外键）直调 —— failed 交付快照已成形 ⇒ 走正门默认档原生并回，资格门 ②③ 由 override 强开并留痕。**开门范围只有 verification_failed 形态那一支**：资格门 ② 的任务失败码必须是 verification_failed（write_scope_violation / delivery_evidence_incomplete / size_limit_exceeded / proxy_rejected / aborted 等其余码一律不放宽），资格门 ③ 的红证据自己标的 failureCode 也必须是 verification_failed；快照成形（①）与落盘侧全部守卫（dirty tree / detached / docs 路由 / 幂等门）不因它放宽。override 不适用时照拒（错误正文与不给 override 时逐字相同，details.review_override 带出不适用原因）；**不给 override 时行为逐字不变**。留痕三处：回执带 review_override（source=review_override / 复核人 / 抽查范围 / 理由 / 被强开的失败码）、台账行多一个 reviewOverride 附加键、任务挂了编组时自动记一条 checkpoint（并回提交 + 证据）；任务保持 failed（failed_is_truth，completed/failed 状态机不动）。review_override 与 rescue=true / merge_failed=true / supersede=true 互斥（照 supersede 先例：三类既有处置裁决与复核强开同给就是自相矛盾，同给按 invalid_arguments 拒）；review_evidence 不能单独给（同样 invalid_arguments）；dry_run 预检不消费 override（它如实报红证据）；两道门本来就放行时 override 不被消费、不留痕（留痕只记「真的开了门」的事实）。',
     '边界：只在 working tree 干净时动手 —— 绝不 stash / checkout / reset 别人的现场；不 push、不改引用、不重写历史；合并失败的现场（冲突 / 未合并路径）原样保留，错误信封带 detail + scene（现场目录），人工接手后重试；同一时刻只放一个合并进仓（进程内串行化）。',
     '边界二（@since task_1797523891956_9）：HEAD 不在分支上（detached，发版部署后的项目根就是）⇒ 已并回的交付照回 already_merged 幂等（幂等判定零副作用，先问幂等再拒 @since task_1798154863587_1）；真未并回才拒收（不产没有引用指向的孤儿合并提交），死因写明回落根变量名 STRATIX_DELIVERY_MERGE_DEV_CHECKOUT 与修复线索。',
     '边界三 · docs 线交付（@since task_1798415991026_31）：交付分叉点（信封 base_commit）在 docs/product-atlas 血统上且不在 master 血统上 ⇒ 按文档线处置，**绝不并回 master**（文档线的整条分叉并进 master 就是落错仓）：配了 docs 检出（STRATIX_DOCS_PATH，缺省探主仓兄弟目录 stratix-docs）且其 HEAD 在 docs/product-atlas 上 ⇒ 在该检出里跑同一套守卫 + no-ff 合并，回执 scene 写实际合并根；没配 / 检出不在那条分支上 ⇒ 先问幂等（交付头已在 docs/product-atlas 血统上 ⇒ already_merged），真未并回才 illegal_transition，死因写明 STRATIX_DOCS_PATH 与人工并回指引。识别靠 git 事实（两条 merge-base 探针），判不了按普通交付落回既有路径。血统探针对照基线表（origin/master ∪ origin/docs/product-atlas）：文档线交付并回 + push 后判「已并回」（审计点名是哪条线），不再误报「不在 master 血统」。',
@@ -930,6 +1136,20 @@ export const deliveryMergeTool: ToolSpec = {
       // dry_run 入参（@since task_1798470703170_16 · S3 T3 组 9「merge dryRun」）：零 git 动作的预检 ——
       //   过一遍并回前的全部读闸（信封 / 副本作用域 / 门禁证据 / 血统探针），回 mergeable 与逐闸结论。
       dry_run: { type: 'boolean', description: '可选：true = 只预检不并回（零 git 动作、零台账行）：过一遍信封 / 副本作用域 / 门禁证据 / 血统探针各道读闸，回 mergeable 与逐闸结论（gate_evidence / lineage_probe / workspace / checks）。completed / failed 两路同一份预检；真并回去掉 dry_run 再调一次', default: false },
+      // 假红裁决通道（@since task_1798569526236_40 · R2）：review_override + review_evidence ——
+      //   缺省 false / 不给 ⇒ 既有调用方行为与拒收文案逐字不变；与 supersede / rescue / merge_failed 互斥。
+      review_override: { type: 'boolean', description: '可选：true = 假红显式裁决 —— 资格门因 verification_failed 拒收、父会话复核 diff 确认交付完好时强行并回并留痕（只对 verification_failed 形态开放：任务失败码与红证据原因都必须是它；其余失败码 / 落盘侧守卫照旧不放宽）。必须与 review_evidence 同给；与 rescue / merge_failed / supersede 互斥；缺省 false（不给 ⇒ 行为与错误信息逐字不变）', default: false },
+      review_evidence: {
+        type: 'object',
+        additionalProperties: false,
+        description: '可选：review_override 的复核证据（只在 review_override=true 时给；三字段 trim 后非空）',
+        properties: {
+          reviewer: { type: 'string', minLength: 1, maxLength: MAX_REVIEW_EVIDENCE_CODE_POINTS, description: '复核人（谁复核的 diff）' },
+          sampled_scope: { type: 'string', minLength: 1, maxLength: MAX_REVIEW_EVIDENCE_CODE_POINTS, description: '抽查范围（看过哪些文件 / 哪段 diff）' },
+          reason: { type: 'string', minLength: 1, maxLength: MAX_REVIEW_EVIDENCE_CODE_POINTS, description: '理由（为什么判这条红是验收命令自身的缺陷、不是交付缺陷）' },
+        },
+        required: ['reviewer', 'sampled_scope', 'reason'],
+      },
       instance: { type: 'string', description: '可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）' },
       // driver 入参（@since task_1797399499333_14）：身份取「driver 入参 → 端点缺省」——
       //   端点缺省身份是**端点属性**，不是调用方属性（公共端点 external:mcp 被外部 agent 复用时，
@@ -958,6 +1178,18 @@ export const deliveryMergeTool: ToolSpec = {
     if (args.supersede === true && (args.rescue === true || args.merge_failed === true)) {
       throw new McpToolError('invalid_arguments', 'supersede 与 rescue / merge_failed 不能同时传 true —— 「不并、记 superseded 终态」与「并回」是互斥的处置裁决', {
         hint: '要快速放行走 supersede=true；要真并回走 merge_failed=true（或直调默认档）；补录已发生的并回走 rescue=true',
+      });
+    }
+    // review_override 入参形状把关（@since task_1798569526236_40 · R2）：放在碰信封之前 —— 形状不合规
+    //   当场 invalid_arguments（零 IO）；缺省不给 ⇒ undefined ⇒ 下面全部路径与不给时逐字一致。
+    //   互斥照 supersede 先例同形收口（SPEC 原文：override 与 supersede / rescue / merge_failed
+    //   同给 ⇒ invalid_arguments）—— override 是「复核后强开」的第四类处置裁决，与既有三类
+    //   （补录 / 原生并回显式档 / 快速放行）同给就是自相矛盾；强开走法是**只带** override 直调
+    //   （failed 快照成形 ⇒ 正门默认档）。
+    const reviewOverride = readReviewOverride(args);
+    if (reviewOverride !== undefined && (args.rescue === true || args.merge_failed === true || args.supersede === true)) {
+      throw new McpToolError('invalid_arguments', 'review_override 与 rescue / merge_failed / supersede 不能同时给 —— 「复核后强开并回」与补录 / 原生并回显式档 / 快速放行是互斥的处置裁决', {
+        hint: '资格门因 verification_failed 拒收要强开就只带 review_override=true + review_evidence 直调（failed 快照成形 ⇒ 正门默认档）；补录走 rescue=true；显式原生并回走 merge_failed=true；快速放行走 supersede=true',
       });
     }
     const taskResults = requirePort(host.taskResults, '任务结果读口', '未接 service 的宿主');
@@ -1141,17 +1373,30 @@ export const deliveryMergeTool: ToolSpec = {
           });
         }
         const failureCode = typeof record.failureCode === 'string' ? record.failureCode : null;
-        if (failureCode !== null && FAILED_ABORT_EXEMPT_FAILURE_CODES.has(failureCode)) {
+        const gate = judgeFailedGateEvidence(record);
+        // review_override（@since task_1798569526236_40 · R2）：只在 ②③ 两道因 verification_failed
+        //   拒收时强开。不给 ⇒ overrideVerdict=null ⇒ 下面两条拒收与既有路径逐字一致（判序也一致：
+        //   先 ② 后 ③；judgeFailedGateEvidence 是纯函数，提前算不改任何行为）。给了但不适用 ⇒ 照拒，
+        //   错误正文不变、details.review_override 带出不适用原因。
+        const overrideVerdict = reviewOverride !== undefined
+          ? judgeReviewOverrideGate(record, failureCode, gate)
+          : null;
+        const overrideOpens = overrideVerdict?.opens === true;
+        if (failureCode !== null && FAILED_ABORT_EXEMPT_FAILURE_CODES.has(failureCode) && !overrideOpens) {
           throw new McpToolError('illegal_transition', `任务 ${taskId} 的交付被门禁或人工否决（${failureCode}）—— 不给并回`, {
             hint: '门禁红 / 人为否决的交付不进主线；先让 worker 补齐交付物再重派',
+            ...(overrideVerdict ? { details: { review_override: { applied: false, why: overrideVerdict.why } } } : {}),
           });
         }
-        const gate = judgeFailedGateEvidence(record);
-        if (!gate.passed) {
+        if (!gate.passed && !overrideOpens) {
           throw new McpToolError('illegal_transition', `任务 ${taskId} 的交付被门禁判死 —— 不给并回（${gate.why}）`, {
             hint: '门禁判死的交付不进主线；先让 worker 补齐交付物再重派（或走 stratix_task_discard_delivery 废弃）',
+            ...(overrideVerdict ? { details: { review_override: { applied: false, why: overrideVerdict.why } } } : {}),
           });
         }
+        // override 真的被消费 = 两道门里至少有一道是靠它开的（两道本来就都放行 ⇒ 不算、不留痕）。
+        const overrideUsed = overrideOpens
+          && ((failureCode !== null && FAILED_ABORT_EXEMPT_FAILURE_CODES.has(failureCode)) || !gate.passed);
         // 两档分岔只影响**回执来源键 / 台账附加键**（资格门与落盘侧一处不绕）：
         //   显式裁决 = 回执 source=failed_merged（既有形状逐字不变）；
         //   直调默认档 = 回执 source=delivered-from-failed + 台账行带 deliveredFromFailed:true
@@ -1164,6 +1409,7 @@ export const deliveryMergeTool: ToolSpec = {
           receiptSource: explicitRuling ? 'failed_merged' : DELIVERED_FROM_FAILED_SOURCE,
           pollTool: 'stratix_unmerged_deliveries',
           ...(explicitRuling ? {} : { ledgerExtraKeys: { [LEDGER_DELIVERED_FROM_FAILED_KEY]: true } }),
+          ...(overrideUsed && reviewOverride ? { reviewOverride } : {}),
         });
         // checkpoint 自动留痕并回 commit（@since task_1797989670548_3，SPEC ②）：镜像里查不到
         //   归属 ⇒ 静默跳过（零放大）；already_merged / dirty_tree（status ≠ merged）不留痕、
@@ -1175,6 +1421,9 @@ export const deliveryMergeTool: ToolSpec = {
           ? receiptEnvelope.data.merge_commit ?? null
           : null;
         noteFailedMergeCheckpoint(host, taskId, mergeCommit);
+        // override 事实的任务事件留痕（@since task_1798569526236_40 · R2）：只在 override 真的开了门
+        //   且真的并上了时记（already_merged / dirty_tree 不记 —— 留痕只记事实）。
+        if (overrideUsed && reviewOverride) noteReviewOverrideCheckpoint(host, taskId, mergeCommit, reviewOverride);
         // 豁免重 settle（m30-R2）：并回成功后再评一次交付挂的编组任务。
         await settleExemptDeliveriesOnMerge(host, taskId);
         return receipt;
