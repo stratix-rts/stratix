@@ -548,8 +548,14 @@ export interface MissionAdoptionEvidence {
   readonly lineageRef?: string;
 }
 
-/** 收编证据判定的输入（纯函数：读口与探针都已由调用方取好 / 注入）。 */
-export interface AdoptionEvidenceInput {
+/**
+ * 收编证据判定的输入（纯函数：读口与探针都已由调用方取好 / 注入）。
+ *
+ * why 名字带 `Cancelled`：这是 **cancelled 编组墓碑受控转正**那条链上的收编证据判定入参；gateway 侧
+ * `src/stratix-gateway/mcp/tools/delivery-convergence.ts` 的 `AdoptionEvidenceInput` 是另一份语义不同的契约
+ * （陈旧交付分诊：链级 / 内容级四类证据合成的入参），两者不是重复实现 —— 故以名区分，不再同名（LAW-5）。
+ */
+export interface CancelledAdoptionEvidenceInput {
   /** 读口给**这条编组名下**的收割回执；null = 读不到账（读口缺席 / 账本 degraded）。 */
   readonly receipts: readonly MissionDeliveryMergeReceipt[] | null;
   /** 合并提交复核探针（基线图可达）；null / 缺省 = 问 ./lineage.ts 的登记处，没登记 = 判不了。 */
@@ -578,7 +584,7 @@ export interface AdoptionEvidenceDecision {
  * 成立的证据里必须有一条是**触发任务**的（没覆盖 ⇒ triggerCovered=false ⇒ 不放行，证据仍带回给
  * 调用方做「失败检查点豁免」的门）。
  */
-export function decideAdoptionEvidence(input: AdoptionEvidenceInput): AdoptionEvidenceDecision {
+export function decideAdoptionEvidence(input: CancelledAdoptionEvidenceInput): AdoptionEvidenceDecision {
   const { receipts, triggerTaskId } = input;
   const none = (detail: string): AdoptionEvidenceDecision => ({ evidence: [], triggerCovered: false, detail, rejected: [] });
   if (triggerTaskId === null) {
