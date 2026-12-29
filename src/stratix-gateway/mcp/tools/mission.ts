@@ -3606,9 +3606,14 @@ export const missionHaltTool: ToolSpec = {
   description: [
     '**叫停**一条编组任务（mission）：任何非终态相位（draft / pending / confirmed / running / awaiting_review）'
       + '→ cancelled 并留终态墓碑 —— 与界面顶栏「停止任务」是同一个动作。',
+    '**halt = 取消墓碑、不可恢复**：任务被打成终态 cancelled（回执的 previous_phase 只记被打成终态前的那一相位）；'
+      + 'halt 没有配对的 resume —— 原相位不保留、任务不进 halted 挂起态、挂起账（haltedAt / haltedFrom）不写；'
+      + '要接着干是另一条独立动作（stratix_mission_reopen 的 cancelled → pending 受控复活，回 pending 后重新确认）。',
     '何时用：这条编组任务不要了，但已经发生过什么、需要留痕（撤掉会让它从名册消失、不留墓碑）；'
       + '任务卡在某个相位上、占着在制名额又没法收尾。',
-    '何时不用：任务还没开工、想让它**从名册里消失**（不留痕）—— 用 stratix_mission_cancel（撤掉）；',
+    '何时不用：**想暂停一条在办的编组任务、保留现场等下接着跑** —— 用 stratix_mission { action: "suspend" }'
+      + '（可逆挂起：confirmed / running / awaiting_review → halted，带 haltedFrom 恢复落点，配对 resume 回原相位）；',
+    '任务还没开工、想让它**从名册里消失**（不留痕）—— 用 stratix_mission_cancel（撤掉）；',
     '任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）；',
     '要放行一条待确认的任务 —— 用 stratix_mission_confirm；要人工关单收尾 —— 用 stratix_mission_complete。',
     '边界：只认**非终态**（终态任务回 mission_terminal）；叫停 = 转 cancelled 留墓碑（在制名额随终态归还）；',
