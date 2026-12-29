@@ -52,6 +52,7 @@ import type { PersistedTaskRecord, PersistedTaskRunReceipt } from '../../app/ser
 // 挂起 / 恢复写面端口（@since task_1798476695694_22 · S3 T4）：实现面在 mcp/hold-writer.ts
 //（类型与工厂同文件 —— 端口形状与实现单一出处，工具层与组合根都只认这里）。
 import type { MissionLifecycleWriter, TaskLifecycleWriter } from './hold-writer';
+import type { McpWriteCallerConfig } from './caller-guard';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { ProgramService } from '../../app/services/program-service';
 import type { ProjectRegistryService } from '../../app/services/project-registry';
@@ -517,6 +518,17 @@ export type McpErrorCode =
   | 'eval_self_approval_forbidden'
   | 'eval_decision_conflict'
   | 'eval_decision_rejected'
+  /**
+   * 写面工具缺调用方身份 / 身份不在端点名单（mission_1798519797778_147 · caller-guard）。
+   * why 单列一码而不并进 invalid_arguments：invalid_arguments 是「参数形状不对」（过不了
+   *   schema 门），这一码是「调用方是谁没说清」（身份凭据层面）—— 模型据此去**带身份头重试**
+   *   或找运维配 `STRATIX_MCP_CALLER`，而不是改参数原样重发。只在 server.ts 的 tools/call
+   *   入口由 caller guard 抛出（配置了名单的部署才有这道门），不是任何工具自己声明的码。
+   *
+   * 声明的先后与 envelope.ts 的 MCP_ERROR_CATALOG 同序：插在 eval_decision_rejected 之后、
+   *   持有校验段（task_not_held）之前 —— 不贴 internal_error，不动 task_scope_violation 收尾。
+   */
+  | 'write_caller_required'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
@@ -1490,6 +1502,17 @@ export interface McpHost {
    * 契约：`record` 不抛错（写失败由账本自己留痕），被拒调用的回执永远照常返回。
    */
   readonly gapLedger?: GapLedger;
+  /**
+   * 写面调用方名单（mission_1798519797778_147 · caller-guard）：**配置了才生效**的可选端口 ——
+   *   挂上后写面工具（`readOnly === false`）要求 `Authorization: Bearer <调用方身份>`（非 `st_`
+   *   作用域令牌的凭据），缺失 / 不在名单 ⇒ 拒收（write_caller_required）并提示
+   *   `STRATIX_MCP_CALLER` 配置方式；受理的写面调用把身份追加进缺口账本（write_call_accepted）。
+   *
+   * why 是端口：名单是**端点属性**（生产由 context.ts 从 `STRATIX_MCP_CALLER` 解析，stdio
+   *   等无头宿主缺省不挂 = 门不存在），协议层只判「配置在不在、身份认不认」，不读环境。
+   * 缺省 = 不挂这个键 ⇒ 写面鉴权整体缺席，行为与此前逐字一致（Agent 匿名兼容不回退）。
+   */
+  readonly mcpWriteCallers?: McpWriteCallerConfig;
   /**
    * 需求门账本（mission_1796617749310_16 R2）：拆解登记（children[i].gate）、人工关单拦截
    * （stratix_mission_complete）与副驾摘要（requirement_gates 段）共用的读写端口。

@@ -212,6 +212,14 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '读 details.reason 的拒因改：确认点不匹配 / 摘要空 / 预算耗尽 / 批准绑定失效各自有各的下一步',
   },
+  // 写面调用方身份门（mission_1798519797778_147 · caller-guard）：排在 eval 段之后、持有校验段
+  //   （task_not_held）之前 —— 不贴 internal_error（「fanout_blocked 紧贴 internal_error」的段序
+  //   被 pull-result.test.ts 钉住），也不动 task_scope_violation 收尾（registry.test.ts）。
+  write_caller_required: {
+    message: '写面工具需要调用方身份凭据',
+    retryable: false,
+    hint: '带 `Authorization: Bearer <调用方身份>` 头重试；服务端用环境变量 STRATIX_MCP_CALLER（逗号分隔的调用方名单）配置可接受的身份；只读工具不受影响',
+  },
   task_not_held: {
     message: '任务不在调用方持有的在办拉取式任务里',
     retryable: false,
