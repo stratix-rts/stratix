@@ -345,7 +345,7 @@ export const taskLogTool: ToolSpec = {
   verb: 'log',
   order: 3.95,
   description: [
-    '读一条任务的**进度日志**：把四个来源按时刻归并成一份时间线 —— worker 进度行（CLI `stratix progress` 写的进度台账；S4 落地前为空，如实计数 0）、'
+    '读一条任务的**进度日志**：把四个来源按时刻归并成一份时间线 —— worker 进度行（CLI `stratix progress` 经 /api/work/progress 写入的进度台账）、'
       + '编排面检查点（stratix_task checkpoint）、重试承接记录（stratix_task retry）、执行会话事件尾部（session_tail / output_tail 等，经会话读口）。',
     '何时用：任务在跑但迟迟没产出，想看 worker 自己报的进度与它会话的尾部；接手一条长任务先过一遍时间线；retry / checkpoint 之后核对留痕落了没有。',
     '何时不用：只要当前相位与结果摘要 —— 用 stratix_task status；要读任务全文与契约 —— 用 stratix_task get；'

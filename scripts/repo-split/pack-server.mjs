@@ -159,13 +159,13 @@ function stripComments(source) {
   return out;
 }
 
-/** 入口 require 闭包。dist 内 + 仓内包产物内都跟；外部 npm 包只记账。 */
-function computeClosure(entry) {
+/** 多入口 require 闭包。dist 内 + 仓内包产物内都跟；外部 npm 包只记账。 */
+function computeClosure(entries) {
   const seen = new Set();
   const external = new Map();
   const edges = [];
   const unresolved = [];
-  const queue = [entry];
+  const queue = [...entries];
 
   while (queue.length > 0) {
     const rel = queue.pop();
@@ -197,7 +197,7 @@ function computeClosure(entry) {
   return { seen, external, edges, unresolved };
 }
 
-const { seen, external, edges, unresolved } = computeClosure(entryRel);
+const { seen, external, edges, unresolved } = computeClosure([entryRel, 'dist/stratix-gateway/cli/index.js']);
 
 /* ------------------------------------------------------------------ *
  * 1. 归属统计（打包内容与 manifest 归属的对账）
@@ -295,9 +295,16 @@ for (const rel of distFiles) {
   }
 }
 
-/* 3.2 仓内两个包：整棵 cjs 产物内嵌（保持 packages/<name>/dist/cjs 形状 ⇒ 相对 require 原样可用） */
+/* 3.2 仓内两个包：清单 + 整棵 cjs 产物内嵌（保持 packages/<name>/ 形状 ⇒ 相对 require 原样可用） */
 const embeddedCopies = [];
 for (const dir of EMBEDDED_PACKAGE_DIRS) {
+  const packageDir = dir.split('/dist/')[0];
+  for (const file of ['package.json', 'README.md', 'LICENSE']) {
+    const rel = `${packageDir}/${file}`;
+    if (!exists(rel)) continue;
+    copyFile(rel, rel);
+    embeddedCopies.push(rel);
+  }
   const walk = (current) => {
     for (const entry of fs.readdirSync(path.join(root, current), { withFileTypes: true })) {
       const rel = path.join(current, entry.name);

@@ -305,6 +305,33 @@ function parsePackJson(stdout) {
   throw new Error('npm pack --dry-run --json 输出里找不到 JSON 数组');
 }
 
+function stageRootArtifactForSymlinks() {
+  const names = ['@stratix-rts/task-engine', '@stratix/contracts'];
+  const hasSymlink = names.some((name) => isSymlinkDir(path.join(manifestRoot, 'node_modules', ...name.split('/'))));
+  if (!hasSymlink) return null;
+
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-root-artifact-'));
+  const copy = (source, target, dereference = true) => {
+    if (!fs.existsSync(source)) return;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.cpSync(source, target, { recursive: true, dereference });
+  };
+  for (const entry of ['package.json', 'README.md', 'LICENSE', 'index.html', 'bin', 'dist', 'packages', 'scripts']) {
+    copy(path.join(manifestRoot, entry), path.join(stage, entry));
+  }
+  const stagedManifestPath = path.join(stage, 'package.json');
+  const stagedManifest = readManifestFile(stagedManifestPath);
+  /* 本层显式忽略生命周期；prepare 也不能在裁剪后的临时副本里执行。 */
+  stagedManifest.scripts = {};
+  fs.writeFileSync(stagedManifestPath, `${JSON.stringify(stagedManifest, null, 2)}\n`);
+  for (const name of names) {
+    const source = path.join(manifestRoot, 'node_modules', ...name.split('/'));
+    if (fs.existsSync(source)) copy(fs.realpathSync(source), path.join(stage, 'node_modules', ...name.split('/')), false);
+  }
+  copy(path.join(manifestRoot, 'node_modules/mitt'), path.join(stage, 'node_modules/mitt'), false);
+  return stage;
+}
+
 function checkRootArtifact() {
   const section = '直发面（仓根 npm publish）· 产物层';
   const entryArtifact = path.join(manifestRoot, 'dist/stratix-gateway/index.js');
@@ -313,11 +340,14 @@ function checkRootArtifact() {
     return;
   }
 
+  /* dev 软链不能沿 realpath 直接 pack；临时真实副本复现发布检出的目录形态，不改共享依赖。 */
+  const packStage = stageRootArtifactForSymlinks();
   const res = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
-    cwd: manifestRoot,
+    cwd: packStage ?? manifestRoot,
     encoding: 'utf8',
     maxBuffer: 128 * 1024 * 1024,
   });
+  if (packStage) fs.rmSync(packStage, { recursive: true, force: true });
   if (res.status !== 0) {
     record(section, 'npm pack --dry-run 跑得通', false, (res.stderr || '').trim().slice(0, 400));
     return;
@@ -416,7 +446,9 @@ function checkCleanRoomConsumer() {
     fs.mkdirSync(path.join(stage, 'node_modules/@stratix'), { recursive: true });
     copyRealDir(path.join(root, 'node_modules/mitt'), path.join(stage, 'node_modules/mitt'));
     for (const name of ['task-engine', 'contracts']) {
-      copyRealDir(path.join(stage, `packages/${name}`), path.join(stage, `node_modules/@stratix/${name}`));
+      const packageDir = path.join(stage, `packages/${name}`);
+      const installedName = readManifest(packageDir).name;
+      copyRealDir(packageDir, path.join(stage, 'node_modules', ...installedName.split('/')));
     }
 
     /* ④ 真打包（不 --ignore-scripts ⇒ prepack 挂线真实走 sync-bundled-packages） */
@@ -443,17 +475,26 @@ function checkCleanRoomConsumer() {
       const escaped = entries.filter((entry) => entry.includes('..'));
       record(section, 'tarball 无 `..` 逃逸条目', escaped.length === 0, escaped.length === 0 ? `${entries.length} 条全干净` : escaped.slice(0, 5).join(', '));
       for (const name of ['task-engine', 'contracts']) {
-        /* 口径：tar -tf 会列目录条目（尾 `/`），countFiles 只数文件 ⇒ 两边都按「文件」对账。
-         * 基线取 pack 之后的 node_modules 副本——prepack 的 sync 已把它重写成
-         * 规范发布形态（package.json + dist），正是 tarball 内嵌内容的来源。 */
-        const prefix = `package/node_modules/@stratix/${name}/`;
-        const embedded = entries.filter((entry) => !entry.endsWith('/') && entry.startsWith(prefix)).length;
-        const realCopy = countFiles(path.join(stage, `node_modules/@stratix/${name}`));
+        /* 内嵌副本经过 npm 的子包 files 白名单；基线也跑真实子包 pack，不能拿含源码的开发目录计数。 */
+        const packageDir = path.join(stage, `packages/${name}`);
+        const installedName = readManifest(packageDir).name;
+        const prefix = `package/node_modules/${installedName}/`;
+        const embedded = entries
+          .filter((entry) => !entry.endsWith('/') && entry.startsWith(prefix))
+          .map((entry) => entry.slice(prefix.length))
+          .sort();
+        const packagePack = spawnNpmPack(packageDir, path.join(workRoot, 'npm-cache-package'), true);
+        const expected = packagePack.status === 0
+          ? parseJsonArrayFromOutput(packagePack.stdout, `${name} npm pack`)[0].files.map((file) => file.path).sort()
+          : [];
+        const missing = expected.filter((file) => !embedded.includes(file));
+        const extra = embedded.filter((file) => !expected.includes(file));
         record(
           section,
           `内嵌文件数与真实副本一致：${name}`,
-          embedded === realCopy && embedded > 0,
-          `tarball 内嵌 ${embedded} 个文件 / 副本（sync 后）${realCopy} 个`,
+          packagePack.status === 0 && embedded.length > 0 && missing.length === 0 && extra.length === 0,
+          `tarball 内嵌 ${embedded.length} 个文件 / 子包发布清单 ${expected.length} 个` +
+            (missing.length || extra.length ? `；缺 ${missing.slice(0, 3).join(', ') || '无'}；多 ${extra.slice(0, 3).join(', ') || '无'}` : ''),
         );
       }
     }
@@ -477,7 +518,7 @@ function checkCleanRoomConsumer() {
 
     /* ⑦ require.resolve 探针（cwd 锁死在装好的 stratix 包目录内）：必须解析成功**且落在消费者里**。
      * why 锁 cwd：bundleDependencies 的内容装在 `node_modules/stratix/node_modules/@stratix/*`
-     *   （嵌套子树）；从消费者根裸 resolve 只沿祖先链爬，够不到包子树，
+     *   或 `@stratix-rts/*`（嵌套子树）；从消费者根裸 resolve 只沿祖先链爬，够不到包子树，
      *   会一路兜底到开发机的共享检出（实测假绿：inside=false）。cwd 钉进包子树才复现消费端真相。 */
     const probe = [
       'const fs = require("node:fs");',
@@ -532,16 +573,6 @@ function tarEntries(tarball) {
   const res = spawnSync('tar', ['-tf', tarball], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (res.status !== 0) return null;
   return res.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
-}
-
-/** 递归数真实文件个数（对账 tarball 内嵌数用）。 */
-function countFiles(dir) {
-  let count = 0;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) count += countFiles(path.join(dir, entry.name));
-    else count += 1;
-  }
-  return count;
 }
 
 /* ------------------------------------------------------------------ *
