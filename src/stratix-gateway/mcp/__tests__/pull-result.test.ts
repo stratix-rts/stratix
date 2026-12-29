@@ -283,6 +283,13 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     // 新码**不贴着 internal_error 插**（那会把「扇出闸码紧贴 internal_error」这条既有段序顶歪）。
     expect(codes.indexOf('dualtrack_rejected')).toBe(internalAt - 2);
     expect(MCP_ERROR_CATALOG.dualtrack_rejected).toMatchObject({ retryable: false });
+    // 写面调用方身份码（mission_1798519797778_147 · caller-guard）：插在 eval 段之后、
+    //   持有校验段（task_not_held）之前 —— 距 internal_error -14，不顶既有各段的相对距离
+    //   （fanout_blocked 仍紧贴 internal_error，task_scope_violation 仍收尾）。
+    expect(codes.indexOf('write_caller_required')).toBe(internalAt - 14);
+    expect(MCP_ERROR_CATALOG.write_caller_required).toMatchObject({ retryable: false });
+    // hint 点名配置方式（弱模型 / 运维据此能自己配好）。
+    expect(MCP_ERROR_CATALOG.write_caller_required.hint).toContain('STRATIX_MCP_CALLER');
     // 扇出闸码（SAC W1）紧贴 internal_error 之前，不可重试，details 点名五键。
     expect(codes.indexOf('fanout_blocked')).toBe(internalAt - 1);
     expect(MCP_ERROR_CATALOG.fanout_blocked).toMatchObject({ retryable: false });

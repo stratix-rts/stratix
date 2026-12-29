@@ -19,6 +19,15 @@ import { MCP_SERVER_INSTRUCTIONS } from './surface-model';
 import { resolveV3DomainAction, wrapToolResultWithV3Envelope } from './envelope-v3';
 import { buildToolRegistry, type ToolRegistry } from './registry';
 import { applyTaskScopeDefaults, resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
+// 写面调用方身份门（mission_1798519797778_147 · caller-guard）：与 scope guard 并列的第二道门，
+//   落点同在 tools/call 唯一入口（HTTP / stdio / 副驾端点 / worker 端点全经 createMcpServer）。
+import {
+  evaluateWriteCaller,
+  resolveWriteCallerIdentity,
+  WRITE_CALLER_ACCEPTED_GAP_CODE,
+  writeCallAuditToolName,
+  writeCallerRejection,
+} from './caller-guard';
 import { taskAskProgressTool } from './tools/ask-progress';
 import { CAMERA_MCP_TOOLS } from './tools/camera';
 import { capabilityGetTool, workerProfileSetTool } from './tools/capability';
@@ -524,6 +533,45 @@ export function createMcpServer(options: McpServerOptions): McpServer {
               ? wrapToolResultWithV3Envelope(v3DomainActionOf(scopeRejectedTool, scopedArgs), rejectionResult)
               : rejectionResult
           );
+        }
+        // ── 写面调用方身份门（mission_1798519797778_147 · caller-guard）────────────────
+        // 闸门分两层：第一层看调用上下文 —— `context === undefined` 是**无头通道**的判据
+        //   （stdio handleLine 不传、内部装配不经 handlePayload；HTTP 传输一律传）——
+        //   stdio 调用与端点内部装配零影响；第二层看配置 —— 名单没配 = 门不存在（A34 同款：
+        //   未配置时与「本文件不存在」逐字一致）。两层都过才对写面工具（readOnly === false）
+        //   要求 `Authorization: Bearer <调用方身份>`：缺失 / 不在名单 ⇒ 拒（write_caller_required
+        //   + 配置方式 hint）；受理 ⇒ 身份追加进缺口账本（write_call_accepted，tool=工具名::身份）。
+        // 只读工具（readOnly !== false）与此前逐字一致 —— 匿名可用不回退是本单的验收项。
+        const callerConfig = context === undefined ? undefined : options.host.mcpWriteCallers;
+        if (callerConfig !== undefined) {
+          const toolForGate = registry.getTool(params.name);
+          if (toolForGate !== undefined && toolForGate.readOnly === false) {
+            const callerIdentity = resolveWriteCallerIdentity(context?.authorization, toolArgs);
+            const verdict = evaluateWriteCaller(callerIdentity, callerConfig);
+            if (!verdict.ok) {
+              recordGap(options.host, {
+                surface: 'mcp',
+                tool: params.name,
+                code: `write_caller_${verdict.reason}`,
+                args: scopedArgs,
+              });
+              const rejection = writeCallerRejection(params.name, verdict.reason);
+              const rejectionResult = compactToolResult(toToolResult(rejection.toEnvelope()));
+              // 拒绝也走 v3 出口投影（与 scope guard 拒绝同一出口纪律）。
+              return respond(
+                v3AppliesTo(toolForGate)
+                  ? wrapToolResultWithV3Envelope(v3DomainActionOf(toolForGate, scopedArgs), rejectionResult)
+                  : rejectionResult
+              );
+            }
+            // 受理：身份落审计（缺口账本只追加；账本缺席 = 不记，回执照常 —— 与 gapLedger 同款纪律）。
+            recordGap(options.host, {
+              surface: 'mcp',
+              tool: writeCallAuditToolName(params.name, verdict.caller),
+              code: WRITE_CALLER_ACCEPTED_GAP_CODE,
+              args: scopedArgs,
+            });
+          }
         }
         const tool = registry.getTool(params.name);
         if (!tool) {

@@ -28,6 +28,9 @@ import {
 } from '../../app/services/persistence/instance-loader-mirror';
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import { createNodeMemoStore, type MemoStore } from '../../app/services/persistence/memo-store';
+// 写面调用方名单（mission_1798519797778_147 · caller-guard）：缺省装配从环境解析 —— 与
+//   A34 端点 token 的 resolveMcpAuthConfig 同款「显式入参优先、环境变量后备」口径。
+import { resolveMcpWriteCallerConfig } from './caller-guard';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import {
   listInFlightTasksAcrossInstances,
@@ -243,6 +246,16 @@ export interface CoreMcpHostOptions {
    *   缺省组装口径）—— 备忘录是纯文件面，没有可写落点的宿主只能如实报 internal_error。
    */
   readonly memo?: MemoStore;
+  /**
+   * 写面调用方名单（mission_1798519797778_147 · caller-guard）：**显式入参优先**，环境变量
+   *   `STRATIX_MCP_CALLER`（逗号分隔）后备。配置了 ⇒ 写面工具（readOnly === false）要求
+   *   `Authorization: Bearer <调用方身份>`，受理的写面调用把身份追加进缺口账本；
+   *   未配置（两处都没有）⇒ 不挂这个键 ⇒ 写面鉴权整体缺席，行为与此前逐字一致。
+   *   测试注入：传 `env: { STRATIX_MCP_CALLER: undefined }` 可屏蔽宿主环境的真实变量。
+   */
+  readonly mcpWriteCallers?: readonly string[];
+  /** 写面调用方名单的环境后备（缺省 process.env；测试注入隔离用）。 */
+  readonly mcpWriteCallerEnv?: Record<string, string | undefined>;
   readonly drivers?: TaskDriverService;
   readonly defaultDriver?: string;
   /**
@@ -671,6 +684,12 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const memo = options.memo ?? createNodeMemoStore({
     dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
   });
+  // 写面调用方名单（mission_1798519797778_147 · caller-guard）：显式入参优先、环境变量
+  //   STRATIX_MCP_CALLER 后备；两处都没有 ⇒ null ⇒ 不挂键（门不存在，行为逐字不变）。
+  const mcpWriteCallers = resolveMcpWriteCallerConfig({
+    explicitCallers: options.mcpWriteCallers,
+    env: options.mcpWriteCallerEnv ?? process.env,
+  });
   const missionTokenHistory = options.missionTokenHistory ?? (taskResults
     ? createCoreMissionTokenHistoryReader({
         store,
@@ -884,7 +903,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.sessionEventArchive ? { sessionEventArchive: options.sessionEventArchive } : {}),
     ...(atlas ? { atlas } : {}),
     ...(contextFile ? { contextFile } : {}),
-    ...(gapLedger ? { gapLedger } : {}),
+    ...(options.gapLedger ? { gapLedger: options.gapLedger } : {}),
+    // 写面调用方名单（mission_1798519797778_147 · caller-guard）：配置了才挂 ——
+    //   未配置 = 不挂键 = 门不存在（Agent 匿名兼容不回退；既有宿主装配逐字不变）。
+    ...(mcpWriteCallers ? { mcpWriteCallers } : {}),
     ...(requirementGates ? { requirementGates } : {}),
     // 自循环读口（mission_1796770596007_7 S2）：没给就不挂这个键 —— needs_you 据此如实报 not_available。
     ...(evalLoops ? { evalLoops } : {}),
