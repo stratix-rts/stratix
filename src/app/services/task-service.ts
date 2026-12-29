@@ -3993,6 +3993,27 @@ export type PullCompleteOutcome =
       readonly claim_epoch: number;
       readonly identity: PullTaskResultIdentity;
     }
+  /**
+   * 交付被 G2 复核改判（@since task_1798510930750_72 · S7 红队 G1 补线）：任务终态是 **failed**，
+   * 不是 completed —— 回执如实说「交付被拒」而不是「收了」。失败原文在任务 output 里
+   * （串首前缀「写范围越界：」/「交付证据不完整：」⇒ failureCode 据前缀落码）；审计文件由复核器落盘。
+   */
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      readonly status: 'failed';
+      /** 收尾后的阶段：交付被复核改判。 */
+      readonly stage: 'rejected';
+      readonly failure_code: 'write_scope_violation' | 'delivery_evidence_incomplete';
+      /** 越界路径清单（判不了证据时为空）。 */
+      readonly violations: readonly string[];
+      /** 复核器落盘的审计路径；复核跑起来之前就抛错时为 null。 */
+      readonly audit_path: string | null;
+      /** 记进任务现场的提交号；没给 = null。 */
+      readonly commit: string | null;
+      readonly claim_epoch: number;
+      readonly identity: PullTaskResultIdentity;
+    }
   | PullTaskResultFailure;
 
 export interface PullFailRequest extends PullTaskResultAddress {
@@ -4552,8 +4573,14 @@ export interface TaskService {
   /**
    * 显式交付（SAC B04，stratix_task_complete）：只对调用方持有的在办 pull 任务生效。
    * 任务收尾成 completed、output = summary、pipeline.stage = delivered、提交号记进 pipeline.commit。
+   *
+   * @since task_1798510930750_72（S7 红队 G1 补线）：有托管工作区租约时，**交付复核（lease.reviewDelivery）
+   * 先于终态** —— 复核判写范围越界 ⇒ 任务改判 failed（failureCode = write_scope_violation，审计落盘），
+   * 回执是 `status:'failed' / stage:'rejected'` 变体；复核绿 ⇒ 行为不变。
+   * why 是 Promise：复核真跑合同验收命令（异步 IO），而状态机拒 completed → failed（终态铁律）
+   *   ⇒ 只能在终态之前等它。调用方（MCP handler）必须 await；同一任务在途的重复调用并入同一份回执。
    */
-  completePullTask(request: PullCompleteRequest): PullCompleteOutcome;
+  completePullTask(request: PullCompleteRequest): Promise<PullCompleteOutcome>;
   /**
    * 显式失败（SAC B04，stratix_task_fail）：收尾成 failed，output 与 pipeline.lastError 同步成
    * 「原因码：说明」。
@@ -7488,6 +7515,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   });
   /** taskId → 这条拉取式任务的 worktree 租约（后续切片的 complete / fail 收尾用；任务离开 running 即清）。 */
   const pullWorkspaces = new Map<string, TaskWorkspaceLease>();
+  /** taskId → 交付的在途结果（@since task_1798510930750_72）：复核要真跑验收命令，重复调用并入同一份；结算即清。 */
+  const pullDeliveriesInFlight = new Map<string, Promise<PullCompleteOutcome>>();
   /** taskId → 认领的在途结果（同一 worker 再来时回同一份）；任务离开 running 即清。 */
   const pullClaimOutcomes = new Map<string, Promise<PullClaimOutcome>>();
   /** 票 id → 那一次认领的结果（幂等键 = 票 id）；票过期即清。 */
@@ -8623,12 +8652,159 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     recorder.step(task.id, label, JSON.stringify(payload));
   };
 
-  const completePullTask = (request: PullCompleteRequest): PullCompleteOutcome => {
+  /**
+   * 拉取式交付被 G2 复核改判的判据（@since task_1798510930750_72 · S7 红队 G1 补线）。
+   *
+   * 只认 `write_scope_violation`：写范围是合同红线，越界即 failed（返修轮改不回「没写过」）。
+   * 其余判红码（verification_failed 等）**不在这里改判** —— 拉取式路径的验收命令裁决与返修轮
+   *   归交付门禁管线（delivery-gate-service，绿路里 fire-and-forget），在这里抢先判死会把
+   *   返修轮整段废掉（那是行为变更，不是本单的）。
+   *
+   * @returns 改判所需的三件（失败原文 / 越界清单 / 审计路径）；不是写范围越界 ⇒ null（照旧走 completed）。
+   *   失败原文串首前缀「写范围越界：」⇒ taskFailureCode 据前缀落 write_scope_violation。
+   */
+  const pullDeliveryWriteScopeRejection = (
+    review: TaskWorkspaceDeliveryReview | null,
+  ): { readonly failure: string; readonly violations: readonly string[]; readonly auditPath: string } | null => {
+    if (!review || review.status !== 'failed' || review.audit.failureCode !== 'write_scope_violation') return null;
+    return {
+      failure: taskDeliveryFailureTextWithHints(review),
+      violations: [...review.audit.writeScope.violations],
+      auditPath: review.auditPath,
+    };
+  };
+
+  const completePullTask = async (request: PullCompleteRequest): Promise<PullCompleteOutcome> => {
     const held = holdPullTask(request);
     if (!('task' in held)) return held;
+    // 在途幂等（与认领的 pullClaimOutcomes 同一口径）：同一条任务的交付只结算一次 ——
+    //   复核要真跑合同验收命令，MCP 客户端超时后重试会再打一次 complete ⇒ 并入同一份在途回执，
+    //   不起第二次复核、终态迁移也不跑两遍。
+    const inFlight = pullDeliveriesInFlight.get(held.task.id);
+    if (inFlight) return inFlight;
+    const delivery = settlePullDelivery(request, held);
+    pullDeliveriesInFlight.set(held.task.id, delivery);
+    try {
+      return await delivery;
+    } finally {
+      pullDeliveriesInFlight.delete(held.task.id);
+    }
+  };
+
+  /**
+   * 拉取式交付的**终态判定**（@since task_1798510930750_72 · S7 红队 G1 补线）：
+   *   ① 有托管工作区租约 ⇒ 交付复核（lease.reviewDelivery —— 与派单式同一条复核器 ⇒ 审计
+   *      delivery.json 同形，不另造第二套）**先于**终态；
+   *   ② 复核判写范围越界 ⇒ 任务改判 failed（output 串首「写范围越界：」⇒ failureCode =
+   *      write_scope_violation），收尾走 task.failed ⇒ settlePullTaskTerminal（与 failPullTask 同一条路：
+   *      落快照 / 清认领簿记 / 收租约）；
+   *   ③ 复核绿 / 没有可复核的租约 ⇒ 行为逐字不变（completed + 门禁管线 fire-and-forget）。
+   *
+   * why 复核在 completeTask 之前：状态机拒 completed → failed（终态铁律），事后改判不成立；
+   *   派单式路径同序（settleCompletedTaskWorkspace：reviewDelivery 先于 settle / complete）。
+   * why 复核跑不起来 ⇒ fail-closed（与派单式同口径「交付证据不完整」）：判不了 ≠ 通过。
+   * why 复核后再校一次持有：复核可能跑很久（合同验收命令），期间租约到期 epoch 已递增 /
+   *   任务被撤 / 被重新认领 ⇒ 旧 epoch 的结局一律作废（DESIGN §9.6），不拿旧回执去动别人的现场。
+   */
+  const settlePullDelivery = async (
+    request: PullCompleteRequest,
+    held: { readonly task: CharacterTask; readonly claim: TaskClaim; readonly identity: PullTaskResultIdentity },
+  ): Promise<PullCompleteOutcome> => {
     const { task, claim, identity } = held;
     const commit = request.commit;
     if (commit !== undefined) recordPullResultEvent(task, 'task_complete', { task_id: task.id, commit });
+    const lease = pullWorkspaces.get(task.id) ?? null;
+    // 没有托管工作区 ⇒ 没有可复核的东西（reviewDelivery 本就回 null）：原路径一个字不改。
+    if (lease === null) return completePullDelivery(request, task, claim, identity);
+
+    let review: TaskWorkspaceDeliveryReview | null = null;
+    try {
+      review = await lease.reviewDelivery();
+    } catch (error) {
+      logger(`[task-service] 拉取式交付复核抛错（${task.id}）：${describe(error)}`);
+      return rejectPullDelivery(request, `交付证据不完整：${describe(error)}`, 'environment', {
+        failure_code: 'delivery_evidence_incomplete',
+        violations: [],
+        audit_path: null,
+      });
+    }
+    const rejection = pullDeliveryWriteScopeRejection(review);
+    if (rejection !== null) {
+      // 留痕（红队 §4.3 Q2）：「这次交付被判了写范围越界」要独立成拍，不是只留一张越界清单。
+      recordPullResultEvent(task, 'task_complete_rejected', {
+        task_id: task.id,
+        failure_code: 'write_scope_violation',
+        violations: rejection.violations,
+        audit_path: rejection.auditPath,
+      });
+      return rejectPullDelivery(request, rejection.failure, 'out_of_scope_blocked', {
+        failure_code: 'write_scope_violation',
+        violations: rejection.violations,
+        audit_path: rejection.auditPath,
+      });
+    }
+    if (review && review.status === 'failed') {
+      // 判红但不归本处改判（验收命令红归门禁管线的返修轮）：审计已落盘，相位照旧交管线裁决。
+      logger(
+        `[task-service] 拉取式交付复核判红（${review.audit.failureCode ?? 'unknown'}）但不归终态判定改判，`
+          + `照旧 completed 交门禁管线裁决（${task.id}）：${review.auditPath}`,
+      );
+    }
+    // 复核之后有过 await ⇒ 再校一次持有（见函数头 why）；旧 epoch 的结局作废，如实回失败面。
+    const reheld = holdPullTask(request);
+    if (!('task' in reheld)) return reheld;
+    return completePullDelivery(request, reheld.task, reheld.claim, reheld.identity);
+  };
+
+  /** 改判 failed：复核后再校一次持有，沿 failPullTask 同一条路收尾（task.failed ⇒ settlePullTaskTerminal）。 */
+  const rejectPullDelivery = (
+    request: PullCompleteRequest,
+    failure: string,
+    reasonCode: PullTaskFailReasonCode,
+    verdict: {
+      readonly failure_code: 'write_scope_violation' | 'delivery_evidence_incomplete';
+      readonly violations: readonly string[];
+      readonly audit_path: string | null;
+    },
+  ): PullCompleteOutcome => {
+    const reheld = holdPullTask(request);
+    if (!('task' in reheld)) return reheld;
+    // 阶段不动（不是 delivered）；lastError 同步成「原因码：越界清单」（与 failPullTask 同形）；
+    // worker 自报的提交号仍记进任务现场（证据不丢，与绿路 pipelineAfterDelivery 同槽）。
+    const rejected = pipelineAfterFail(reheld.task.pipeline, reasonCode, verdict.violations.join('、') || failure);
+    patchPullTaskPipeline(reheld.task.id, request.commit === undefined ? rejected : { ...rejected, commit: request.commit });
+    const finished = manager.failTask(reheld.task.id, failure);
+    if (!finished) {
+      return {
+        ok: false,
+        code: 'task_not_held',
+        reason: 'not_running',
+        status: coreTaskById(reheld.task.id)?.status ?? null,
+        message: `任务 ${reheld.task.id} 的交付改判被状态机拒绝（已不在办）`,
+      };
+    }
+    return {
+      ok: true,
+      task_id: finished.id,
+      status: 'failed',
+      stage: 'rejected',
+      failure_code: verdict.failure_code,
+      violations: [...verdict.violations],
+      audit_path: verdict.audit_path,
+      commit: request.commit ?? null,
+      claim_epoch: reheld.claim.epoch,
+      identity: reheld.identity,
+    };
+  };
+
+  /** 复核绿 / 无租约的原路径（@since task_1798510930750_72 从 completePullTask 抽出，行为逐字不变）。 */
+  const completePullDelivery = (
+    request: PullCompleteRequest,
+    task: CharacterTask,
+    claim: TaskClaim,
+    identity: PullTaskResultIdentity,
+  ): PullCompleteOutcome => {
+    const commit = request.commit;
     // pipeline 先于相位落地：收尾事件（task.completed）带出去的就是最终那份现场。
     patchPullTaskPipeline(task.id, pipelineAfterDelivery(task.pipeline, commit));
     const finished = manager.completeTask(task.id, request.summary);

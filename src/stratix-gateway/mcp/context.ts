@@ -445,9 +445,11 @@ export interface CoreMcpHostOptions {
   /**
    * 拉取式结局三口（SAC B04），透传到 `host.completePullTask` / `host.failPullTask` / `host.askPullTaskQuestion`；
    * 生产实现 = app 层 task-service 的同名方法（持有校验与读-判-写只有那一份）。
+   * @since task_1798510930750_72：`completePullTask` 改 async（交付复核先于终态）⇒ 宿主可回 Promise，
+   *   与 `McpHost.completePullTask` 同一联合类型；fake 宿主回普通对象仍兼容。
    * 缺省 = 不挂这三个键 ⇒ 工具如实报 internal_error，绝不假装收了结局。
    */
-  readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome;
+  readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome | Promise<PullCompleteOutcome>;
   readonly failPullTask?: (request: PullFailRequest) => PullFailOutcome;
   readonly askPullTaskQuestion?: (request: PullQuestionRequest) => PullQuestionOutcome;
   /**

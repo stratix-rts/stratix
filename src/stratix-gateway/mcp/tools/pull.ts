@@ -1293,12 +1293,13 @@ export const taskCompleteTool: ToolSpec = {
   verb: 'complete',
   order: 29.9,
   description: [
-    '交付：显式声明「这条拉取式任务做完了」—— 任务收尾成 completed，output 是 summary，pipeline.stage = delivered，提交号记进任务现场。',
+    '交付：显式声明「这条拉取式任务做完了」—— 任务收尾成 completed，output 是 summary，pipeline.stage = delivered，提交号记进任务现场；有托管工作区时先过交付复核（G2 写范围审计，@since task_1798510930750_72）：越界 ⇒ 改判 failed，回执 status=failed / stage=rejected / failure_code=write_scope_violation / violations / audit_path。',
+    '回执时序：有托管工作区时本调用会等交付复核跑完再回（复核真跑合同验收命令，重合同可能数分钟）；超时后重试会并入同一份在途回执。',
     '何时用：worker（stratix_task_claim 认领到任务的那一方）做完了、验收也过了 —— 在回合结束前调一次。',
     '何时不用：还没做完（继续干，到期前用 stratix_task_heartbeat 续租）；干不成 —— 用 stratix_task_fail；',
     '有阻塞问题要问 —— 用 stratix_task_question。',
     '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
-    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.33 起：守门校验通过即身份，workerId / epoch 取自令牌））。本工具说交付就是交付 —— 这里不评审（评审不在本工具）。',
+    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.33 起：守门校验通过即身份，workerId / epoch 取自令牌））。本工具说交付就是交付 —— 不做内容评审（评审不在本工具）；只做写范围复核（越界即拒）。',
     '回合结束不算交付：会话结束了却没调本工具或 stratix_task_fail ⇒ 任务按失败收（worker_exited_without_result）。',
     '交付前置：工作区里的改动必须**落成提交**（HEAD 离开登记基点）才算交付 —— 改动留在未提交工作区时本工具拒收（illegal_transition），并在 hint 里给「如何正确交付」的一行指引（先 git commit 再回来交付）；合同带 allowEmptyDelivery（派单脚本的 --allow-empty-delivery）时豁免。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
@@ -1374,7 +1375,9 @@ export const taskCompleteTool: ToolSpec = {
       }
     }
     // 没给的可选键不落 undefined（请求对象里只留真给了的字段）。
-    const outcome = host.completePullTask({ taskId, summary, ...(commit === undefined ? {} : { commit }), ...identity });
+    // @since task_1798510930750_72：交付复核先于终态（有托管工作区时复核真跑验收命令）⇒ 必须 await；
+    //   调用因此会等到复核结束，客户端超时后重试并入同一份在途回执（task-service 侧幂等）。
+    const outcome = await host.completePullTask({ taskId, summary, ...(commit === undefined ? {} : { commit }), ...identity });
     if (!outcome.ok) throwResultFailure(outcome, taskId);
     // ── 附加可写仓的改动审计（@since task_1797886639168_12 · m4）──
     //   附加仓（`workspace.extra_rw_paths` 点名的那些仓）在 worker 沙箱里真可写，
@@ -1397,6 +1400,15 @@ export const taskCompleteTool: ToolSpec = {
         claim_epoch: outcome.claim_epoch,
         identity: outcome.identity,
         result: { tool: 'stratix_task_result', args: { task_id: outcome.task_id } },
+        // 交付被 G2 复核改判（@since task_1798510930750_72）：任务终态是 failed，不是 completed ——
+        //   只在改判时带这三个键；绿交付回执形状与本单引入前逐字不变（零回归）。
+        ...(outcome.status === 'failed'
+          ? {
+              failure_code: outcome.failure_code,
+              violations: [...outcome.violations],
+              audit_path: outcome.audit_path,
+            }
+          : {}),
         // 附加仓改动事实（@since task_1797886639168_12 · m4）：**只在有话说时**带这个键 ——
         //   没声明附加仓 / 零改动 ⇒ 回执形状与本单引入前逐字不变（零回归）。
         ...(extraRepo ? { extra_rw: extraRepo } : {}),
