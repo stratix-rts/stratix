@@ -52,6 +52,11 @@
  *   confirmed → pending 的**受控回退**（与 cancel「撤掉」/ halt「叫停」都不同：它是可逆的相位回退，
  *   不留墓碑、不消失，回到 pending 可再次 confirm）。零挂载才放行：名下有未结算挂载任务时
  *   core 拒绝（withdraw-mount-not-settled）—— 已开工的活儿不跟着回退。
+ * @since task_1798516859291_87 **pending 相位撤回陷阱闸**：`stratix_mission_withdraw` 对 pending 相位
+ *   在**派发前**拒绝（illegal_transition，指向 stratix_mission_cancel）—— 相位机把 pending 起点的
+ *   withdraw-confirm 解释成**撤单**（missionWithdrawLanding 落既有终态 cancelled 留墓碑），
+ *   不是「撤回这次派单」。真机事故 mission_1798509009035_108（2026-12-29）：派单失败回退已把编组
+ *   退回 pending，父会话再 withdraw 一次 ⇒ 编组无声落墓碑。confirmed / 零挂载 running 起点逐字不变。
  * @since task_1797182697845_38 **终态历史的淘汰顺序纠正 + 保留期文档化**：真机证据（2026-12-14 00:54）
  *   —— `stratix_mission_complete` 关单成功后按回执建议调 `stratix_mission_status`，
  *   mission_1796617749605_97（创建于 12-07 12:29）与 mission_1796696777398_10（创建于 12-08 10:26）
@@ -3459,6 +3464,17 @@ export const missionCancelTool: ToolSpec = {
  *   （findUnsettledMissionTasks，判据单源 isTerminalTaskStatus），工具不另写一套；
  *   相位合法性（只认 confirmed）在 @stratix-rts/task-engine 的相位机 —— 同样不另写一套。
  *
+ * why pending 起点在工具层**派发前**拒绝（@since task_1798516859291_87 · mission_1798516190513_131）：
+ *   相位机的 withdraw-confirm 是**两义**的 —— confirmed / 零挂载 running 起点落 pending（撤回确认，
+ *   可逆），pending 起点落 cancelled（撤单留墓碑，不可逆；task_1798201273578_35 给纯报告单开的出口）。
+ *   工具面若原样透传，调用方说「撤回这次派单」却得到一座墓碑：真机事故 mission_1798509009035_108
+ *   （2026-12-29）—— 派单失败回退已把编组退回 pending，父会话再 withdraw 一次（脚本 stdout 空、
+ *   误判失败后重试）⇒ 编组无声落 cancelled。撤单在 MCP 面已有两件**具名**工具（cancel 撤掉 /
+ *   halt 叫停留墓碑），withdraw 不再开第三个撤单入口（开显式撤单参数 = 三件事又混回一件，
+ *   且没有具名消费者）⇒ pending 一律拒绝、一条命令都不发、相位与账本零变动，错误指向 cancel。
+ *   拒绝码沿用 illegal_transition（相位不对本就是它，不新增错误码）；core 侧 pending → cancelled
+ *   的撤单语义一个字不动（派单失败回退等直接发 core 命令的路径不受影响）。
+ *
  * why 不设 driver 闸：与 mission 域既有工具（create / confirm / cancel / complete / halt）同一口径。
  */
 export const missionWithdrawTool: ToolSpec = {
@@ -3472,13 +3488,14 @@ export const missionWithdrawTool: ToolSpec = {
     '**撤回确认**一条编组任务（mission）：confirmed → pending 的受控回退 —— 收回「已确认、还没开工」的决定，任务回到待确认（可再次确认）。',
     '何时用：确认之后反悔了、条件还没备齐、想先把这条退回待确认清单 —— 但还不想把它从名册里撤掉或叫停。',
     '何时不用：还没确认过（draft / pending）—— 没有可撤回的确认（回 illegal_transition）；',
+    '**pending 相位一律拒绝、一条命令都不发**（details.code=mission_pending_no_confirmation_to_withdraw）：派单失败回退已经把它退回 pending 的编组，再撤一次会被 core 解释成**撤单**（cancelled 终态墓碑，不可逆）—— 要撤掉这条待确认的单用 stratix_mission_cancel（撤掉，从名册消失）/ stratix_mission_halt（叫停，留墓碑），要继续派单先 stratix_mission_confirm 放行；',
     '名下还有未结算的挂载任务（running / queued 等非终态角色任务）—— 已开工的活儿不跟着回退，core 拒绝并报清单（回 illegal_transition，details.mounted_tasks 列出还差哪几条）；',
     '想让它从名册里消失 —— 用 stratix_mission_cancel（撤掉）；想留痕收尾 —— 用 stratix_mission_halt（叫停）。',
     '边界：只认 confirmed 或「running 且名下零挂载」（零挂载 running = 派单从未落地，可退回待确认；有挂载的 running 已开工，活儿不跟着回退）；回退**可逆** —— 任务不消失、不进终态、不释放单位占用，回到 pending 后用 stratix_mission_confirm 可再次确认；',
     '回执里的 mounted_tasks 是撤回那一刻名下挂载任务的快照（零挂载时全为 0）；',
     '本工具只发 core 的 mission.withdraw-confirm 命令，**不**另写一套相位或守门规则。',
     '错误：mission_not_found（任务不存在）/ mission_terminal（任务已收尾）/',
-    'illegal_transition（相位不对或名下有未结算挂载，core 没有落地撤回）/ invalid_arguments（mission_id 为空）/',
+    'illegal_transition（相位不对 —— 含 pending 相位的派发前拒绝，details.code=mission_pending_no_confirmation_to_withdraw；或名下有未结算挂载，core 没有落地撤回）/ invalid_arguments（mission_id 为空）/',
     'internal_error（撤回过程中编组任务从名册消失）。',
   ].join('\n'),
   inputSchema: {
@@ -3518,6 +3535,32 @@ export const missionWithdrawTool: ToolSpec = {
         'mission_terminal',
         `编组任务「${before.title}」已收尾（${before.phase} 相位），不能撤回确认`,
         { hint: '终态任务不改写历史；要继续就新建一条编组任务' }
+      );
+    }
+
+    // ── pending 相位陷阱闸（@since task_1798516859291_87 · mission_1798516190513_131）──────────────
+    // pending 上没有「确认」可撤：相位机的 withdraw-confirm 是两义的 —— pending 起点落既有终态
+    //   cancelled（撤单留墓碑，missionWithdrawLanding 单源），不是「撤回这次派单」。真机事故
+    //   mission_1798509009035_108（2026-12-29）：派单失败回退已把编组退回 pending，父会话再
+    //   withdraw 一次 ⇒ 编组无声落墓碑。
+    // 这里在**派发前**拒绝：一条命令都不发、相位与账本零变动（不假装成功、也不制造「工具报失败、
+    //   状态却已改」的分裂拍）；错误明确指向 stratix_mission_cancel（撤掉）/ stratix_mission_halt（留墓碑）。
+    // why 不开显式撤单参数：撤单在 MCP 面已有两件具名工具，再开一个入口 = 三件事又混回一件；
+    //   拒绝码沿用 illegal_transition（不新增错误码），机器码在 details.code。
+    if (before.phase === 'pending') {
+      throw new McpToolError(
+        'illegal_transition',
+        `编组任务「${before.title}」当前是 pending 相位 —— 没有可撤回的确认（确认从未发生，或派单失败回退已经把它退回 pending）。pending 上撤回会被 core 解释成撤单（cancelled 终态墓碑，不可逆），本工具拒绝执行、本次没有改动任何编组任务；要撤掉这条待确认的单用 stratix_mission_cancel`,
+        {
+          hint: '要撤掉这条待确认的单 —— 用 stratix_mission_cancel（draft / pending 撤掉，从名册消失）；要留墓碑叫停 —— 用 stratix_mission_halt；要继续派单 —— 先 stratix_mission_confirm 放行（pending → running）',
+          details: {
+            code: 'mission_pending_no_confirmation_to_withdraw',
+            mission_id: before.id,
+            phase: 'pending',
+            use_tool: 'stratix_mission_cancel',
+            alternatives: ['stratix_mission_halt', 'stratix_mission_confirm'],
+          },
+        }
       );
     }
 
