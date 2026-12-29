@@ -958,6 +958,10 @@ const serializedMerge = serializer(async (
         branch,
         base_commit: baseCommit,
         ...(receipt.scene ? { scene: receipt.scene } : {}),
+        // 结构化死因码透传（@since task_1798577558521_1）：落盘侧窄门判出的死因（当前唯一取值
+        //   branch_ref_not_in_merge_root）随 error_code 带出 —— 调用方可机读处置（搬 ref 后重发），
+        //   工具层不据码改任何裁决。git 通用失败不带码 ⇒ 键整体缺席（回执形状与引入前逐字一致）。
+        ...(receipt.errorCode ? { error_code: receipt.errorCode } : {}),
       },
     });
   }
@@ -1114,6 +1118,7 @@ export const deliveryMergeTool: ToolSpec = {
     '边界：只在 working tree 干净时动手 —— 绝不 stash / checkout / reset 别人的现场；不 push、不改引用、不重写历史；合并失败的现场（冲突 / 未合并路径）原样保留，错误信封带 detail + scene（现场目录），人工接手后重试；同一时刻只放一个合并进仓（进程内串行化）。',
     '边界二（@since task_1797523891956_9）：HEAD 不在分支上（detached，发版部署后的项目根就是）⇒ 已并回的交付照回 already_merged 幂等（幂等判定零副作用，先问幂等再拒 @since task_1798154863587_1）；真未并回才拒收（不产没有引用指向的孤儿合并提交），死因写明回落根变量名 STRATIX_DELIVERY_MERGE_DEV_CHECKOUT 与修复线索。',
     '边界三 · docs 线交付（@since task_1798415991026_31）：交付分叉点（信封 base_commit）在 docs/product-atlas 血统上且不在 master 血统上 ⇒ 按文档线处置，**绝不并回 master**（文档线的整条分叉并进 master 就是落错仓）：配了 docs 检出（STRATIX_DOCS_PATH，缺省探主仓兄弟目录 stratix-docs）且其 HEAD 在 docs/product-atlas 上 ⇒ 在该检出里跑同一套守卫 + no-ff 合并，回执 scene 写实际合并根；没配 / 检出不在那条分支上 ⇒ 先问幂等（交付头已在 docs/product-atlas 血统上 ⇒ already_merged），真未并回才 illegal_transition，死因写明 STRATIX_DOCS_PATH 与人工并回指引。识别靠 git 事实（两条 merge-base 探针），判不了按普通交付落回既有路径。血统探针对照基线表（origin/master ∪ origin/docs/product-atlas）：文档线交付并回 + push 后判「已并回」（审计点名是哪条线），不再误报「不在 master 血统」。',
+    '边界四 · 分支引用缺席窄门（@since task_1798577558521_1）：合并根里没有 refs/heads/<branch>（交付 worktree 是自含 git 仓，引用落在工作区自己的 git 目录里）时，合并前即拒 —— illegal_transition 的 details 带 error_code=branch_ref_not_in_merge_root + scene=合并根，死因含搬 ref 指引（先在合并根执行 git fetch \'<worktree目录>\' <branch> 把引用搬进来再重发本工具；worktree 被检出保护拒收时改走 pack-objects / bundle 出包入根 —— **只指引，工具不自动改任何引用**）。git 自身的通用合并失败不带 error_code 键（形状与引入前逐字一致）。',
     '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计行的 actor 就是过鉴权的那个身份）；任务信封不在当前副本作用域（instance 对不上）按 task_not_found 拒收。',
     '错误：driver_not_active（当前端点不是活跃 driver）/ task_not_found（没有这条任务，或它不在当前副本作用域）/ illegal_transition（任务没跑完 / 门禁证据不足 / 信封缺 workspace / 合并失败 —— 现场保留）/ invalid_arguments（task_id 缺失）/ internal_error（本进程没有合并端口或任务结果读口 —— stdio 等宿主）。',
   ].join('\n'),

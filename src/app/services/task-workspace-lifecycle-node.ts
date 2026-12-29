@@ -7,7 +7,7 @@
 
 import { execFile } from 'child_process';
 import { createHash } from 'crypto';
-import { promises as fs } from 'fs';
+import { promises as fs, readFileSync, statSync } from 'fs';
 import type { Dirent, Stats } from 'fs';
 import path from 'path';
 
@@ -110,6 +110,61 @@ export const WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE =
   + '如遇来源不明的运行时行为，可在交付合同自带 npm run build:task-engine 前置，'
   + '不得直接写入共享检出的 node_modules。';
 
+/** 任务工作区 git 目录的形态（@since task_1798577558521_1）。 */
+export type WorktreeGitDirForm = 'linked' | 'self_contained' | 'absent';
+
+/**
+ * **任务工作区 git 目录形态探针**（@since task_1798577558521_1，纯文件系统只读、no-throw）：
+ *
+ *   - `linked` —— `.git` 是**文件**，内容是 `gitdir: <路径>` 指针（`git worktree add` 的产物，
+ *     真相源在共享检出的 `.git/worktrees/<名>`）：本仓 prepare 的正常产物形态；
+ *   - `self_contained` —— `.git` 是**目录**（自含仓，引用 / 对象全在工作区内部）：
+ *     交付分支 ref 落在**自己**的 git 目录里，主检出里没有它的 `refs/heads/<branch>`
+ *     ⇒ 交付合并窄门（delivery-merge-node 的 branch_ref_not_in_merge_root）按这个形态拦人；
+ *   - `absent` —— 目录不存在 / `.git` 缺席 / 探测抛错：判不了按「没有」落（两个消费面
+ *     —— prepare 告警与合并窄门 —— 都把 absent 当「形态不明，不拦不告警」，绝不猜）。
+ *
+ * why 放这里（唯一出处）：合并窄门（gateway/service/delivery-merge-node）与 prepare 告警
+ *   （本文件）要的是**同一把尺** —— 形态判定漂成两份迟早对不上。
+ */
+export function probeWorktreeGitDirForm(directory: string): WorktreeGitDirForm {
+  try {
+    const gitPath = path.join(directory, '.git');
+    const stats = statSync(gitPath);
+    if (stats.isDirectory()) return 'self_contained';
+    if (stats.isFile()) {
+      const head = readFileSync(gitPath, 'utf8').trim();
+      return head.startsWith('gitdir:') ? 'linked' : 'self_contained';
+    }
+    return 'absent';
+  } catch {
+    return 'absent';
+  }
+}
+
+/**
+ * **git 目录沙箱只读告警**（@since task_1798577558521_1 · mission_1798572043428_48 根因）：
+ * DSH 通道的 worker 沙箱（双层 bwrap）可写根 = 任务工作区 + 派单合同 `extra_rw_paths` + /tmp，
+ * **不含任务 git 目录**（外层白名单给 gitdir 点洞，但 dsh 第二层沙箱只认 `--add-dir`，
+ * 内层 `--ro-bind / /` 把洞盖掉 ⇒ git 目录在 worker 视角只读）⇒ worker 内 `git commit` /
+ * `git fetch` / 引用迁移会撞 EROFS（只读文件系统），也**不该**自迁 git 目录绕过。
+ * 告警随登记处落盘（entry.gitDirSandboxNotice），由网关传输层按通道拼进 worker prompt。
+ */
+export const WORKTREE_GIT_DIR_SANDBOX_NOTICE =
+  '【git 目录只读告知】本任务工作区的 git 目录在 worker 沙箱内很可能是只读的（沙箱可写根 '
+  + '= 工作区 + 合同 extra_rw_paths + /tmp）。请把改动写在工作区内并如实记录即可；'
+  + '不要自行执行 git commit / git fetch 等写 git 目录的动作（会撞只读文件系统），'
+  + '也不要自行迁移或重建 git 目录来绕过 —— 交付由网关按快照收编，引用由父会话处置。';
+
+/**
+ * **git 目录形态 → 沙箱只读告警**的映射（@since task_1798577558521_1，纯函数、no-throw）：
+ * 自含形态 ⇒ 告警文案；linked（prepare 正常产物）/ absent（判不了）⇒ undefined（不告警不猜）。
+ * prepare 与测试共用这一份判定 —— 形态探针是上面那把尺，这里只做「要不要告警」的翻译。
+ */
+export function gitDirSandboxNoticeOf(directory: string): string | undefined {
+  return probeWorktreeGitDirForm(directory) === 'self_contained' ? WORKTREE_GIT_DIR_SANDBOX_NOTICE : undefined;
+}
+
 /**
  * **WIP 快照提交的主题**（单一事实源 · @since task_1797841741629_8）——
  *   收尾快照用它造提交，续 WIP 基点解析口（gateway/service/wip-base.ts）用它认提交。
@@ -136,6 +191,13 @@ export interface TaskWorkspaceRegistryEntry {
    * 仅在 node_modules 为软链形态时核对；不改链、不阻断 prepare。
    */
   readonly nodeModulesStalenessNotice?: string;
+  /**
+   * **git 目录沙箱只读告警**（可选，@since task_1798577558521_1）—— prepare 时探测任务工作区
+   * git 目录形态后落下的旁路告知（文案见 {@link WORKTREE_GIT_DIR_SANDBOX_NOTICE}）。
+   * why 全 optional：老条目没有这个字段 ⇒ 视为「未告警」；登记册版本不 bump。
+   * 消费面在网关传输层（dsh 通道把告警拼进 worker prompt），登记处只负责如实记。
+   */
+  readonly gitDirSandboxNotice?: string;
   readonly retainRequested: boolean;
   /**
    * 任务**显式**要求保留工作区（@since task_1797157995728_13）。
@@ -1646,6 +1708,13 @@ export function createNodeTaskWorkspaceLifecycle(
         await runGit(sourceRoot, ['worktree', 'add', '-b', branch, directory, baseCommit], gitOptions);
       }
       created = true;
+      // git 目录形态 + 沙箱只读告警（@since task_1798577558521_1）：纯函数 no-throw（判定翻译
+      //   见 {@link gitDirSandboxNoticeOf}）——与 A 腿 staleness 同款纪律：这是旁路告知，
+      //   绝不把已成功的 prepare 翻成失败。正常产物是 linked ⇒ 不告警；自含形态 ⇒ 告警随
+      //   登记处落盘，由网关传输层按通道拼进 worker prompt。
+      const gitDirForm = probeWorktreeGitDirForm(directory);
+      options.logger?.(`[task-workspace] git 目录形态（${taskId}）：${gitDirForm}`);
+      const gitDirSandboxNotice = gitDirSandboxNoticeOf(directory);
       let nodeModulesDependency: TaskWorkspaceNodeModulesDependency | undefined;
       let nodeModulesDependencyNotice: string | undefined;
       await prepareWorktreeIgnoredFiles(
@@ -1724,6 +1793,7 @@ export function createNodeTaskWorkspaceLifecycle(
         ...(nodeModulesDependency ? { nodeModulesDependency } : {}),
         ...(nodeModulesDependencyNotice ? { nodeModulesDependencyNotice } : {}),
         ...(nodeModulesStalenessNotice ? { nodeModulesStalenessNotice } : {}),
+        ...(gitDirSandboxNotice ? { gitDirSandboxNotice } : {}),
         ...(input.workspace.delivery ? { delivery: input.workspace.delivery } : {}),
         ...(input.referenceFiles !== undefined ? { referenceFiles: [...input.referenceFiles] } : {}),
       };
