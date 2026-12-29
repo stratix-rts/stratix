@@ -74,6 +74,34 @@ export const DELIVERABLE_PATH_TOKEN =
   /(?<![A-Za-z0-9_.@/-])([A-Za-z0-9_.@][A-Za-z0-9_.@/-]*\/[A-Za-z0-9_.@/-]+)/g;
 
 /**
+ * 通配残段守卫（@since task_1798577569358_3 · mission_1798575544564_13）：
+ * 候选起锚处的前一个字符是 glob 元字符（* 或 ?）**且**再往前紧贴 ASCII 字母/数字/下划线
+ * ⇒ 该候选是**通配词元内部断出的残段**（`package*.json/vendor/` 里从 `.json` 起锚的
+ * `.json/vendor/`），不是真路径 —— 提取了就是幻影 token（实证 mission_1798572022726_45
+ * 三连：①合同归一拒「package*.json」②预检拒「未被 allowedPaths 覆盖：「.json/vendor/」」
+ * ③交付点验假缺项「缺 1/4」）。
+ *
+ * why 再往前那一位要是 ASCII 字母/数字：强调记号（`*reports/x.md*`）的前字符虽是 *，
+ * 但再往前是空白/标点/行首 —— 那是真路径，照常提取；只有「字词直接粘着星号」的
+ * `package*.json` 形态才是通配断点（宁少提取、不误杀真落点）。
+ *
+ * why 不把 * 请进字符类：字符类收 * 会把真 glob（`vendor/**`）整段提出来，而本分词面
+ * **不支持 glob 形态**（docs/MCP-SPEC.md §2.2：仅尾缀 /** 折叠，那是 allowedPaths
+ * 授权面的写法，不属于 deliverables 散文分词）—— 通配词元残段一律不提。
+ *
+ * why 不是放宽校验：真非法通配符（`package*.json` 进写范围合同）由合同归一层
+ * （@stratix-rts/task-engine 的 normalizeTaskDeliveryContract）照旧拒收，判据一字不动；
+ * 这道守卫只管「散文分词不产幻影」—— 残段不是路径，不提取 ≠ 放行。
+ */
+function followsWildcardMetacharacter(text: string, index: number): boolean {
+  if (index <= 0) return false;
+  const previous = text[index - 1];
+  if (previous !== '*' && previous !== '?') return false;
+  if (index - 2 < 0) return false;
+  return /[A-Za-z0-9_]/.test(text[index - 2]);
+}
+
+/**
  * 占位形态路径 token（路径含 <…> 占位段，如 reports/weak-model/task_<id>.md）。
  *
  * 事故形态（task_1797504099445_16）：编组 brief.deliverables 写占位形态路径，
@@ -231,6 +259,9 @@ function extractPathCandidates(text: string): PathCandidate[] {
   const placeholderSpans: Array<[number, number]> = [];
   for (const match of text.matchAll(DELIVERABLE_PLACEHOLDER_PATH_TOKEN)) {
     const candidate = match[1];
+    // 通配残段守卫：前字符是 * / ? ⇒ glob 残段（package*.json/task_<id>.md ⇒ .json/task_<id>.md），
+    // 不是真路径 —— 不提取（幻影 token 成因同上，占位形态同样适用）。
+    if (followsWildcardMetacharacter(text, match.index ?? 0)) continue;
     if (!isRecognizablePlaceholderPath(candidate)) continue;
     if (!placeholderLooksLikePath(candidate)) continue;
     const index = match.index ?? 0;
@@ -240,6 +271,9 @@ function extractPathCandidates(text: string): PathCandidate[] {
   for (const match of text.matchAll(DELIVERABLE_PATH_TOKEN)) {
     const candidate = match[1];
     const index = match.index ?? 0;
+    // 通配残段守卫：前字符是 * / ? ⇒ glob 残段，不提取（幻影 token 的直接成因，
+    // mission_1798572022726_45 逐字复现：package*.json/vendor/ 曾产出 .json/vendor/）。
+    if (followsWildcardMetacharacter(text, index)) continue;
     // 占位路径的**部分匹配**（reports/weak-model/task_）不重复计入 ——
     // 同一段文本只按占位形态判一次（否则同一个 token 被记两条）。
     if (placeholderSpans.some(([from, to]) => index >= from && index + candidate.length <= to)) {
