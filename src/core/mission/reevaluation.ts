@@ -19,20 +19,33 @@
  *     中间态仍是既有的 `awaiting_review`；
  *   3. 把「判不了」说成「过了」—— 探针判不了（unknown）一律不关单（不猜、不误关）。
  *
+ * 证据源两路（@since task_1798560256867_5 · mission_1798560228574_3）：
+ *   - 守门证据（主路）：onMaster / externalHomes / assetLandings —— 来自服务侧内存台账 + 探针；
+ *   - **收割回执证据**（兜底路的追加源）：守门零证据（台账重启失忆 / 任务离场）时，追查
+ *     delivery-merges-audit.jsonl 的 merged 回执，合并提交经复核探针判图可达才算证据
+ *     （decideMergeReceiptFallback）。两路都没有 ⇒ 维持 no-auditable-merge-evidence。
+ *
  * @since mission_1797356576012_7 · R4
  */
 
 import { isTerminalTaskStatus, matchesPathPrefix } from '@stratix-rts/task-engine';
 
+import { DOCS_LINE_LINEAGE_REF } from '../dispatch/target-repo';
 import type { CharacterTask } from '../types';
 
 import {
   describeLineageViolation,
+  getMissionMergeCommitProbe,
   type MissionLineageOnMaster,
+  type MissionLineageProbe,
   type MissionLineageVerdict,
   type MissionLineageViolation,
 } from './lineage';
-
+import {
+  describeMergeReceiptEvidence,
+  type MissionDeliveryMergeReceipt,
+  type MissionDeliveryMergeReceiptEvidence,
+} from './merge-receipts';
 import type { MissionExternalHomeEvidence } from './settlement';
 
 /**
@@ -82,6 +95,10 @@ export type MissionLineageReevaluationCode =
    *   master 血统，重评却判「已并回」假关单）。图可达性（merge-base --is-ancestor）的
    *   **正结论必须落到证据上**：每条已并回交付的「任务 id ↔ commit」就是可复算的证据链
    *   —— 一条都没有 ⇒ 这轮判定根本没判过任何交付。
+   *
+   * @since task_1798560256867_5：这道门之后还会**追加**查一路收割回执（守门零证据不等于宇宙里
+   *   没证据 —— stratix_delivery_merge 的 merged 回执持久在账本里，合并提交图可达即算证据，
+   *   见 decideMergeReceiptFallback）；回执也没有 ⇒ 才维持本码。
    */
   | 'no-auditable-merge-evidence'
   /** 血统过了，但关单那一刻被守门拒了（相位原样不动）。 */
@@ -217,6 +234,14 @@ export interface LineageProbeOutcome {
    *   合在一起就分不清「在 master 上」「在外部归宿仓」「在素材登记仓」—— 审计要能一眼分清。
    */
   readonly assetLandings: readonly MissionAssetLandingEvidence[];
+  /**
+   * **收割回执**的并回证据（@since task_1798560256867_5）—— 兜底路追加的第四个证据桶：
+   *   守门零证据时，delivery-merges-audit.jsonl 的 merged 回执里合并提交经复核探针判图可达的那些。
+   *
+   * why 与前三个桶并列：锚点不同（并回提交 vs 交付末端提交 vs 外部仓提交 vs 素材仓提交），
+   *   合在一起就分不清「这条证据从哪来」—— 审计要能一眼分清。
+   */
+  readonly mergeReceipts: readonly MissionDeliveryMergeReceiptEvidence[];
 }
 
 /**
@@ -236,6 +261,7 @@ export function decideLineageProbeOutcome(
       mergedCommits: [],
       externalHomes: [],
       assetLandings: [],
+      mergeReceipts: [],
     };
   }
   const externalHomes = verdict.onExternalHome ?? [];
@@ -247,6 +273,7 @@ export function decideLineageProbeOutcome(
       mergedCommits: verdict.onMaster,
       externalHomes,
       assetLandings,
+      mergeReceipts: [],
     };
   }
   if (verdict.skipped.length > 0) {
@@ -257,6 +284,7 @@ export function decideLineageProbeOutcome(
       mergedCommits: verdict.onMaster,
       externalHomes,
       assetLandings,
+      mergeReceipts: [],
     };
   }
   // 兜底证据门（@since task_1798213226396_23）：三态判「全过」却零并回证据 ⇒ 不许判「已并回」。
@@ -279,6 +307,7 @@ export function decideLineageProbeOutcome(
       mergedCommits: [],
       externalHomes,
       assetLandings,
+      mergeReceipts: [],
     };
   }
   const docsLineCommits = verdict.onMaster.filter((item) => item.lineageRef !== undefined);
@@ -290,12 +319,129 @@ export function decideLineageProbeOutcome(
       : externalHomes.length > 0
         ? '血统重评通过，已受控关单（awaiting_review → done；交付落在外部仓，按外部归宿放行）'
         : docsLineCommits.length > 0
-          ? `血统重评通过，已受控关单（awaiting_review → done；其中 ${docsLineCommits.length} 条按 docs 线血统放行：${docsLineCommits.map((item) => item.lineageRef).join('、')})`
+          ? `血统重评通过，已受控关单（awaiting_review → done；其中 ${docsLineCommits.length} 条按 docs 线血统放行：${docsLineCommits.map((item) => item.lineageRef).join('、')}）`
           : '血统重评通过，已受控关单（awaiting_review → done）',
     mergedCommits: verdict.onMaster,
     externalHomes,
     assetLandings,
+    mergeReceipts: [],
   };
+}
+
+/* ── 收割回执兜底（@since task_1798560256867_5 · mission_1798560228574_3）────────────
+ *
+ * 事故（父会话真机四连，2026-12-29 晚）：mission_1798555954543_11 / _15 / _19 / _22 的交付都经
+ *   stratix_delivery_merge 正常收割（merged + mergeCommit 落 delivery-merges-audit.jsonl），
+ *   settle head 实测也都在 master 祖先链上 —— 编组却永不自动关单。断点：守门证据来自服务侧
+ *   内存台账（重启即失忆）+ 任务离开世界态 ⇒ 守门回空结论 ⇒ 上面的兜底证据门判
+ *   no-auditable-merge-evidence ⇒ 卡死，父会话被迫逐条人工关单。
+ *
+ * 口径（**追加**一路证据源，不放宽任何门）：
+ *   - 只在兜底证据门落下时追查（其它结局码一律原样返回 —— 越线 / 判不了 / 已有守门证据的单
+ *     一字不动；本函数不是「回执能救越线」的道，越线交付仍须守门证据或显式关单道）；
+ *   - 回执 = 「账」，**双证才算证据**：合并提交必须经复核探针（与 supersede 道同一台
+ *     getMissionMergeCommitProbe，基线表同源）判「是基线祖先」⇒ 进 mergeReceipts 证据桶；
+ *     不在基线上（本地并了没推？）/ 判不了 / 探针缺席 ⇒ 这条回执不算证据（fail closed）；
+ *   - 一条经复核的回执都没有 ⇒ 维持 no-auditable-merge-evidence（「判不了 ≠ 判过」不破坏），
+ *     detail 如实写明是哪一态（读不到账 / 查了没有 / 探针缺席 / 回执在案但提交不在基线上）；
+ *   - 有经复核的回执 ⇒ closable，证据进检查点（「任务 id ↔ 并回提交」可复算）。
+ *
+ * why 双证而不是光信账：与未并回清单 / failed 救援对同一本账的纪律同一把尺 ——
+ *   「台账是人写的账，账上写了不等于仓里真有」；且治理口径明文「内容级等价不得单独作为
+ *   通过依据」—— 回执单独只是补充信号，锚定到图可达的提交上才够格进放行判据。
+ */
+
+/** 收割回执兜底的输入（纯函数：读口与探针都已由调用方取好 / 注入）。 */
+export interface MergeReceiptFallbackInput {
+  /** 兜底证据门的结论 —— 只有 code === 'no-auditable-merge-evidence' 才会追查。 */
+  readonly outcome: LineageProbeOutcome;
+  /** 读口给**这条编组名下**的收割回执；null = 读不到账（读口缺席 / 账本 degraded）。 */
+  readonly receipts: readonly MissionDeliveryMergeReceipt[] | null;
+  /** 合并提交复核探针（基线图可达）；null / 缺省 = 问 ./lineage.ts 的登记处，没登记 = 判不了。 */
+  readonly probe?: MissionLineageProbe | null;
+}
+
+/** 回执复核的一条中间结论（审计串 / detail 用）。 */
+interface ReceiptVerification {
+  readonly receipt: MissionDeliveryMergeReceipt;
+  readonly probe: ReturnType<MissionLineageProbe>;
+}
+
+/**
+ * 收割回执兜底判定（纯函数）—— 对兜底证据门的「零证据」结论**追加**查账本回执。
+ *
+ * @returns 新的探针结局：有经复核的回执 ⇒ auto-closed + closable + mergeReceipts 非空；
+ *   否则原结局码不变，detail 追加「查过了、为什么不算证据」的那一句。
+ */
+export function decideMergeReceiptFallback(input: MergeReceiptFallbackInput): LineageProbeOutcome {
+  const { outcome, receipts } = input;
+  // 只在兜底证据门落下时追查：其它结局码（越线 / 判不了 / 没守门 / 已有证据放行）原样返回。
+  if (outcome.code !== 'no-auditable-merge-evidence') return outcome;
+  const keep = (note: string): LineageProbeOutcome => ({
+    ...outcome,
+    detail: `${outcome.detail}；${note}`,
+  });
+  if (receipts === null) {
+    return keep('已追查收割回执：本进程没有收割回执读口，或账本读不动（读不到账 ≠ 没有账，不猜）');
+  }
+  if (receipts.length === 0) {
+    return keep('已追查收割回执：delivery-merges-audit 账本里没有这条编组名下任何任务的 merged 回执');
+  }
+  const probe = input.probe === undefined ? getMissionMergeCommitProbe() : input.probe;
+  if (!probe) {
+    return keep(
+      `收割回执在案（${receipts.map((item) => `任务 ${item.taskId} → 合并提交 ${item.mergeCommit}`).join('、')}），` +
+        '但本进程没有合并提交复核探针，证不了图可达 ⇒ 不算证据（判不了就不判）'
+    );
+  }
+  const verified: MissionDeliveryMergeReceiptEvidence[] = [];
+  const rejected: string[] = [];
+  for (const receipt of receipts) {
+    const check: ReceiptVerification = { receipt, probe: askProbeSafe(probe, receipt.mergeCommit) };
+    if (check.probe === 'ancestor' || check.probe === 'ancestor-docs-line') {
+      verified.push({
+        taskId: receipt.taskId,
+        mergeCommit: receipt.mergeCommit,
+        outcome: receipt.outcome,
+        at: receipt.at,
+        ...(check.probe === 'ancestor-docs-line' ? { lineageRef: DOCS_LINE_LINEAGE_REF } : {}),
+      });
+      continue;
+    }
+    rejected.push(
+      check.probe === 'off-master'
+        ? `任务 ${receipt.taskId} 的合并提交 ${receipt.mergeCommit} 不在基线血统上（本地已并、未推上远端？）`
+        : `任务 ${receipt.taskId} 的合并提交 ${receipt.mergeCommit} 判不了（基线缺失 / git 不可用）`
+    );
+  }
+  if (verified.length === 0) {
+    return keep(
+      `收割回执在案但合并提交经复核探针证不了图可达，不算证据：${rejected.join('；')}`
+    );
+  }
+  const receiptsLine = describeMergeReceiptEvidence(verified);
+  return {
+    code: 'auto-closed',
+    closable: true,
+    detail:
+      '血统重评通过，已受控关单（awaiting_review → done；按收割回执放行：delivery-merges-audit 台账 ' +
+      `+ 合并提交基线图可达双证 —— ${receiptsLine}` +
+      (rejected.length > 0 ? `；另有不算证据的回执：${rejected.join('；')}` : '') +
+      '）',
+    mergedCommits: [],
+    externalHomes: outcome.externalHomes,
+    assetLandings: outcome.assetLandings,
+    mergeReceipts: verified,
+  };
+}
+
+/** 复核探针的安全问值：抛错按「判不了」处理（⇒ 该回执不算证据，fail closed）。 */
+function askProbeSafe(probe: MissionLineageProbe, commit: string): ReturnType<MissionLineageProbe> {
+  try {
+    return probe(commit);
+  } catch {
+    return 'unknown';
+  }
 }
 
 

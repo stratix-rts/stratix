@@ -684,7 +684,13 @@ export function setMissionMergeCommitProbe(probe: MissionLineageProbe | null): v
   registeredMergeCommitProbe = probe;
 }
 
-/** 取默认合并提交复核探针（没登记 = null = supersede 放行道缺席，判定照旧拒）。 */
+/**
+ * 取默认合并提交复核探针（没登记 = null = 合并提交证不了图可达 ⇒ 相关放行道缺席，判定照旧拒）。
+ *
+ * 两处消费（@since task_1798560256867_5 起共享同一台）：supersede 放行道（返修并回提交复核）与
+ *   血统重评的收割回执兜底（stratix_delivery_merge 记下的合并提交复核）—— 两者问的都是
+ *   「这个合并提交是不是基线祖先」，同一台探针、同一张基线表，不另登记一台。
+ */
 export function getMissionMergeCommitProbe(): MissionLineageProbe | null {
   return registeredMergeCommitProbe;
 }

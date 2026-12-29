@@ -138,6 +138,7 @@ import {
   describeMissionLineageReleases,
   findBlockingCheckpointNote,
   getMissionDeliveryLineageGuard,
+  getMissionMergeCommitProbe,
   isMissionLineageCheckpointNote,
   MISSION_LINEAGE_CHECKPOINT_PREFIX,
   MISSION_LINEAGE_UNDECIDED_CHECKPOINT_PREFIX,
@@ -182,14 +183,22 @@ import {
   type MissionDeferralResult,
 } from './machine';
 import {
+  describeMergeReceiptEvidence,
+  getMissionDeliveryMergeReceiptReader,
+  readMissionDeliveryMergeReceiptsSafe,
+  type MissionDeliveryMergeReceiptReader,
+} from './merge-receipts';
+import {
   decideAssetLandingRelease,
   decideLineageProbeOutcome,
+  decideMergeReceiptFallback,
   describeAssetLandingEvidence,
   describeExternalHomeEvidence,
   describeMergedLineageCommits,
   findMountedMissionTasks,
   findUnsettledMissionTasks,
   isLineageReevaluationThrottled,
+  type LineageProbeOutcome,
   type MissionAssetLandingDeclaration,
   type MissionAssetLandingEvidence,
   type MissionLineageReevaluationCode,
@@ -358,6 +367,17 @@ export interface MissionManagerOptions {
    * 两处都没有 ⇒ 行为与此前完全一致。
    */
   readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
+  /**
+   * 收割回执读口（@since task_1798560256867_5）：血统重评在守门**零证据**（兜底证据门落下）时
+   * 追加查 delivery-merges-audit.jsonl 的 merged 回执 —— 问它要「这条编组名下有哪些任务有回执」。
+   *
+   * why 同步读口：重评是同步命令总线上的判定；账本异步读由读口供给方自己预热缓存
+   *   （网关工具层在读状态前刷新），core 不读盘。
+   *
+   * 缺省 = 问模块级登记处（网关工具层注入，见 merge-receipts.ts）；两处都没有 ⇒ 回执证据源
+   * 整路缺席，重评判定与此前逐字一致（fail closed）。
+   */
+  readonly deliveryMergeReceiptReader?: MissionDeliveryMergeReceiptReader;
   /**
    * 收尾台账端口（@since task_1797631872009_1）：终态迁移（done / cancelled）落地时经写口上报
    * 一条收尾记录 —— 聚合关单门据此放行**已被名册挤出**的子任务（missions 数组上限 100）。
@@ -813,6 +833,8 @@ class Manager implements MissionManager {
   private readonly onRejection?: CommandRejectionPort;
   private readonly completionGuard?: MissionCompletionGuard;
   private readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
+  /** 收割回执读口（构造参数优先，缺省问 ./merge-receipts.ts 的登记处；都没有 = 回执证据源缺席）。 */
+  private readonly deliveryMergeReceiptReader?: MissionDeliveryMergeReceiptReader;
   private readonly settlementLedger?: MissionSettlementLedgerPort;
   private readonly wipLimitReader?: MissionWipLimitReader | null;
   /** 管线容量上限读口（构造参数优先，缺省问 ./mission-pipeline.ts 的登记处；都没有 = 休眠）。 */
@@ -848,6 +870,7 @@ class Manager implements MissionManager {
     this.onRejection = options.onRejection;
     this.completionGuard = options.completionGuard;
     this.deliveryLineageGuard = options.deliveryLineageGuard;
+    this.deliveryMergeReceiptReader = options.deliveryMergeReceiptReader;
     this.settlementLedger = options.settlementLedger;
     this.wipLimitReader = options.wipLimitReader !== undefined
       ? options.wipLimitReader
@@ -1720,7 +1743,12 @@ class Manager implements MissionManager {
    *      需求门另外问一次关单守门端口（同一道门，fail closed），人工评审看 manualReviewReason；
    *   ⑤ 探针：重新问一遍血统守门 —— 越线（still-off-master）或判不了（probe-unknown）
    *      一律**维持待复核**（不猜、不误关）；「全过」但**零并回证据**（onMaster 空且无外部归宿）
-   *      同样维持待复核（no-auditable-merge-evidence，@since task_1798213226396_23：判不了 ≠ 判过）。
+   *      同样维持待复核（no-auditable-merge-evidence，@since task_1798213226396_23：判不了 ≠ 判过）；
+   *   ⑤′ **收割回执兜底**（@since task_1798560256867_5）：零并回证据那一刻**追加**查
+   *      delivery-merges-audit.jsonl 的 merged 回执（守门证据来自服务侧内存台账，进程重启即失忆；
+   *      任务离开世界态后连挂载记录都点名不出 —— 真机四连 m11/m15/m19/m22 就是这个形状）——
+   *      回执的合并提交经复核探针判图可达 ⇒ 算并回证据，关单；回执也没有 / 证不了 ⇒ 维持
+   *      no-auditable-merge-evidence（判据单源 decideMergeReceiptFallback）。
    *
    * 判定口径（哪一道门挡、给哪个结局码）全在 ./reevaluation 的**判据表**里（纯函数）——
    *   本方法只做三件事：取事实、跑动作、留痕。
@@ -1824,7 +1852,12 @@ class Manager implements MissionManager {
     const verdict = judged.verdict;
     // 探针结论 → 终局（判据表里的纯函数）：越线 / 判不了 ⇒ 维持待复核（不猜、不误关）；
     //   没有守门（verdict 为 null）同样落在判据表里 —— 判不了就不判。
-    const outcome = decideLineageProbeOutcome(verdict, judged.landings);
+    //   零并回证据（兜底证据门）⇒ 追加查收割回执（@since task_1798560256867_5）：守门证据重启即失忆，
+    //   账本回执跨重启活着 —— 读口与复核探针只在那一刻才问（已有守门证据的单不多付一次 IO / git）。
+    const outcome = this.applyMergeReceiptFallback(
+      current.id,
+      decideLineageProbeOutcome(verdict, judged.landings)
+    );
     if (!outcome.closable) {
       return done(outcome.code, false, true, outcome.detail);
     }
@@ -1837,6 +1870,9 @@ class Manager implements MissionManager {
     const merged = describeMergedLineageCommits(outcome.mergedCommits);
     const homes = describeExternalHomeEvidence(outcome.externalHomes);
     const assets = describeAssetLandingEvidence(outcome.assetLandings);
+    // 收割回执证据（@since task_1798560256867_5）：「任务 id ↔ 并回提交」逐条点名 —— 锚点是账本记的
+    //   合并提交（复核探针已判它是基线祖先 ⇒ 事后 `git merge-base --is-ancestor` 可复算）。
+    const receipts = describeMergeReceiptEvidence(outcome.mergeReceipts);
     // 判据口径写进留痕：素材侧按登记放行时，说清「双落点」的两半（素材侧 + 主仓侧）——
     //   只写一句「复核通过」查不出这次放行到底靠哪一半（审计要能一眼分清）。
     const basis = assets.length > 0
@@ -1845,16 +1881,21 @@ class Manager implements MissionManager {
         : '无待并回的主仓代码改动（战报按既有纯报告豁免口径处理）'}`
       : homes.length > 0
         ? `外部归宿：${homes}`
-        : '已并回 master 血统';
+        : receipts.length > 0
+          ? '守门零证据，按收割回执放行（delivery-merges-audit 台账 + 合并提交基线图可达双证）'
+          : '已并回 master 血统';
     this.checkpointMission(
       missionId,
       `血统重评自动关单（触发时机：${trigger}）：交付血统复核通过（${basis}）` +
         (merged.length > 0 ? `（${merged}）` : '') +
+        (receipts.length > 0 ? `（${receipts}）` : '') +
         '，推进 awaiting_review → done'
     );
     const closed = this.completeMission(missionId);
     if (closed?.phase === 'done') {
-      return done('auto-closed', true, true, '血统重评通过，已受控关单（awaiting_review → done）');
+      // detail 带上放行依据（@since task_1798560256867_5）：读面回执 lineage_reevaluation.detail
+      //   据此能看出「这次是靠守门证据还是靠收割回执关的」—— 不让调用方去翻检查点才知道。
+      return done('auto-closed', true, true, outcome.detail);
     }
     // 关单那一刻被守门拒了（相位没变）—— 追一条纠正留痕（此时仍是非终态，检查点写得上去）。
     this.checkpointMission(
@@ -1862,6 +1903,25 @@ class Manager implements MissionManager {
       `血统重评未能自动关单（触发时机：${trigger}）：关单被守门拒绝，相位仍为 awaiting_review`
     );
     return done('close-rejected', false, true, '关单被守门拒绝（相位原样不动）');
+  }
+
+  /**
+   * **收割回执兜底**的取事实 + 判定（@since task_1798560256867_5）—— 只在兜底证据门落下
+   * （守门零证据）那一刻问读口与复核探针；其它结局码原样返回（不多付一次 IO / git）。
+   *
+   * 判据单源 = ./reevaluation 的 decideMergeReceiptFallback（纯函数）；本方法只做两件事：
+   *   取事实（读口：构造参数优先、缺省问 ./merge-receipts 的登记处；探针：./lineage 的合并提交
+   *   复核探针登记处，与 supersede 放行道同一台）+ 执行动作（把判定的结局交给调用方）。
+   * 读口抛错按「读不到账」处理（readMissionDeliveryMergeReceiptsSafe，fail closed）。
+   */
+  private applyMergeReceiptFallback(missionId: string, outcome: LineageProbeOutcome): LineageProbeOutcome {
+    if (outcome.code !== 'no-auditable-merge-evidence') return outcome;
+    const reader = this.deliveryMergeReceiptReader ?? getMissionDeliveryMergeReceiptReader();
+    return decideMergeReceiptFallback({
+      outcome,
+      receipts: reader ? readMissionDeliveryMergeReceiptsSafe(reader, missionId) : null,
+      probe: getMissionMergeCommitProbe(),
+    });
   }
 
   /**

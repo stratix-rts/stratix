@@ -15,6 +15,7 @@ export * from './failed-delivery-envelope';
 export * from './lineage';
 export * from './machine';
 export * from './manager';
+export * from './merge-receipts';
 export * from './mission-pipeline';
 export * from './queue';
 export * from './reevaluation';
