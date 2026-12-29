@@ -183,9 +183,13 @@ describe('组合根接线：需求门（mission_1796617749310_16 R2）', () => {
     const store = createStore({ missions: [{ ...GATED_MISSION }] });
     const gates = makeGates();
     gates.register({ missionId: GATED_MISSION.id, kind: 'requirement-clarify' });
+    // 落盘面隔离（@since task_1798560149141_1）：执行环的熔断持久化等缺省真盘口
+    //   （dataDir 缺省 = 机器真实数据目录）钉进本用例临时目录。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-requirement-gate-exec-'));
     const service = createStratixService({
       store,
-      taskExecution: { createTransport: deliveryTransport(CLARIFY_WITH_QUESTIONS) },
+      // 落盘面隔离（@since task_1798560149141_1）：执行环缺省真盘口钉进本用例临时目录。
+      taskExecution: { createTransport: deliveryTransport(CLARIFY_WITH_QUESTIONS), dataDir: dir },
       requirementGates: gates,
     });
     const characterId = addWorker(store, service);
@@ -209,6 +213,7 @@ describe('组合根接线：需求门（mission_1796617749310_16 R2）', () => {
       expect(lastNoteOf(store)).toMatch(/^\[需求门·G0 待答\] 「a1：回答之后由谁重新交澄清单？（问 owner）」$/);
     } finally {
       service.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

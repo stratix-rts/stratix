@@ -828,6 +828,9 @@ describe('失联探测集成（真执行环 + 直投断言）', () => {
 
   it('任务钉在半路 ⇒ sweep 直投 sink 收到结构化事件；store.notices 零新增（不走 pushNotice / 排队）', async () => {
     const store = createStore();
+    // 落盘面隔离（@since task_1798560149141_1）：执行环的熔断持久化等缺省真盘口
+    //   （dataDir 缺省 = 机器真实数据目录）钉进本用例临时目录。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-dispatch-exec-'));
     const sink = makeSink();
     // 时钟起点用真实 epoch：集成里任务的 startedAt / 会话 lastEventAt 都是 Date.now() 口径，
     //   探测判据吃的是「detectedAt - lastActivityAt」—— 两个钟必须同源才可比。
@@ -854,7 +857,8 @@ describe('失联探测集成（真执行环 + 直投断言）', () => {
 
     const service = createStratixService({
       store,
-      taskExecution: { createTransport: factory },
+      // 落盘面隔离（@since task_1798560149141_1）：执行环缺省真盘口钉进本用例临时目录。
+      taskExecution: { createTransport: factory, dataDir: dir },
     });
     const created = service.character.createCharacter({
       name: '贝塔',
@@ -911,6 +915,7 @@ describe('失联探测集成（真执行环 + 直投断言）', () => {
       '任务收尾'
     );
     void service;
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
 

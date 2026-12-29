@@ -81,7 +81,12 @@ describe('service 组合根的会话域接线（task_093）', () => {
   });
 
   function boot(options: Parameters<typeof createStratixService>[0] = {}): StratixService {
-    const service = createStratixService({ store: createStore(), ...options });
+    // 落盘面隔离（@since task_1798560149141_1）：接了 taskExecution ⇒ 组合根会给执行环接
+    //   缺省的熔断持久化 / 续段 store 等真盘口（task-execution.ts:856 dataDir 缺省走
+    //   resolveRuntimePaths() = 机器真实数据目录）。显式把 dataDir 钉进本套件的临时目录
+    //   ⇒ 套件间零共享；没接 taskExecution 的 boot 不碰执行环，保持零变化。
+    const taskExecution = options.taskExecution && { dataDir: dir, ...options.taskExecution };
+    const service = createStratixService({ store: createStore(), ...options, taskExecution });
     services.push(service);
     return service;
   }

@@ -111,7 +111,10 @@ describe('service 侧 chat 落库接线（A4 收尾 / task_158）', () => {
     const service = createStratixService({
       store: createStore(),
       storage,
+      // 落盘面隔离（@since task_1798560149141_1）：执行环的熔断持久化等缺省真盘口
+      //   （dataDir 缺省 = 机器真实数据目录）钉进本套件临时目录。
       taskExecution: {
+        dataDir: dir,
         createTransport: () => ({
           spawn: (prompt: string): AsyncIterable<TransportEvent> => {
             const run = echoScript(prompt);
