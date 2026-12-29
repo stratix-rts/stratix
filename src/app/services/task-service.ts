@@ -3023,7 +3023,33 @@ export interface MissionReassignPort {
   readonly cancelMission?: (missionId: string) => MissionView | null;
 }
 
+/**
+ * 一次「判死后撤 worker 组」的回执（@since task_1798514396126_81 · 需求①；
+ * 只有事实，没有裁决 —— 不发明新状态）。
+ */
+export interface CgroupVerdictSweepOutcome {
+  /** true = 确认撤掉了（rmdir 成功）；false = 没撤成（原因如实进 reason）。 */
+  readonly removed: boolean;
+  /** 没撤的原因（撤掉了 / 本来就没有组 / 探测不可用 / 非空残留 / IO 失败）。 */
+  readonly reason: string | null;
+}
+
 export interface TaskServiceDeps {
+  /**
+   * **判死后 cgroup 撤组口**（可选窄口，@since task_1798514396126_81 · 需求①）——
+   *   失联 / 空闲判死停掉执行体之后，把这一轮 worker 的**任务专属** cgroup
+   *   （`stratix-worker-<taskId>`；cli-transport/cgroup-limit.ts 的
+   *   wrapTransportWithWorkerCgroupLimit 只在 spawn 生成器的 finally 里撤组 ⇒
+   *   判死那条路（abort ⇒ 杀树）不经过那个 finally ⇒ 组残留）撤掉的口。
+   *
+   * why 是端口而不是 import：组名 / 父组探测住在 cli-transport 的 cgroup-limit.ts
+   *   （fs 实现文件），而本文件在浏览器 client 静态 import 图上（文件头铁律①：
+   *   不把 fs / child_process 拖进渲染 bundle）—— 静态 import 会被 vite 跟随。
+   *   缺省实现经惰性动态 import fs（同 loadSpawnSync 先例：装载不到 = 渲染层 ⇒
+   *   如实回「判不了」）；测试注入假件（不碰真 /sys/fs/cgroup）。
+   * 缺省 = 缺省实现；端口给值 = 照用（不另设第二套形状）。
+   */
+  readonly verdictCgroupSweep?: (taskId: string) => Promise<CgroupVerdictSweepOutcome>;
   /**
    * 世界快照读取口（组合根传 worldStore.getState；单测传夹具）。
    * @since v3.23（task_047）类型面增 tasks：出队防御要查任务当前相位（仅 queued 才执行）。
@@ -6207,6 +6233,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   let started = false;
   /** 正在执行的角色集合（并发 1 的执行纪律；core 侧另有状态机兜底）。 */
   const busy = new Set<string>();
+  /**
+   * 判死终态接手账（@since task_1798514396126_81 · 需求①②）—— taskId → 接手时刻。
+   *   终态判死既已定案，连清（cgroup 撤组）与卡槽补拉都只接一次（防外部判死路径的
+   *   重复事件重复接入）。why 有上限：判死不常发，但**不许无限增长**（perf 硬约束，
+   *   同 stopRequests 的纪律）—— 超限淘汰最老的一条（Map 保插入序）。
+   */
+  const verdictSettledTasks = new Map<string, number>();
+  /** 判死接手账条数上限（超限淘汰最老的一条 —— 同 MAX_STOP_RECORDS 的口径）。 */
+  const MAX_VERDICT_SETTLED_RECORDS = 200;
+  /** 需求②的外部判死槽等待上限（毫秒）：只等执行环自己的收尾协程兑现，不拖事件处理。 */
+  const VERDICT_SLOT_BOUNDED_WAIT_MS = 2000;
   /** 归属事务期间锁住出队；运行中的那一条仍由 activeRuns 负责 abort 与现场保存。 */
   const assignmentHolds = new Set<string>();
   interface ActiveTaskRun {
@@ -6548,6 +6585,183 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     busy.delete(characterId);
     // 车道位（@since task_1797483518554_3）：执行位释放 ⇒ 车道位也释放 ⇒ 同车道其它角色可以出队了。
     releaseLaneSlot(characterId);
+  };
+
+  // ==========================================================================
+  // 判死连清：worker cgroup 撤组 + 判死槽补拉（@since task_1798514396126_81）
+  // ==========================================================================
+
+  /** fs 的最小形状（动态装载 fs 时的类型锚点）——与本文件 child_process 先例同款。 */
+  type FsLike = {
+    readonly existsSync: (path: string) => boolean;
+    readonly rmdirSync: (path: string) => void;
+    readonly readFileSync: (path: string, encoding: 'utf8') => string;
+  };
+
+  let cachedFs: FsLike | null = null;
+  let fsLoading = false;
+
+  /**
+   * 动态装载 fs（@since task_1798514396126_81 · 需求①）。
+   *
+   * why 动态装载：本文件进渲染 bundle（main-entry.ts 引它）⇒ 静态 import fs 会把
+   *   Node builtin 拖进渲染产物（文件头铁律①，与 loadSpawnSync 同一条纪律）。
+   *   装载不到（渲染层）⇒ 撤组口恒回「判不了」⇒ 判死照旧、组残留如实留痕（不误删）。
+   */
+  const loadFs = async (): Promise<FsLike | null> => {
+    if (cachedFs || fsLoading) return cachedFs;
+    fsLoading = true;
+    try {
+      const nodeModule = 'fs';
+      const loaded = (await import(/* @vite-ignore */ nodeModule)) as Partial<FsLike>;
+      cachedFs =
+        typeof loaded.existsSync === 'function' &&
+        typeof loaded.rmdirSync === 'function' &&
+        typeof loaded.readFileSync === 'function'
+          ? (loaded as FsLike)
+          : null;
+    } catch {
+      cachedFs = null;
+    } finally {
+      fsLoading = false;
+    }
+    return cachedFs;
+  };
+
+  /** cgroup v2 挂载根（与 cli-transport/cgroup-limit.ts 的 CGROUP_ROOT_DEFAULT 同值；不 import fs 实现文件）。 */
+  const CGROUP_ROOT = '/sys/fs/cgroup';
+  /** worker 组名前缀（同 cgroup-limit.ts 的 WORKER_CGROUP_PREFIX：createWorkerCgroup 兜底加的前缀）。 */
+  const WORKER_CGROUP_PREFIX = 'stratix-worker-';
+  /** 判死撤组留痕前缀（复用 [worker-cgroup-limit] 口径 ⇒ 运维一条 grep 能把建组与撤组对上）。 */
+  const CGROUP_LIMIT_TRAIL_PREFIX = '[worker-cgroup-limit]';
+
+  /**
+   * 从 /proc/self/cgroup 读本进程自己的组（`0::/…`；读不到 / 不是 v2 形态 ⇒ null）。
+   * why 要自身组：worker 组的父组是 spawn 时探测出来的「最近合格祖先」—— 本机实测是
+   *   app.slice（gateway 单元组的兄弟）。撤组侧不重新发明那套探测，只在**自身祖先链**
+   *   下找同名组（组建在哪条祖先下，自身组就在哪条链上）。
+   */
+  const ownCgroupPath = (fs: FsLike): string | null => {
+    try {
+      const raw = fs.readFileSync('/proc/self/cgroup', 'utf8');
+      for (const line of raw.split('\n')) {
+        const match = /^0::(.+)$/.exec(line.trim());
+        if (match) return match[1] ?? null;
+      }
+    } catch {
+      // 判不了（非 Linux / proc 不可读）⇒ 如实回 null。
+    }
+    return null;
+  };
+
+  /**
+   * 撤掉这一轮 worker 的任务专属 cgroup（缺省实现；fs 动态装载，装载不到 = 判不了）。
+   *
+   * 口径（安全门逐条）：
+   *   - 只动 `stratix-worker-<taskId>` 这一个**任务专属**组名（前缀即身份，绝不撤别的组）；
+   *   - 只在**自身组的祖先链**下找（/proc/self/cgroup `0::/a/b` ⇒ 依次试 /a/…、/a/b/…）；
+   *   - `rmdir` 只在组**空**时成功 ⇒ 误伤面天然为零（组里还有进程就撤不掉，如实留痕）。
+   */
+  const defaultVerdictCgroupSweep = async (taskId: string): Promise<CgroupVerdictSweepOutcome> => {
+    const fs = await loadFs();
+    if (fs === null) {
+      return { removed: false, reason: 'fs 不可用（渲染层 / 动态装载失败）—— 撤组判不了' };
+    }
+    const sanitized = taskId.replace(/[^A-Za-z0-9_.-]/g, '');
+    if (sanitized.length === 0) {
+      return { removed: false, reason: `任务号清洗后为空（${taskId}）—— 组名判不了` };
+    }
+    const groupName = `${WORKER_CGROUP_PREFIX}${sanitized}`;
+    const own = ownCgroupPath(fs);
+    if (own === null) {
+      return { removed: false, reason: '/proc/self/cgroup 读不出 v2 自身组 —— 父组判不了' };
+    }
+    const segments = own.split('/').filter((segment) => segment.length > 0);
+    for (let end = 1; end <= segments.length; end += 1) {
+      const candidate = `${CGROUP_ROOT}/${segments.slice(0, end).join('/')}/${groupName}`;
+      if (!fs.existsSync(candidate)) continue;
+      try {
+        fs.rmdirSync(candidate);
+        return { removed: true, reason: null };
+      } catch (error) {
+        return {
+          removed: false,
+          reason: `组 ${candidate} 非空残留（rmdir 失败：${describe(error)}）`,
+        };
+      }
+    }
+    return { removed: false, reason: null };
+  };
+
+  /**
+   * 判死后的 cgroup 撤组（需求①的服务侧落地）。
+   *
+   * why 存在：gateway 失联判死 / 空闲零产出判死都只 abort 执行体（杀进程树），
+   *   cli-transport 的撤组只在**spawn 生成器的 finally** 里跑 —— abort 那条路不经过它
+   *   ⇒ `stratix-worker-<taskId>` 组残留。判死既已定案（进程树被杀），这里连组一起清。
+   *
+   * 口径：
+   *   - **判死定案才进来**（只从终态收尾路径调；正常完成不碰 —— 正常路走 spawn finally）；
+   *   - 一任务一次（verdictSettledTasks 去重 + 上限淘汰，防外部判死路径重复接入）；
+   *   - 全旁路：绝不抛、绝不 await 在任务回路上（fire-and-forget，失败只留痕）。
+   */
+  const sweepWorkerCgroupAfterVerdict = (taskId: string): void => {
+    if (verdictSettledTasks.has(taskId)) return;
+    verdictSettledTasks.set(taskId, Date.now());
+    if (verdictSettledTasks.size > MAX_VERDICT_SETTLED_RECORDS) {
+      const oldest = verdictSettledTasks.keys().next();
+      if (!oldest.done) verdictSettledTasks.delete(oldest.value);
+    }
+    const sweep = deps.verdictCgroupSweep ?? defaultVerdictCgroupSweep;
+    void sweep(taskId)
+      .then((outcome) => {
+        if (outcome.removed) {
+          logger(`${CGROUP_LIMIT_TRAIL_PREFIX} verdict-sweep removed 判死撤组完成：${WORKER_CGROUP_PREFIX}${taskId}`);
+        } else if (outcome.reason !== null) {
+          logger(`${CGROUP_LIMIT_TRAIL_PREFIX} verdict-sweep kept 判死撤组未成：${outcome.reason}`);
+        }
+        // reason 为 null 且未移除 = 本来就没有这一轮的组（限额关闭 / 建组失败）—— 静默，不刷屏。
+      })
+      .catch((error: unknown) => {
+        logger(`${CGROUP_LIMIT_TRAIL_PREFIX} verdict-sweep 判死撤组口抛错：${describe(error)}`);
+      });
+  };
+
+  /**
+   * 需求②：外部判死（failTask 直落终态，不经过 runTask 的收尾协程）把执行槽卡死后
+   *   的**补拉**。已受理的 abort 自会杀树；这里只负责把**卡住的槽**放掉：
+   *   有界等待执行环自己的收尾协程兑现（它 finally 自会 releaseBusy + pump，等到了就
+   *   不插手）；等到界 / 现场已不在 ⇒ 兜底 releaseBusy + pump（都幂等，挂单占位照旧尊重）。
+   *
+   * why 有界：task.failed 是同步广播，await 会卡住 mitt 的同帧分发链 —— 只等一个
+   *   宏任务量级（2s），绝不无限等。挂单在先的既有口径（releaseBusy 的闸）逐字不动。
+   */
+  const releaseVerdictSlotAfterFailure = (taskId: string, characterId: string): void => {
+    const active = activeRuns.get(characterId);
+    // 现场不在 / 不是这一单 ⇒ 槽早已按既有路径收尾，不插手（零回退）。
+    if (!active || active.taskId !== taskId) return;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      setTimeout(() => resolve('timeout'), VERDICT_SLOT_BOUNDED_WAIT_MS);
+    });
+    void Promise.race([active.done.then(() => 'done' as const), timeout])
+      .then((outcome) => {
+        if (outcome === 'done') return; // 执行环自己收的尾：releaseBusy + pump 已跑，不重复。
+        if (!busy.has(characterId)) return; // 界内已收尾（其它路径）⇒ 不插手。
+        releaseBusy(characterId);
+        pump(characterId);
+        logger(
+          `[task-service] 判死补拉：任务 ${taskId} 终态但执行槽 ${VERDICT_SLOT_BOUNDED_WAIT_MS}ms 未回收，` +
+            `已兜底释放并续泵（角色 ${characterId}）`
+        );
+      })
+      .catch(() => undefined);
+  };
+
+  /** 需求②终态入口（task.failed 分支调）：去重后接判死连清 + 槽补拉。 */
+  const settleVerdictTerminal = (task: CharacterTask): void => {
+    if (verdictSettledTasks.has(task.id)) return;
+    sweepWorkerCgroupAfterVerdict(task.id);
+    releaseVerdictSlotAfterFailure(task.id, task.characterId);
   };
 
   /**
@@ -11166,6 +11380,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // task-214 契约增补④：失败是一拍 —— **排在拉取式早退之前**（拉取式任务也走同一相位，
         //   早退会让这一拍整段消失：时间线少了终态就查不出「这单怎么没的」）。
         recordTimeline(event.task, 'failed', event.task.endedAt ?? undefined);
+        // —— 判死连清（@since task_1798514396126_81 · 需求①②）——
+        //   why 排在最前：终态既已定案，执行体连清（cgroup 撤组）与卡槽补拉（外部判死路径
+        //   不经过 runTask 的收尾协程 ⇒ busy 永占）都要在这一拍接入；后续的快照 / 结算 /
+        //   早退（挂单 / 拉取式）不影响这两个旁路动作 —— 拉取式判死同样可能留残留组。
+        //   全旁路 + 一任务一次（verdictSettledTasks 去重）；挂单占位的既有口径不破：
+        //   补拉的兜底释放走 releaseBusy（带挂单闸），挂单在场时照旧不释放。
+        settleVerdictTerminal(event.task);
         if (isPullTask(event.task)) {
           settlePullTaskTerminal(event.task);
           return;
