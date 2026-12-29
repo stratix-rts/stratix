@@ -34,6 +34,7 @@ import { ATLAS_MCP_TOOLS } from '@/stratix-gateway/mcp/tools/atlas';
 // 有序管线三件（task_1798220727984_47）：副驾白名单源含 PIPELINE_MCP_TOOLS，
 //   known 集合也得拼第三源，否则 R1 白名单三件会被误判「未注册」。
 import { PIPELINE_MCP_TOOLS } from '@/stratix-gateway/mcp/tools/pipeline';
+import { MISSION_ARCHIVE_MCP_TOOLS } from '@/stratix-gateway/mcp/tools/mission-archive';
 import type { McpHost } from '@/stratix-gateway/mcp/types';
 // WorldState 属契约包（@stratix/contracts）—— src/core/types.ts 是老兼容面，不持这个类型。
 import type { WorldState } from '@stratix/contracts';
@@ -142,6 +143,9 @@ describe('MCP 面契约', () => {
       ...DEFAULT_MCP_TOOLS.map((tool) => tool.name),
       ...ATLAS_MCP_TOOLS.map((tool) => tool.name),
       ...PIPELINE_MCP_TOOLS.map((tool) => tool.name),
+      // 名册归档查询面一件（task_1798562255951_13 进副驾白名单，MCP-SPEC §2.92 / v1.112）：
+      //   白名单在册判据的已知源清单要随副驾 specs 源同步扩 —— 漏了会把合法上架误报成「未注册」。
+      ...MISSION_ARCHIVE_MCP_TOOLS.map((tool) => tool.name),
     ]);
     const notRegistered = ATLAS_COPILOT_MCP_TOOL_NAMES.filter((name) => !known.has(name));
     expect(notRegistered).toEqual([]);
