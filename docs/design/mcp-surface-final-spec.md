@@ -249,6 +249,16 @@ stratix serve start|stop|status|logs
 - **12 个** REST 内部化：label_define、eval_confirm、delivery 内部结算、审计 ledger 写面等（Agent 不需要）；
 - 净结果：**87 旧工具 → 18 MCP 编排域工具 + CLI 自举层**；零功能删除（camera 归位 world 侧，非删除）。
 
+> **逐条映射表（唯一事实源 · S5 落地）**：`src/stratix-gateway/mcp/legacy-tool-mapping.ts`（87 行，逐件登记四类处置与新路径）。
+> 门禁与派生产物全部由它派生：
+> ① `npx tsx scripts/design/mcp-surface-derive.ts --check`（映射表 ↔ 代码逐条核对 + 已发布面比对，差异即红）；
+> ② 87 条对账用例 `src/stratix-gateway/mcp/__tests__/legacy-tool-reconciliation.test.ts`（工具名映射 / 参数面等价 / 返回信封等价三类断言）；
+> ③ 派生产物 `reports/mcp-surface/`（矩阵产物 + 对账台账）。
+>
+> 上面的 52 / 14 / 9 / 12 是**落地前的计划数**；落地实况（域工具化 S2a/S2b/S2c 的收编面比计划宽、
+> worker 动词大半同时留在编排面）由映射表按代码现算派生，实况口径见
+> `reports/mcp-surface/legacy-tool-reconciliation.md` —— 计划数与实况数的差异在战报里逐条对账。
+
 ## 6. 新增能力优先级（访谈 52 条合成）
 
 | 级 | 能力 | 来源（跨模型共识） |

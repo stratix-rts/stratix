@@ -34,11 +34,39 @@
  * 用法：node scripts/design/compat-matrix-check.mjs   （退出 0 = 文档与代码一致）
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/**
+ * 派生事实：跑映射表派生脚本（scripts/design/mcp-surface-derive.ts --json），
+ *   把「MCP-TOOL-MATRIX 矩阵产物 / 旧 87 件映射表 ↔ 代码逐条核对 / 件数口径」一次取回来。
+ *
+ * why 本门禁要消费它（@since task_1798494506110_16 · 设计 §8 S5）：
+ *   门禁的**期望值**不该是手抄清单（手抄 = 必然漂移），而该是「映射表 + 注册表事实」的派生产物。
+ *   本文件自己那套静态解析保留（它是**另一条独立实现** —— 两边算出同一个数才认），
+ *   派生脚本负责「映射表 ↔ 代码」那条新维度。
+ *
+ * 派生脚本跑不起来 ⇒ 直接判红（门禁不许静默跳过 —— 跳过 = 假装绿）。
+ */
+function loadDerivedFacts() {
+  const script = path.join(REPO_ROOT, 'scripts', 'design', 'mcp-surface-derive.ts');
+  try {
+    const out = execFileSync(process.execPath, ['--import', 'tsx', script, '--json'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return JSON.parse(out);
+  } catch (error) {
+    const detail = error && error.stderr ? String(error.stderr).trim() : String(error);
+    fail(`派生脚本跑不起来（scripts/design/mcp-surface-derive.ts --json）：${detail.split('\n').slice(-3).join(' / ')}`);
+    return null;
+  }
+}
 
 const problems = [];
 const warns = [];
@@ -822,6 +850,57 @@ if (mcpVersion && pkgVersion && mcpVersion !== pkgVersion) {
 }
 
 // ---------------------------------------------------------------------------
+// 10. 映射表派生面对账（@since task_1798494506110_16 · 设计 §8 S5「门禁重写：
+//    MCP-TOOL-MATRIX / compat 由映射表派生」）
+//
+//    本节把门禁的期望值从「手抄清单」换成「映射表 + 注册表事实」的派生产物：
+//      ① 跑派生脚本（scripts/design/mcp-surface-derive.ts --json）取派生产物；
+//      ② 映射表 ↔ 代码逐条核对零问题（87 件旧工具的新路径必须与代码一致）；
+//      ③ 已发布面（docs/MCP-SPEC.md 的 MCP-TOOL-MATRIX 块）逐行等于派生产物；
+//      ④ 本文件自己的静态解析与派生脚本**两个独立实现**必须算出同一个数。
+//
+//    why ④ 要交叉验：本文件的静态解析是「从源码文本数出来的」，派生脚本是「从注册表跑出来的」
+//      —— 两条独立路径同数才认；一边漂了另一边没漂会当场暴露（而不是等下一个批次才发现）。
+// ---------------------------------------------------------------------------
+const derived = loadDerivedFacts();
+if (derived !== null) {
+  // ② 映射表 ↔ 代码逐条核对
+  for (const problem of derived.problems ?? []) {
+    fail(`映射表派生核对：${problem}`);
+  }
+  // ③ 已发布矩阵块逐行等于派生产物
+  const derivedBlock = (derived.matrixBlock ?? '').split('\n').filter((line) => line.trim() !== '');
+  const publishedBlock = (specSrc.match(/<!-- MCP-TOOL-MATRIX:START -->([\s\S]*?)<!-- MCP-TOOL-MATRIX:END -->/) ?? ['', ''])[1]
+    .split('\n')
+    .filter((line) => line.trim() !== '');
+  if (derivedBlock.length === 0) {
+    fail('派生脚本没吐出矩阵产物（matrixBlock 为空）');
+  } else if (publishedBlock.join('\n') !== derivedBlock.join('\n')) {
+    fail(
+      `MCP-TOOL-MATRIX 矩阵块与派生产物不一致：已发布 ${publishedBlock.length} 行 / 派生 ${derivedBlock.length} 行` +
+        '（重跑 npx tsx scripts/design/mcp-surface-derive.ts --write 回填）',
+    );
+  }
+  // ④ 两条独立实现交叉验
+  if (registryCount !== null && registryCount !== derived.mainFace) {
+    fail(`主面件数：静态解析=${registryCount}，派生=${derived.mainFace}（两条独立实现不同数）`);
+  }
+  if (copilotCount !== null && copilotCount !== derived.copilotFace) {
+    fail(`副驾面件数：静态解析=${copilotCount}，派生=${derived.copilotFace}（两条独立实现不同数）`);
+  }
+  if (workerCount !== null && workerCount !== derived.workerFace) {
+    fail(`worker 面件数：静态解析=${workerCount}，派生=${derived.workerFace}（两条独立实现不同数）`);
+  }
+  // 旧 87 件对账用例的件数口径
+  if (derived.cases?.length !== 87) {
+    fail(`旧工具对账用例件数=${derived.cases?.length}，应为 87（映射表行数）`);
+  }
+  if (derived.legacyTools !== 87) {
+    fail(`派生事实里的旧工具件数=${derived.legacyTools}，应为 87`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 for (const w of warns) console.log(`WARN: ${w}`);
@@ -836,5 +915,9 @@ console.log(
   `MCP 协议版本 ${mcpProtocolVersion} / 工具件数 ${registryCount} / worker 白名单 ${workerCount} 件 ` +
   `↔ docs/MCP-SPEC.md 公布一致；` +
   `四道公布面守卫：副驾面 ${copilotCount} 件（展开后）↔ MCP-SPEC §2.0.3/§5.6 与本文 §1 三视图、` +
-  `包版本 ${pkgVersion} ↔ 本文 §1、MCP_SERVER_VERSION ${mcpVersion} ↔ 包版本、协议版本暴露面 = initialize 回执。`
+  `包版本 ${pkgVersion} ↔ 本文 §1、MCP_SERVER_VERSION ${mcpVersion} ↔ 包版本、协议版本暴露面 = initialize 回执。` +
+  (derived !== null
+    ? `映射表派生面对账：旧 87 件 ↔ 代码逐条核对零问题、MCP-TOOL-MATRIX 矩阵块 = 派生产物、` +
+      `静态解析与派生脚本两条独立实现同数（主面 ${derived.mainFace} / 副驾面 ${derived.copilotFace} / worker 面 ${derived.workerFace}）。`
+    : '（映射表派生面对账：派生脚本跑不起来 ⇒ 已判红）')
 );
