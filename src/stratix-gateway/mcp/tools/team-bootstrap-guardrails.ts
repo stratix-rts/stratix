@@ -138,6 +138,34 @@ export function renderTeamBootstrapGuardrailHumanLine(contract: TeamBootstrapGua
     + `审批 ${contract.approval.decidedBy}（${contract.approval.checkpoints.join(' / ')} 三点必须拍板）—— ${contract.approval.escalation}。`;
 }
 
+/** 审计干跑视图（回执用，**永不落盘**）：干跑旗标 + 本来会落盘的那一块 + 人话行。 */
+export interface TeamBootstrapGuardrailsAuditView {
+  /** 恒 true —— 读到这枚旗标就是「这次装配零残留」的形状标记。 */
+  readonly dryRun: true;
+  /** 本来会随编组任务落进 brief 的落盘块（与真建路径逐字同一份，渲染自同一份合同）。 */
+  readonly block: string;
+  /** 本来会记的那条人话摘要，前缀「审计干跑」标明未装配。 */
+  readonly humanLine: string;
+}
+
+/**
+ * 同一份自循环护栏合同的**审计干跑视图**（task_1798519307408_92）。
+ *
+ * why 只是再渲染一遍而不落盘：探针 / 审计调用要能核对「护栏**本来会**装配成什么样」，
+ *   又不能在共享实例留下任何痕迹 —— 于是落盘块照常渲染（与真建路径逐字同一份，单一事实源不变），
+ *   外层加一枚 `dryRun: true`、人话行前缀「审计干跑」，整份视图只进干跑回执。
+ * 纯翻译：零 IO、零 core 依赖；真建路径的落盘形状一个字不变（v1 标记 + JSON，无旗标）。
+ */
+export function teamBootstrapGuardrailsAuditView(
+  contract: TeamBootstrapGuardrails,
+): TeamBootstrapGuardrailsAuditView {
+  return {
+    dryRun: true,
+    block: renderTeamBootstrapGuardrailBlock(contract),
+    humanLine: `审计干跑（零残留，护栏未装配）：${renderTeamBootstrapGuardrailHumanLine(contract)}`,
+  };
+}
+
 /** 合同落盘块的形状校验（解析出来的东西必须是合同 —— 坏形状当没读到）。 */
 function inspectContract(raw: unknown): TeamBootstrapGuardrails | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;

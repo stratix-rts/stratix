@@ -74,6 +74,7 @@ import {
   defaultTeamBootstrapGuardrails,
   renderTeamBootstrapGuardrailBlock,
   renderTeamBootstrapGuardrailHumanLine,
+  teamBootstrapGuardrailsAuditView,
   type TeamBootstrapGuardrails,
 } from './team-bootstrap-guardrails';
 
@@ -851,6 +852,9 @@ export const teamBootstrapTool: ToolSpec = {
     '默认不等人类；没有活跃 driver 才升级给人）—— approval_by 只能与当前活跃 driver 一致。',
     '建队过程**逐步记进编组任务的检查点事件流**（建档 / 派工 / 护栏 / 开工）⇒ 看板可回放。',
     'confirm 缺省 **true** = 直接落盘；confirm=false = 零写（只回计划）。',
+    'audit=true（审计干跑）：队形解析 / 前置守门 / 计划装配照常跑，但**不落盘** —— 不建编组任务 / 角色 /',
+    '护栏装配，不进名册、不占在制，幂等台账不消耗；回执带 dry_run: true 标记（形状与 confirm=false 的',
+    '计划面同一张计划）。探针 / 审计调用在共享实例上的**零残留**形态 —— 缺省 false 照旧真建，不做自动探测。',
     '硬前置（与界面向导同一套守门）：本项目要有**活跃 driver**（确认者）与**非空名册**。',
     '幂等：同一个 idempotencyKey 重复调用回放首次回执（不再建第二支队）；台账有界（32 条 FIFO）。',
     '台账在**进程内**（网关重启即清空）：重启后同键会再建一队 —— 名册里会出现「…工人一」这种后缀名。',
@@ -899,6 +903,14 @@ export const teamBootstrapTool: ToolSpec = {
         default: true,
         description: '是否落盘。缺省 true = 直接建队；false = 零写（只回计划）。',
       },
+      audit: {
+        type: 'boolean',
+        default: false,
+        description:
+          '审计干跑开关（选填，缺省 false = 正常建队）。true：队形解析 / 前置守门 / 计划装配照常跑，'
+          + '但**不落盘** —— 不建编组任务 / 角色 / 护栏装配，不进名册、不占在制，回执带 dry_run: true 标记；'
+          + '幂等台账不消耗。探针 / 审计调用用这一档保证零残留。',
+      },
       instanceId: {
         type: 'string',
         maxLength: 200,
@@ -915,7 +927,7 @@ export const teamBootstrapTool: ToolSpec = {
   },
   errors: ['invalid_arguments', 'driver_not_active', 'internal_error'],
   readOnly: false,
-  argumentContract: 'goal 必填（≤ 200 码点，一句人话）；template / worker_count / timeout_ms / budget_tokens / approval_by / confirm / instance_id / idempotency_key 选填。',
+  argumentContract: 'goal 必填（≤ 200 码点，一句人话）；template / worker_count / timeout_ms / budget_tokens / approval_by / confirm / audit / instance_id / idempotency_key 选填。',
   handler: async (args, host) => {
     // —— 入参（形状与范围）——
     const goal = requireString(args, 'goal');
@@ -927,6 +939,7 @@ export const teamBootstrapTool: ToolSpec = {
       budgetTokens: optionalInteger(args, 'budgetTokens', { min: 1000, max: 100_000_000 }),
       approvalBy: optionalString(args, 'approvalBy'),
       confirm: optionalBoolean(args, 'confirm', true),
+      audit: optionalBoolean(args, 'audit', false),
       instanceId: optionalString(args, 'instanceId') ?? DEFAULT_INSTANCE_ID,
       idempotencyKey: optionalString(args, 'idempotencyKey'),
     });
@@ -956,6 +969,12 @@ export interface TeamBootstrapRunInput {
   readonly confirm: boolean;
   readonly instanceId: string;
   readonly idempotencyKey?: string;
+  /**
+   * 审计干跑（task_1798519307408_92）：true ⇒ 形照常做（队形解析 / 前置守门 / 计划装配照常跑），
+   * 但**不落盘** —— 不立编组任务 / 不建档 / 不派工 / 不接单 / 不记检查点 / 不进幂等台账，
+   * 回执带 `dry_run: true` 标记。缺省 false = 既有口径（默认行为一个字不变）。
+   */
+  readonly audit?: boolean;
   /** 向导注入的行业模板（本件单独调用 = undefined）。 */
   readonly domain?: TeamBootstrapDomain;
 }
@@ -1010,8 +1029,8 @@ export async function runTeamBootstrap(host: McpHost, input: TeamBootstrapRunInp
     });
   }
 
-  // —— 幂等回放（写面才消耗台账；计划面不消耗）——
-  if (confirm && idempotencyKey !== undefined) {
+  // —— 幂等回放（写面才消耗台账；计划面不消耗；audit 干跑不读台账 —— 探针不吃真建回执）——
+  if (confirm && input.audit !== true && idempotencyKey !== undefined) {
     const replay = idempotencyRecords.get(idempotencyKey);
     if (replay) {
       return { data: { ...replay, idempotent_replay: true }, replayed: true };
@@ -1070,6 +1089,31 @@ export async function runTeamBootstrap(host: McpHost, input: TeamBootstrapRunInp
     );
   }
 
+  // —— 审计干跑面（task_1798519307408_92）：形照常做，写面零命令 ——
+  // 放在零写 / 写面分支**之前**：audit=true 时回执恒带 dry_run 旗标（confirm 同传 true/false 都不影响
+  // 零写结果）。与 confirm=false 的零写计划面同一条出口、同一张计划，只多一枚旗标与一句干跑 next；
+  // 不消耗幂等台账（台账只记真建队）。同一句入参，audit 与真建的计划装配结果逐字一致 ——
+  // 战报的对照面（audit 开 vs 关）要的就是这个可比性。
+  if (input.audit === true) {
+    const guardrailsAudit = teamBootstrapGuardrailsAuditView(plan.guardrails);
+    return {
+      data: {
+        ...planData(plan),
+        dry_run: true,
+        guardrails_audit: {
+          dry_run: guardrailsAudit.dryRun,
+          block: guardrailsAudit.block,
+          human_line: guardrailsAudit.humanLine,
+        },
+        next: {
+          tool: 'stratix_team_bootstrap',
+          args: { goal: plan.goal, confirm: true },
+          hint: 'audit 干跑回执：这是将要建出的队形（零残留）—— 去掉 audit 参数重发同一句 goal_text 才会真建',
+        },
+      },
+      replayed: false,
+    };
+  }
   // —— 零写面 / 写面 ——
   if (!confirm) {
     return { data: planData(plan), replayed: false };
