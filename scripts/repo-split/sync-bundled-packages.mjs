@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 文件职责：把仓内包（file: 依赖 ∧ bundleDependencies 收录的那些）以**真实目录副本**
- * （vendored copy）形态同步进根 `node_modules/@stratix/*`。
+ * 文件职责：把仓内包（file: 依赖 ∧ bundleDependencies 收录的那些，以及它们的仓内运行依赖）
+ * 以**真实目录副本**（vendored copy）形态同步进根 `node_modules/`。
  *
  * 背景（task_1798137952658_4，0.1.3 R3）：
  *   npm 发布 B 方案（root `bundleDependencies` + file: 依赖）产物级核对全绿，但消费端
@@ -44,13 +44,32 @@ const manifestRoot = path.resolve(argValue('--manifest-root', scriptRoot));
 const jsonOut = args.includes('--json');
 const notes = [];
 
-/* 内嵌名单 = 根 manifest 的 file: 依赖 ∧ bundleDependencies 收录（名单与核对器同源推导，不硬编码） */
+/* 内嵌名单 = 根 manifest 的 file: 依赖 ∧ bundleDependencies 收录，再沿仓内运行依赖补齐闭包。 */
 const pkg = JSON.parse(fs.readFileSync(path.join(manifestRoot, 'package.json'), 'utf8'));
 const fileDeps = Object.entries(pkg.dependencies ?? {})
   .filter(([, spec]) => String(spec).startsWith('file:'))
   .map(([name, spec]) => ({ name, sourceDir: path.resolve(manifestRoot, String(spec).slice('file:'.length)) }));
 const bundleList = Array.isArray(pkg.bundleDependencies) ? pkg.bundleDependencies : [];
 const targets = fileDeps.filter((dep) => bundleList.includes(dep.name));
+const packagesDir = path.join(manifestRoot, 'packages');
+const localPackages = new Map();
+if (fs.existsSync(packagesDir)) {
+  for (const entry of fs.readdirSync(packagesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const sourceDir = path.join(packagesDir, entry.name);
+    const manifestPath = path.join(sourceDir, 'package.json');
+    if (!fs.existsSync(manifestPath)) continue;
+    const local = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    localPackages.set(local.name, { name: local.name, sourceDir });
+  }
+}
+for (let index = 0; index < targets.length; index += 1) {
+  const sourceManifest = JSON.parse(fs.readFileSync(path.join(targets[index].sourceDir, 'package.json'), 'utf8'));
+  for (const name of Object.keys(sourceManifest.dependencies ?? {})) {
+    const local = localPackages.get(name);
+    if (local && !targets.some((target) => target.name === name)) targets.push(local);
+  }
+}
 
 /** 与仓内包自身 files 白名单同口径：副本内不允许 *.map / __tests__（第二道防线，pack 侧还有第一道）。 */
 function isExcluded(relative) {
@@ -109,7 +128,7 @@ for (const dep of targets) {
     continue;
   }
 
-  /* dev 符号链接形态探测：node_modules 或 @stratix 祖先是符号链接 ⇒ 开发解析面，不动共享面 */
+  /* dev 符号链接形态探测：node_modules 或包作用域祖先是符号链接 ⇒ 开发解析面，不动共享面 */
   const nodeModules = path.join(manifestRoot, 'node_modules');
   const scopeDir = path.dirname(targetDir);
   const ancestorSymlink = (() => {
@@ -152,11 +171,15 @@ for (const dep of targets) {
     fs.rmSync(staging, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(staging), { recursive: true });
     fs.mkdirSync(staging, { recursive: true });
-    fs.copyFileSync(path.join(sourceDir, 'package.json'), path.join(staging, 'package.json'));
+    for (const file of ['package.json', 'README.md', 'LICENSE']) {
+      const source = path.join(sourceDir, file);
+      if (!fs.existsSync(source)) continue;
+      fs.copyFileSync(source, path.join(staging, file));
+      entry.files += 1;
+    }
     if (fs.existsSync(path.join(sourceDir, 'dist'))) {
       entry.files += copyTree(path.join(sourceDir, 'dist'), path.join(staging, 'dist'));
     }
-    entry.files += 1; /* package.json */
     fs.rmSync(targetDir, { recursive: true, force: true });
     fs.renameSync(staging, targetDir);
   } catch (error) {

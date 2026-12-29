@@ -6,9 +6,9 @@
  * 输出：读 / 追加 helper。
  * 禁止事项：见 append-only-ledger.ts（只追加 / 500 行滚动 / 写失败如实抛）。
  *
- * 写入方（具名消费者）：worker 自举层的 `stratix progress <text>`（设计 §3 / §4.1，CLI 面 S4 落地）——
- *   本单只交付**读面 + 台账件**：worker 永不接触 MCP（§3 铁律），所以写入不经工具面，由 S4 的 CLI 直接调
- *   `appendTaskProgress`；S4 落地前这段台账为空，`task.log` 如实回计数 0，不编造进度。
+ * 写入方（具名消费者）：worker 自举层的 `stratix progress <text>`（设计 §3 / §4.1）——
+ *   worker 永不接触 MCP（§3 铁律），所以写入不经工具面；`service/work-routes.ts` 的
+ *   `/api/work/progress` 复用 heartbeat handler 后调 `appendTaskProgress`，`task.log` 从同一份台账读回。
  *
  * @since task_1798466215231_11（S3 T2）。
  */

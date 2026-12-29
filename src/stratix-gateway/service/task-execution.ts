@@ -536,10 +536,32 @@ export function createNodeCliTransportFactory(
     //   由它判死并把这一轮落 failed（死因分类 process_died），走既有失败收尾
     //   （角色立即空闲 / WIP 名额当场归还 / 排队任务可接力）。
     //   健康路径逐字不变（事件流原样上送）；判不了（没绑上 pid / 探针读不到）⇒ 一律不判。
-    return wrapTransportWithProcessDeathWatchdog(observed, {
+    const watched = wrapTransportWithProcessDeathWatchdog(observed, {
       registry: treeRegistry,
       ...(options.logger ? { logger: options.logger } : {}),
     });
+    return wrapTransportWithWorkerVersionGate(watched);
+  };
+}
+
+export const WORKER_VERSION_GATE_PROMPT = [
+  '<stratix-worker-bootstrap>',
+  '开工第一步执行 `stratix version --json` 自检；退出码非 0 时停止后续动作，按 worker 失败协议回报，不执行 brief。',
+  '`stratix --help` 的输出即你的全部能力；未列出的命令不属于你，即使可执行也勿调用。干活随手报进度，卡住就提问，完成前自验。',
+  '</stratix-worker-bootstrap>',
+].join('\n');
+
+export function workerPromptWithVersionGate(prompt: string, workspacePath: string | null | undefined): string {
+  if (!workspacePath || prompt.includes('<stratix-worker-bootstrap>')) return prompt;
+  return `${WORKER_VERSION_GATE_PROMPT}\n\n${prompt}`;
+}
+
+export function wrapTransportWithWorkerVersionGate(transport: TaskTransportPort): TaskTransportPort {
+  return {
+    ...transport,
+    spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+      return transport.spawn(workerPromptWithVersionGate(prompt, options?.workspace?.path), options);
+    },
   };
 }
 

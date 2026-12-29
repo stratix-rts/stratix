@@ -167,6 +167,8 @@ import {
   createExtraRepoBaselineNode,
 } from './service/extra-repo-audit';
 import { createHealthRoutes } from './service/health-routes';
+import { createProcessTree } from './service/process-tree';
+import { createWorkRoutes } from './service/work-routes';
 import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
 import { createLogNoiseGate } from './service/log-noise';
 import {
@@ -1435,6 +1437,21 @@ export async function startGatewayService(
   //   展开等价（缺省宿主不挂这个键 ⇒ 工具如实报 internal_error 的口径不变）。
   ...{ missionPipelines: service.mission },
   ...runReceiptPorts };
+  const processTree = createProcessTree({
+    dataDir,
+    host: mcpHost,
+    workerFact: (taskId) => taskService?.taskWorkspaceActivityFacts?.(taskId) ?? null,
+    drain: () => booted.service.dispatchPump?.stop(),
+    requestExit: (signal) => {
+      setTimeout(() => {
+        if (signal === 'SIGKILL') {
+          try { process.kill(-process.pid, signal); return; } catch { /* fall back to this process */ }
+        }
+        process.kill(process.pid, signal);
+      }, 20);
+    },
+    reclaim: retainedWorkspaceReclaim,
+  });
   const copilotMcpHost = { ...createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -1585,6 +1602,8 @@ export async function startGatewayService(
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）
   app.use(expressJson({ limit: '5mb' }));
+  app.use('/api/work', createWorkRoutes(mcpHost));
+  app.use('/api/operator', processTree.router);
   app.use('/api/stratix/agent', agentRoutes);
   app.use('/api/stratix/config/agent', agentRoutes);
   app.use('/api/agent', agentTaskRoutes);
@@ -1881,6 +1900,11 @@ export async function startGatewayService(
     // 挂起超时扫描（S3 T4）：停了就不再有新的 sweep 拍。
     await runStep('Stop mission halt timeout sweeper', () => {
       clearInterval(haltTimeoutSweepTimer);
+    });
+
+    // 树账本停止采样；worker 的 held 与 tombstone 已由 /api/operator/stop 落盘。
+    await runStep('Stop process tree registry', () => {
+      processTree.stop();
     });
 
     // service（A4 / task_080）：先停大脑（退执行环 / 养成回路 / runtime 订阅），再停周边子系统。

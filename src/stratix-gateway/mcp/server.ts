@@ -15,6 +15,7 @@
 import { compactToolResult } from './compact';
 import { DEBUG_ARG_KEY } from './dialect';
 import { McpToolError, toToolResult } from './envelope';
+import { MCP_SERVER_INSTRUCTIONS } from './surface-model';
 import { resolveV3DomainAction, wrapToolResultWithV3Envelope } from './envelope-v3';
 import { buildToolRegistry, type ToolRegistry } from './registry';
 import { applyTaskScopeDefaults, resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
@@ -82,6 +83,8 @@ export const MCP_SERVER_NAME = 'stratix';
  *   按包版本真值同步。
  */
 export const MCP_SERVER_VERSION = '0.1.5';
+/** 编排接口契约版本：独立于 npm 包版本，worker CLI 用 semver range 做版本门。 */
+export const STRATIX_API_VERSION = '1.0.0';
 
 /** JSON-RPC 2.0 标准错误码。 */
 export const JSON_RPC_ERRORS = {
@@ -461,6 +464,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: { listChanged: false } },
           serverInfo,
+          apiVersion: STRATIX_API_VERSION,
+          instructions: MCP_SERVER_INSTRUCTIONS,
         });
       case 'notifications/initialized':
       case 'notifications/cancelled':

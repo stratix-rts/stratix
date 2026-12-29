@@ -227,8 +227,49 @@ function resolveDataDirSafe() {
   }
 }
 
+function runS4(argv) {
+  const builtEntry = path.join(root, 'dist', 'stratix-gateway', 'cli', 'index.js');
+  const sourceEntry = path.join(root, 'src', 'stratix-gateway', 'cli', 'index.ts');
+  let cli;
+  try {
+    if (fs.existsSync(builtEntry)) cli = require(builtEntry);
+    else {
+      require('tsx/cjs');
+      cli = require(sourceEntry);
+    }
+  } catch (error) {
+    process.exitCode = 1;
+    process.stderr.write(`stratix：CLI 模块加载失败：${error && error.message ? error.message : error}\n`);
+    return;
+  }
+  Promise.resolve(cli.main(argv, process.env))
+    .then((code) => { process.exitCode = code; })
+    .catch((error) => {
+      process.exitCode = Number.isInteger(error && error.exitCode) ? error.exitCode : 1;
+      if (argv.includes('--json') && error && error.payload) {
+        process.stdout.write(`${JSON.stringify(error.payload)}\n`);
+      }
+      process.stderr.write(`stratix：${error && error.message ? error.message : error}\n`);
+    });
+}
+
 function main() {
   const argv = process.argv.slice(2);
+  const firstArg = argv[0];
+  const s4Commands = new Set([
+    'pull', 'progress', 'ask', 'done', 'fail',
+    'mission', 'task', 'goal', 'session', 'driver', 'delivery', 'governance',
+    'release', 'executor', 'dispatch', 'program', 'team', 'context', 'field', 'ledger', 'vision', 'label',
+    'wait', 'board', 'events', 'health', 'dump', 'tail', 'gc', 'whoami',
+    'serve', 'connect', 'help', 'version',
+  ]);
+  const workerFace = process.env.STRATIX_CLI_FACE === 'worker' || process.env.STRATIX_FACE === 'worker' ||
+    process.env.STRATIX_WORKER_FACE === '1' || process.env.STRATIX_WORKER === '1';
+  if (workerFace || argv.length === 0 || ['-h', '--help', '-v', '-V', '--version'].includes(firstArg) ||
+      s4Commands.has(firstArg) || (firstArg === 'pipeline' && argv[1] === 'query')) {
+    runS4(argv);
+    return;
+  }
   const first = argv.find((a) => !a.startsWith('-'));
   for (const flag of argv) {
     if (flag === '-h' || flag === '--help') {

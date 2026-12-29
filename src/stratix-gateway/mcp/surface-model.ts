@@ -103,3 +103,11 @@ export const RUNBOOK_LINES: readonly string[] = [
   '③ 约定：写成功回执带具名主键 + state + envelope_at（ISO8601 UTC）；失败回执 ok:false + code + message（invalid_transition = 状态机拒绝 / not_found / precondition / lane_busy / merge_conflict）；任务全文读 stratix_task get，事件流读 stratix_task events。',
   '④ 边界：worker 走 CLI 自举层、不接触本面；人类沟通走飞书 / 看板；相机与世界画布不在主仓 MCP 面。',
 ];
+
+/** MCP initialize 的 instructions：模型 / 起步 / 约定 / 边界四段，全部从本文件既有说明行派生。 */
+export const MCP_SERVER_INSTRUCTIONS: string = [
+  ['■ 一、模型', RUNBOOK_LINES[1]!.replace(/^① 模型：/, ''), ...TASK_STATE_MACHINE_LINES, ...MISSION_STATE_MACHINE_LINES, ...ENUM_TABLE_LINES].join('\n'),
+  ['■ 二、起步', RUNBOOK_LINES[2]!.replace(/^② 起步：/, '')].join('\n'),
+  ['■ 三、约定', RUNBOOK_LINES[3]!.replace(/^③ 约定：/, ''), '阻塞提问读 task.status 的 pending_question / pending_questions，失败来源读 task.status / result 的 failureCode 与失败事件；写操作支持 idempotencyKey 去重。'].join('\n'),
+  ['■ 四、边界', RUNBOOK_LINES[4]!.replace(/^④ 边界：/, '')].join('\n'),
+].join('\n\n');
