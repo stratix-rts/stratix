@@ -1,7 +1,7 @@
 /**
  * 文件职责：`stratix_mission_withdraw` 的单测 —— 确认撤回（mission_1797317009199_101；
- *   task_1797796910300_1 放行「running 且零挂载」；task_1798201273578_35 放行「pending 且零挂载」
- *   ⇒ 落既有 cancelled 相位 = 撤单留墓碑）。
+ *   task_1797796910300_1 放行「running 且零挂载」；task_1798516859291_87 起 pending 相位在派发前拒绝、
+ *   不再透传到 core 的「pending → cancelled 撤单」边）。
  * 输入：真实 core 运行时（createCoreRuntime + createStore）+ 真实总线（emitCommand）。
  * 输出：jest 断言。
  * 禁止事项：
@@ -269,30 +269,31 @@ describe('stratix_mission_withdraw（mission_1797317009199_101）：确认撤回
     expect(store.getState().missions.find((item) => item.id === 'mission_1')?.phase).toBe('running');
   });
 
-  it('task_1798201273578_35：pending 起点（建单后未派工）⇒ core 已落 cancelled，工具层回读闸还没跟上', async () => {
-    // 新语义（@since task_1798201273578_35，R1 = 61c904d0）：pending + 零挂载 ⇒ 放行撤回，
-    // 落**既有** cancelled 相位（撤单留墓碑：这条单建了但从未派工、被撤了）。
-    //
-    // 现状是**分裂拍**，如实刻画（不假装工具放行）：
-    //   · core 侧相位机已放行 —— 撤回真的落了，store 里相位已是 cancelled（旧口径写死
-    //     「撤回后仍是 pending」才是红的那条断言）；
-    //   · 工具层回读闸写死「起点只认 confirmed / running」（after.phase !== 'pending' ||
-    //     before.phase ∉ {confirmed, running}）⇒ pending 起点仍抛 illegal_transition ——
-    //     即 R1 战报点名的「工具报失败、状态却已改」。
-    // why 这里不写成放行断言：工具层修复不在本单写范围（已走合同提问回路等回执），
-    //   断言工具成功会与当前实现不符（假红）。core 侧的新语义由下面的相位断言钉住。
-    // canary：工具层回读闸补上 pending 起点后，本用例会红 —— 那时把这里改成放行断言
-    //   （previous_phase = 'pending'、phase = 'cancelled'）。
+  it('task_1798516859291_87：pending 起点（建单后未派工）⇒ 派发前拒绝、指向 stratix_mission_cancel，相位仍是 pending（不再是墓碑）', async () => {
+    // 新语义（@since task_1798516859291_87 · mission_1798516190513_131）：pending 相位的 withdraw 在
+    //   **派发前**拒绝 —— 相位机的 withdraw-confirm 在 pending 起点上落既有终态 cancelled
+    //   （task_1798201273578_35 的撤单出口），而调用方说的往往是「撤回这次派单」（真机事故
+    //   mission_1798509009035_108：派单失败回退已把编组退回 pending，再撤一次 ⇒ 编组无声丢失）。
+    // 本用例曾是「分裂拍」canary（core 落 cancelled、工具报 illegal_transition）；工具层修复后翻成
+    //   新语义断言：零命令派发、相位与账本一个字不动、错误指向 stratix_mission_cancel。
+    // core 侧 pending → cancelled 的撤单语义不在本用例：它由 core 直接命令驱动（core 自己的测试钉），
+    //   MCP 面不再暴露这条边。
     stopRuntime();
     store = makeStore([makeMission({ phase: 'pending' })]);
     const runtime = createCoreRuntime({ store });
     stopRuntime = runtime.start();
+    const before = JSON.parse(JSON.stringify(store.getState().missions.find((item) => item.id === 'mission_1')));
 
     await expect(missionWithdrawTool.handler({ mission_id: 'mission_1' }, makeHost())).rejects.toMatchObject({
       code: 'illegal_transition',
+      message: expect.stringContaining('stratix_mission_cancel'),
+      hint: expect.stringContaining('stratix_mission_cancel'),
+      details: { code: 'mission_pending_no_confirmation_to_withdraw', phase: 'pending' },
     });
-    // core 侧的新语义真的落了：相位是 cancelled（墓碑），不是 pending。
-    expect(store.getState().missions.find((item) => item.id === 'mission_1')?.phase).toBe('cancelled');
+    // 相位纹丝不动：还是 pending（不是墓碑），整条记录（含检查点账）与撤回前逐字相同。
+    const after = store.getState().missions.find((item) => item.id === 'mission_1');
+    expect(after?.phase).toBe('pending');
+    expect(after).toEqual(before);
   });
 
   it('终态不改写历史：已 cancelled 的任务再撤回 → mission_terminal', async () => {
@@ -313,17 +314,21 @@ describe('stratix_mission_withdraw（mission_1797317009199_101）：确认撤回
     });
   });
 
-  it('重复撤回：第一次成功后任务已回 pending，第二次 → illegal_transition（工具层回读闸还没跟上）', async () => {
-    // 第一次：confirmed 起点 ⇒ 落 pending（可逆回退，既有语义）。
+  it('重复撤回（事故重放）：第一次成功回到 pending，第二次 pending 起点 → 派发前拒绝，相位仍是 pending 且可再次 confirm', async () => {
+    // 真机事故 mission_1798509009035_108（2026-12-29）：第一次 withdraw 已生效（脚本 stdout 空 ⇒
+    //   调用方误判失败），11 秒后重试同一调用 ⇒ 旧口径把 pending 起点解释成撤单落 cancelled。
+    //   现在重试是**零副作用**的拒绝（@since task_1798516859291_87）。
     const host = makeHost();
     await call(missionWithdrawTool, host, { mission_id: 'mission_1' });
     expect(store.getState().missions.find((item) => item.id === 'mission_1')?.phase).toBe('pending');
-    // 第二次：pending 起点 ⇒ core 侧新语义（@since task_1798201273578_35）判「零挂载 ⇒ 放行」
-    //   ⇒ 撤单落 cancelled；工具层回读闸仍按旧口径抛 illegal_transition（分裂拍，同上一条）。
+    // 第二次：pending 起点 ⇒ 派发前拒绝（不再是墓碑），错误指向 stratix_mission_cancel。
     await expect(missionWithdrawTool.handler({ mission_id: 'mission_1' }, host)).rejects.toMatchObject({
       code: 'illegal_transition',
+      hint: expect.stringContaining('stratix_mission_cancel'),
     });
-    expect(store.getState().missions.find((item) => item.id === 'mission_1')?.phase).toBe('cancelled');
+    expect(store.getState().missions.find((item) => item.id === 'mission_1')?.phase).toBe('pending');
+    // 编组没有丢：confirm 仍能把它推回 running（可逆性没有被墓碑打断）。
+    expect(await confirmThroughTool(store, 'mission_1')).toBe('running');
   });
 
   it('撤掉 / 叫停的旧语义一个字没动：stratix_mission_cancel 撤掉没开工的任务仍是从名册里消失', async () => {
@@ -350,7 +355,7 @@ describe('stratix_mission_withdraw（mission_1797317009199_101）：确认撤回
   });
 
   // MissionPhase 词表钉住：撤回引入的回退边只落既有相位，不新增取值。
-  // （@since task_1798201273578_35：pending 起点落**既有** cancelled 墓碑相位 —— 相位词表仍是 7 个取值。）
+  // （@since task_1798516859291_87：MCP 面 withdraw 只落 pending；pending → cancelled 的撤单边留在 core。）
   it('相位词表不变：withdraw 只落既有 pending / cancelled（MissionPhase 取值集合不变）', () => {
     const phases: MissionPhase[] = ['draft', 'pending', 'confirmed', 'running', 'awaiting_review', 'done', 'cancelled'];
     expect(phases).toHaveLength(7);
