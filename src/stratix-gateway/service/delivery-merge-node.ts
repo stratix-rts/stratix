@@ -98,8 +98,8 @@ export interface GitProbeResult {
   readonly stderr: string;
 }
 
-/** 合并动作的四态结局（工具层按它映射回执 / 错误信封）。 */
-export type DeliveryMergeOutcome = 'merged' | 'already_merged' | 'dirty_tree' | 'failed';
+/** 合并动作的五态结局（工具层按它映射回执 / 错误信封）。 */
+export type DeliveryMergeOutcome = 'merged' | 'already_merged' | 'dirty_tree' | 'failed' | 'superseded';
 
 /** 合并回执：成功与失败同一形状（失败带死因摘要与现场目录）。 */
 export interface DeliveryMergeReceipt {
@@ -134,6 +134,17 @@ export interface MergeDeliveryInput {
    * 缺省（undefined / null / 空白 / 词表外）⇒ 没有声明，识别照 git 事实（既有行为逐字不变）。
    */
   readonly targetRepo?: TargetRepo | null;
+  /**
+   * **supersede 快速放行道**（可选；@since task_1798560169407_3）—— 调用方显式裁决
+   * 「这份交付不做真合并，直接记已收编/superseded 终态」（典型：adoption 判定
+   * partially_adopted、内容已随其它交付落库，重放陈年 diff 只会撞冲突）。
+   * 语义：`supersede=true` ⇒ **零 git 动作**（不跑任何写探针，连 docs 线路由探测都
+   * 不碰），直接回 `outcome:'superseded'` 的结构化回执（mergeCommit=null）——
+   * 合并/废弃的决定权在调用方（父会话），落盘侧只负责「不动作、如实回执」；
+   * supersede 后的排除事实（未并回清单不再列它）由工具层落废弃账本，不在这里。
+   * 缺省（undefined / null / false）⇒ 既有合并行为逐字不变。
+   */
+  readonly supersede?: boolean | null;
 }
 
 export interface MergeDeliveryNodeOptions {
@@ -694,6 +705,21 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
         branch: input.branch,
         baseCommit: input.baseCommit,
       };
+
+      // 门零之前：**supersede 快速放行道**（@since task_1798560169407_3）—— 调用方
+      //   显式裁决「不重放 diff、记 superseded 终态」时，这里就停：零 git 动作
+      //   （读探针也不跑 —— 放行道只认调用方的裁决，不做自己的门禁），直接回
+      //   结构化回执；mergeCommit=null（没并成任何东西），scene=null（没有现场
+      //   —— 没动过工作区，无需人工接手）。
+      if (input.supersede === true) {
+        return {
+          ...base,
+          outcome: 'superseded',
+          mergeCommit: null,
+          detail: 'supersede 快速放行：调用方显式裁决，本交付不做真合并，直接记 superseded 终态（零 git 动作）',
+          scene: null,
+        };
+      }
 
       // 门零之前：**docs 线交付识别 + 路由**（@since task_1798415991026_31；声明优先
       //   @since task_1798427409286_5）—— 派单面显式声明 target_repo 时**声明赢过 git 事实**

@@ -56,6 +56,15 @@ import {
   quoteUnformedDeliveryRejection,
 } from './delivery-merge-failed-default';
 
+// supersede 快速放行道（@since task_1798560169407_3）的收编证据复算件：探针与纯函数都是
+//   delivery-convergence.ts 的既有出口（stratix_unmerged_deliveries 同一套 Ecology ——
+//   判定口径只此一份，这里只取数复算，不重写判定）；仓库根取数口也是同款（登记处按需读）。
+import {
+  computeAdoptionEvidence,
+  createGitAdoptionProbe,
+  readWorkspaceSourceRoots,
+} from './delivery-convergence';
+
 // 调用方身份取法（@since task_1797399499333_14）：「driver 入参 → 端点缺省」共用同一份实现
 //   （tools/driver-identity.ts；stratix_dispatch_policy_* 两件也用它 —— 判法只此一份）。
 import { CALLER_DRIVER_ARG_PROPERTY, resolveCallerDriver } from './driver-identity';
@@ -91,7 +100,7 @@ export interface DeliveryMergeAuditLine {
   readonly branch: string;
   readonly baseCommit: string;
   readonly mergeCommit: string | null;
-  readonly outcome: 'merged' | 'already_merged' | 'dirty_tree' | 'failed';
+  readonly outcome: 'merged' | 'already_merged' | 'dirty_tree' | 'failed' | 'superseded';
 }
 
 /** 发版审计的一行（jsonl；世界动作已发生后补记，审计记不上不拦动作）。 */
@@ -568,6 +577,42 @@ function judgeFailedGateEvidence(envelope: JsonRecord): { passed: boolean; why: 
   return { passed: true, why: null };
 }
 
+/**
+ * supersede 放行道的收编证据复算（@since task_1798560169407_3）—— **只复算，不重写判定**：
+ *   判定口径是 delivery-convergence.ts 的既有探针与纯函数（stratix_unmerged_deliveries 同一套），
+ *   这里只按单条交付的形状取数调用。探不了（缺登记处 / 缺提交指称 / git 跑不通）⇒ verdict=unknown
+ *   不猜 —— 证据只是回执里的参考信号（裁决权在调用方），**不构成门禁**。
+ */
+async function supersedeAdoptionEvidence(
+  host: McpHost,
+  taskId: string,
+  envelope: JsonRecord,
+): Promise<Record<string, unknown>> {
+  const workspace = envelope.workspace as JsonRecord | null | undefined;
+  const head = typeof workspace?.headCommit === 'string' && workspace.headCommit.length > 0 ? workspace.headCommit : null;
+  const base = typeof workspace?.baseCommit === 'string' && workspace.baseCommit.length > 0 ? workspace.baseCommit : null;
+  const repoRoot = host.dataDir
+    ? (await readWorkspaceSourceRoots(host.dataDir, new Set([taskId]))).get(taskId) ?? null
+    : null;
+  const files = Array.isArray(envelope.changes)
+    ? (envelope.changes as readonly unknown[]).map((item) =>
+        typeof item === 'string'
+          ? item
+          : typeof item === 'object' && item !== null && typeof (item as JsonRecord).path === 'string'
+            ? (item as JsonRecord).path as string
+            : '',
+      ).filter((file) => file.length > 0)
+    : [];
+  const gitEvidence = repoRoot !== null && head !== null && base !== null
+    ? createGitAdoptionProbe()({ repoRoot, headCommit: head, baseCommit: base, files })
+    : null;
+  const adoption = computeAdoptionEvidence({ git: gitEvidence });
+  return {
+    verdict: adoption.verdict,
+    signals: adoption.signals.map((signal) => ({ kind: signal.kind, detail: signal.detail })),
+  };
+}
+
 const serializedMerge = serializer(async (
   host: McpHost,
   envelope: JsonRecord,
@@ -589,6 +634,15 @@ const serializedMerge = serializer(async (
      *   completed 主路**不带**（台账行逐字不变）。
      */
     readonly ledgerExtraKeys?: Record<string, unknown>;
+    /**
+     * supersede 快速放行道（@since task_1798560169407_3）：调用方已显式裁决「不做真合并，
+     *   记 superseded 终态」—— 落盘侧端口收 supersede:true 零 git 动作直接回 superseded
+     *   回执，工具层随后把排除事实落**废弃账本**（markDeliveryDiscard，动态 import：
+     *   governance → orchestration 已有静态依赖方向，反向静态引会成环）。未给 ⇒ 既有并回行为逐字不变。
+     */
+    readonly supersede?: boolean;
+    /** superseded 回执里附带的 adoption 证据（复算件产出；只作参考，不构成门禁）。 */
+    readonly adoptionNote?: Record<string, unknown>;
   } = {},
 ): Promise<ReturnType<typeof toToolResult>> => {
   const mergePort = requirePort(host.mergeDelivery, '合并端口', '未接执行环的宿主');
@@ -615,7 +669,70 @@ const serializedMerge = serializer(async (
   // 审计 actor = **过鉴权的那个身份**（@since task_1797399499333_14）：入参给了 driver 就是它，
   //   没给就是端点缺省身份 —— 留痕要看出是谁并的，不能只记端点。
   const actor = driver;
-  const receipt = await mergePort({ branch, baseCommit, headCommit });
+  const receipt = await mergePort({ branch, baseCommit, headCommit, ...(options.supersede ? { supersede: true } : {}) });
+  // supersede 快速放行道（@since task_1798560169407_3）：落盘侧零 git 动作直接回 superseded
+  //   ⇒ 先把**排除事实**落废弃账本（unmerged 清单第一类排除事实，立即生效），再照旧记合并
+  //   台账行（outcome=superseded —— 台账读口只认 merged/already_merged，superseded 行不产生
+  //   第二类排除事实，排除单一来源仍是废弃账本），最后出结构化回执（source=superseded、
+  //   poll 指向未并回清单）。废弃落不上 ⇒ internal_error 拦住（这里没发生过任何 git 动作，
+  //   拦得住就该拦 —— 不把「记没记上」含糊掉）。
+  if (receipt.outcome === 'superseded') {
+    const dataDir = host.dataDir;
+    if (!dataDir) {
+      throw new McpToolError('internal_error', 'supersede 放行道需要废弃账本写口（本进程没接 dataDir）—— 排除事实落不了，不放行', {
+        hint: '走与 service 同进程的 HTTP /mcp 端点（那边接了 dataDir）',
+      });
+    }
+    // 动态 import 防环（governance → orchestration 静态方向已存在）：markDeliveryDiscard
+    //   是废弃账本的既有受控写口（幂等、审计与账本一致性），reason 上限常量同源取 ——
+    //   不重写第二套，也不为它开反向静态依赖。
+    const { markDeliveryDiscard, MAX_DELIVERY_DISCARD_REASON_CODE_POINTS } = await import('./governance');
+    const supersedeReason =
+      `superseded：调用方（${driver}）显式裁决本交付不做真合并、按已收编终态快速放行`
+      + `（stratix_delivery_merge supersede=true；合并台账 ${DELIVERY_MERGES_AUDIT_FILE_NAME} 同刻补 outcome=superseded 行）`;
+    if (countCodePoints(supersedeReason) > MAX_DELIVERY_DISCARD_REASON_CODE_POINTS) {
+      throw new McpToolError('internal_error', 'supersede 废弃理由超出废弃账本的码点上限（内部形状失控）', {
+        hint: '这是实现侧的形状错误，不是调用方可修的入参问题 —— 带 service 日志上报',
+      });
+    }
+    let discardResult: 'discarded' | 'already_discarded';
+    try {
+      const marked = await markDeliveryDiscard({ dataDir, taskId, reason: supersedeReason, by: driver });
+      discardResult = marked.status;
+    } catch (error) {
+      throw new McpToolError('internal_error', `supersede 排除事实落废弃账本失败：${error instanceof Error ? error.message : String(error)}`, {
+        hint: '废弃账本没写上就不算放行完成 —— 排查 <dataDir>/delivery-discards.json 的读写后重试（本回执零 git 动作，重试无副作用）',
+      });
+    }
+    await recordMergeAudit(
+      host,
+      {
+        kind: 'delivery_merge',
+        at: Date.now(),
+        actor: driver,
+        taskId,
+        branch,
+        baseCommit,
+        mergeCommit: null,
+        outcome: 'superseded',
+      },
+      { supersede: true, discard: discardResult },
+    );
+    return toToolResult(ok({
+      task_id: taskId,
+      status: 'superseded' as const,
+      source: 'superseded',
+      branch,
+      base_commit: baseCommit,
+      merge_commit: null,
+      detail: receipt.detail,
+      scene: null,
+      discard: discardResult,
+      ...(options.adoptionNote ? { adoption: options.adoptionNote } : {}),
+      audit_file: DELIVERY_MERGES_AUDIT_FILE_NAME,
+      poll: { tool: 'stratix_unmerged_deliveries', args: {} },
+    }));
+  }
   await recordMergeAudit(
     host,
     {
@@ -802,6 +919,10 @@ export const deliveryMergeTool: ToolSpec = {
       // rescue 入参（@since task_1797812968636_3）：failed + 已并回事实的台账补录窄门 —— 缺省 false，
       //   既有调用方（completed 主路）不传它，行为与回执形状逐字不变。
       rescue: { type: 'boolean', description: '可选：true = failed 交付的救援补录（血统探针证得「已并回」才放行 —— 台账有账，或台账没账时信封交付分支头在当前基线血统上；只补台账不重跑 git）', default: false },
+      // supersede 入参（@since task_1798560169407_3）：supersede 快速放行道 —— 调用方显式
+      //   裁决「这份交付不做真合并，直接记已收编/superseded 终态」。缺省 false（既有调用方
+      //   行为与回执形状逐字不变）。
+      supersede: { type: 'boolean', description: '可选：true = supersede 快速放行（不做真合并）：交付内容已随其它交付落库（stratix_unmerged_deliveries 的 adoption 判定 partially_adopted 是典型形态）或你已裁决不再重放 diff 时用 —— 零 git 动作，直接把该交付记成 superseded 终态并把排除事实落废弃账本（未并回清单不再列它），回执 status=superseded、source=superseded。failed 交付限门禁未判死、失败码未否决两道门；与 rescue / merge_failed 互斥', default: false },
       // merge_failed 入参（@since task_1797854573942_16）：failed 交付的**原生并回**通道 ——
       //   快照已成形 + 门禁证据绿 ⇒ 本产品自己把交付并回基线（取代「父会话手工 merge +
       //   rescue=true 补台账」两步绕路）。缺省 false（既有调用方行为逐字不变）。
@@ -829,6 +950,14 @@ export const deliveryMergeTool: ToolSpec = {
     if (args.rescue === true && args.merge_failed === true) {
       throw new McpToolError('invalid_arguments', 'rescue 与 merge_failed 不能同时传 true —— 补录与原生并回是两套证据口径', {
         hint: '并回已发生只欠台账走 rescue=true；要本产品直接动手并回走 merge_failed=true 或直调默认档',
+      });
+    }
+    // supersede 快速放行道（@since task_1798560169407_3）：与 rescue / merge_failed 三门互斥
+    //   （supersede 是「不并、记已收编终态」的处置裁决，rescue / merge_failed 是「并」的两套
+    //   证据口径 —— 同时给就是自相矛盾，当场 invalid_arguments 不猜意图）。
+    if (args.supersede === true && (args.rescue === true || args.merge_failed === true)) {
+      throw new McpToolError('invalid_arguments', 'supersede 与 rescue / merge_failed 不能同时传 true —— 「不并、记 superseded 终态」与「并回」是互斥的处置裁决', {
+        hint: '要快速放行走 supersede=true；要真并回走 merge_failed=true（或直调默认档）；补录已发生的并回走 rescue=true',
       });
     }
     const taskResults = requirePort(host.taskResults, '任务结果读口', '未接 service 的宿主');
@@ -894,6 +1023,51 @@ export const deliveryMergeTool: ToolSpec = {
           ? '预检通过：去掉 dry_run 再调一次即真正并回（git 动作在落盘侧，失败现场保留纪律不变）'
           : '预检不通过：先过红的那道闸（workspace 段 / 门禁证据）再回来',
       }));
+    }
+    // supersede 窄门（@since task_1798560169407_3）：统一分支，**completed / failed /
+    //   cancelled 三个终态相位都放行** —— supersede 的语义是「这份交付不再并回、按已收编
+    //   终态关闭」，它的输入是**交付**（信封 workspace 段的 branch / base），不是任务相位：
+    //   failed 留快照的交付同样适用（内容已随其它交付落库的失败快照，重放只会撞冲突 ——
+    //   真机 task_1798494336084_12 形态）。资格门（不绕）：
+    //   ① 任务必须已到终态（没跑完的没有「不再并回」可言）；
+    //   ② 门禁证据**不是红的**（g2 / 验尸段存在且 status ≠ passed ⇒ 拒 —— 被门禁判死的
+    //      交付不许记成已收编；没有门禁段 ⇒ 放行，由本次显式 supersede 裁决，与 failed
+    //      并回通道同一口径）；
+    //   ③ 失败码不是门禁红 / 人为否决（同 failed 并回通道的否定名单 —— 否定裁决优先于放行）。
+    //   过了就经 serializedMerge（进程内串行化同一把锁）落 superseded 分岔：落盘侧零 git
+    //   动作回 superseded 回执，排除事实落废弃账本，回执带 adoption 复算证据（只作参考，
+    //   不构成门禁 —— 裁决权在调用方）。gateEvidence 显式传「已过」：绿门检查
+    //   （judgeGateEvidence）是**真并回**的资格门，supersede 不重放 diff 就不问它 ——
+    //   红证据已在 ② 拦掉。
+    if (args.supersede === true) {
+      if (envelope.status !== 'completed' && envelope.status !== 'failed' && envelope.status !== 'cancelled') {
+        throw new McpToolError('illegal_transition', `任务 ${taskId} 还没跑完（当前状态 ${envelope.status}）—— 交付还没成形，无从 supersede`, {
+          hint: '等它到终态再处置；正在跑的任务没有「不再并回」可言',
+        });
+      }
+      const record = envelope as JsonRecord;
+      const gate = judgeFailedGateEvidence(record);
+      if (!gate.passed) {
+        throw new McpToolError('illegal_transition', `任务 ${taskId} 的交付被门禁判死 —— 不给 supersede 放行（${gate.why ?? '门禁证据是红的'}）`, {
+          hint: '被门禁判死的交付不许记成已收编 —— 先让 worker 补齐交付物再重派，或人工核对后另行处置',
+        });
+      }
+      const failureCode = typeof record.failureCode === 'string' ? record.failureCode : null;
+      if (failureCode !== null && FAILED_ABORT_EXEMPT_FAILURE_CODES.has(failureCode)) {
+        throw new McpToolError('illegal_transition', `任务 ${taskId} 的交付被门禁或人工否决（${failureCode}）—— 不给 supersede 放行`, {
+          hint: '被否决的交付不许记成已收编 —— 否定裁决优先于快速放行',
+        });
+      }
+      const receipt = await serializedMerge(host, record, taskId, driver, {
+        supersede: true,
+        gateEvidence: { passed: true, why: null },
+        adoptionNote: await supersedeAdoptionEvidence(host, taskId, record),
+      });
+      // 豁免重 settle（m30-R2）：superseded 也是一条处置终态 —— 若该交付实质早已并回
+      //   （adoption 内容级证据），这次重评正好把挂着它的纯报告豁免编组受控关单；
+      //   判不了 / 未并回 ⇒ 相位不动（与既有失败路径同一纪律）。
+      await settleExemptDeliveriesOnMerge(host, taskId);
+      return receipt;
     }
     if (envelope.status !== 'completed') {
       // failed 窄门（@since task_1797812968636_3）：任务已 failed、但交付**已被并回基线**

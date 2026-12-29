@@ -104,10 +104,38 @@ function failedEnvelope(patch: Partial<TaskResultEnvelope> = {}): TaskResultEnve
   } as unknown as TaskResultEnvelope;
 }
 
+/**
+ * completed 信封（task_1798494336084_12 真机形态：信封**无 g2 段**、verification 4 条全绿
+ *   —— judgeFailedGateEvidence 判「无红证据」放行；workspace 段齐 → 可判定交付）。
+ */
+function completedEnvelope(patch: Partial<TaskResultEnvelope> = {}): TaskResultEnvelope {
+  return {
+    taskId: TASK_ID,
+    status: 'completed',
+    characterId: 'ch_kimi',
+    instanceId: INSTANCE,
+    driver: DRIVER,
+    goalTitle: 'supersede 快速放行道 fixture',
+    createdAt: 1000,
+    startedAt: 1100,
+    endedAt: 1200,
+    timing: { durationMs: 100, completedAt: 1200 },
+    workspace: {
+      path: '/tmp/wsp/front-gate',
+      branch: BRANCH,
+      baseCommit: BASE_COMMIT,
+      headCommit: HEAD_COMMIT,
+      wipCommit: null,
+    },
+    verification: { exitCode: 0 },
+    ...patch,
+  } as unknown as TaskResultEnvelope;
+}
+
 interface HostOptions {
   readonly envelope: TaskResultEnvelope;
   /** 合并端口替身的记账（拒收路径必须一次都不许被调）。 */
-  readonly mergeCalls?: Array<{ branch: string; baseCommit: string; headCommit: string | null }>;
+  readonly mergeCalls?: Array<{ branch: string; baseCommit: string; headCommit: string | null; supersede?: boolean }>;
 }
 
 interface Setup {
@@ -183,12 +211,25 @@ function setup(options: HostOptions): Setup {
       if (head === MERGE_COMMIT && base === BASE_COMMIT) return true;
       return null;
     },
-    mergeDelivery: async (input: { branch: string; baseCommit: string; headCommit?: string | null }) => {
+    mergeDelivery: async (input: { branch: string; baseCommit: string; headCommit?: string | null; supersede?: boolean | null }) => {
       mergeCalls.push({
         branch: input.branch,
         baseCommit: input.baseCommit,
         headCommit: input.headCommit ?? null,
+        ...(input.supersede === true ? { supersede: true } : {}),
       });
+      if (input.supersede === true) {
+        // supersede 快速放行道（@since task_1798560169407_3）：落盘侧零 git 动作直接回
+        //   superseded —— 这里是端口替身，照落盘侧契约同形回执（不真跑 git）。
+        return {
+          outcome: 'superseded',
+          mergeCommit: null,
+          branch: input.branch,
+          baseCommit: input.baseCommit,
+          detail: 'supersede 快速放行：调用方显式裁决，本交付不做真合并，直接记 superseded 终态（零 git 动作）',
+          scene: null,
+        } satisfies DeliveryMergeReceipt;
+      }
       return {
         outcome: 'merged',
         mergeCommit: MERGE_COMMIT,
@@ -331,5 +372,111 @@ describe('failed 留交付的正门默认档（直调、不带窄门入参）', 
     expect((caught as McpToolError).message).toContain('被门禁判死');
     expect(calls).toHaveLength(0);
     expect(existsSync(path.join(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME))).toBe(false);
+  });
+});
+
+describe('supersede 快速放行道（supersede=true · @since task_1798560169407_3）', () => {
+  it('Ⓢ① completed + 信封无 g2 段 ⇒ 零 git 动作记 superseded 终态：废弃账本落排除事实 + 台账 outcome=superseded + 回执 source=superseded', async () => {
+    const mergeCalls: Array<{ branch: string; baseCommit: string; headCommit: string | null; supersede?: boolean }> = [];
+    const { host, dataDir, mergeCalls: calls } = setup({ envelope: completedEnvelope(), mergeCalls });
+
+    const result = await deliveryMergeTool.handler({ task_id: TASK_ID, supersede: true }, host);
+    const envelopeBody = result.structuredContent as { ok: boolean; data: Record<string, unknown> };
+    expect(envelopeBody.ok).toBe(true);
+    const data = envelopeBody.data;
+
+    // 回执：superseded + source 键 + poll 指向未并回清单。
+    expect(data).toEqual(expect.objectContaining({
+      task_id: TASK_ID,
+      status: 'superseded',
+      source: 'superseded',
+      branch: BRANCH,
+      base_commit: BASE_COMMIT,
+      merge_commit: null,
+      discard: 'discarded',
+    }));
+    expect(data.poll).toEqual({ tool: 'stratix_unmerged_deliveries', args: {} });
+    // 落盘侧零 git 动作：端口被调一次且带 supersede:true（真并回路径不发生）。
+    expect(calls).toEqual([{ branch: BRANCH, baseCommit: BASE_COMMIT, headCommit: HEAD_COMMIT, supersede: true }]);
+    // 排除事实落**废弃账本**（unmerged 清单第一类排除事实）。
+    const discards = JSON.parse(readFileSync(path.join(dataDir, 'delivery-discards.json'), 'utf8')) as {
+      discards: Record<string, { reason: string }>;
+    };
+    expect(Object.keys(discards.discards)).toContain(TASK_ID);
+    expect(discards.discards[TASK_ID]?.reason).toContain('superseded');
+    // 台账照旧落一行 outcome=superseded（读口只认 merged/already_merged —— 不产生第二类排除）。
+    const rows = readJsonl(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toEqual(expect.objectContaining({
+      kind: 'delivery_merge',
+      actor: DRIVER,
+      taskId: TASK_ID,
+      outcome: 'superseded',
+      mergeCommit: null,
+      supersede: true,
+    }));
+    // adoption 证据附带回执（探针缺席登记处 ⇒ unknown，不猜 —— 只作参考不构成门禁）。
+    expect((data.adoption as { verdict: string })).toEqual(expect.objectContaining({ verdict: expect.any(String) }));
+  });
+
+  it('Ⓢ② failed 留快照 + 门禁证据不红 ⇒ supersede 放行（终态是交付不是相位）；门禁红 ⇒ 拒', async () => {
+    // 红门禁的 failed 信封：g2 判死 ⇒ supersede 也拒。
+    const mergeCalls: Array<{ branch: string; baseCommit: string; headCommit: string | null; supersede?: boolean }> = [];
+    const { host, dataDir, mergeCalls: calls } = setup({
+      envelope: failedEnvelope({
+        postMortem: null,
+        g2: {
+          status: 'failed',
+          failureCode: 'verification_failed',
+          baseCommit: BASE_COMMIT,
+          headCommit: HEAD_COMMIT,
+          changes: [],
+          verification: [],
+          auditPath: '/tmp/g2',
+        },
+      } as Partial<TaskResultEnvelope>),
+      mergeCalls,
+    });
+    let caught: unknown = null;
+    try {
+      await deliveryMergeTool.handler({ task_id: TASK_ID, supersede: true }, host);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(McpToolError);
+    expect((caught as McpToolError).code).toBe('illegal_transition');
+    expect((caught as McpToolError).message).toContain('被门禁判死');
+    expect(calls).toHaveLength(0);
+    expect(existsSync(path.join(dataDir, 'delivery-discards.json'))).toBe(false);
+  });
+
+  it('Ⓢ③ supersede 与 rescue / merge_failed 同给 ⇒ invalid_arguments（三门互斥）', async () => {
+    const { host, mergeCalls: calls } = setup({ envelope: completedEnvelope() });
+    for (const other of ['rescue', 'merge_failed']) {
+      let caught: unknown = null;
+      try {
+        await deliveryMergeTool.handler({ task_id: TASK_ID, supersede: true, [other]: true }, host);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(McpToolError);
+      expect((caught as McpToolError).code).toBe('invalid_arguments');
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('Ⓢ④ 不传 supersede ⇒ 既有真合并行为逐字不变（completed 主路照走 merged）', async () => {
+    const mergeCalls: Array<{ branch: string; baseCommit: string; headCommit: string | null; supersede?: boolean }> = [];
+    const { host, dataDir, mergeCalls: calls } = setup({
+      envelope: failedEnvelope(),
+      mergeCalls,
+    });
+    const result = await deliveryMergeTool.handler({ task_id: TASK_ID }, host);
+    const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
+    expect(data.status).toBe('merged');
+    expect(calls).toEqual([{ branch: BRANCH, baseCommit: BASE_COMMIT, headCommit: HEAD_COMMIT }]);
+    const rows = readJsonl(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME);
+    expect(rows[0]).toEqual(expect.objectContaining({ outcome: 'merged' }));
+    expect(rows[0]).not.toHaveProperty('supersede');
   });
 });
