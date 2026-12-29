@@ -477,6 +477,20 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
   跳过时 stderr 留痕一行，不静默）。纯本地预检开关，不透传 MCP。
   注：src/ 注入面的根治（例如注入仓内绝对路径调用）另立单，不在本单范围。
 
+仓落点预检（仅 assign 生效；本单 task_1798586015494_5）：
+  --target-repo world 的单：合同的生效写范围（显式 allowed-path + 派生 __tests__ +
+  自评缺省）逐条对照实例登记的检出根探测（stratix_project_list 只读按 project_id
+  直查 --instance 原值；未命中走**显式**迁移映射回落，不做前缀通配）：
+  **全部**不存在 ⇒ 派单前拒绝（退出码 2，一行死因点名「这些路径在该实例的仓里
+  不存在，是否派错实例/仓」；零写副作用 —— 挂点在 discover 之后、driver_claim 之前，
+  拒派不占 driver、不建单不派活）；部分存在 ⇒ 放行 + stderr 一行 warning
+  （fail-open 不拦）；检出根解析不出（读口失败 / 未登记 / 非活跃 / 缺
+  checkout_path / 路径在盘上不存在）⇒ 整段跳过（fail-open，不新增派单失败面）。
+  前缀条目（尾缀 /** / 裸目录）探其根段；条目非法（绝对路径 / . .. 段 / .git）
+  不计入探测（裁决权在 MCP 路径合法性校验）。docs / server 单与本预检无关
+  （docs 派单根 = 主仓；缺省 server 语义不变）。--skip-checkout-scope-precheck
+  显式跳过（stderr 留痕，纯本地开关，不透传 MCP）。
+
 STRATIX_MCP_URL 优先参与探测；具备 result/driver/wait 新工具的服务优先于旧服务。
 """
 import argparse
@@ -1499,6 +1513,17 @@ BASE_REF_DEFAULT_BY_TARGET_REPO = {"docs": f"origin/{DOCS_LINE_BRANCH}"}
 # 基线漂移警告的本地对照分支（server / world ⇒ 本地 master；docs ⇒ 本地 docs/product-atlas）。
 LOCAL_REF_BY_TARGET_REPO = {"docs": DOCS_LINE_BRANCH}
 
+# 仓落点预检（@since task_1798586015494_5 · mission_1798582251273_31）的进闸词表：
+# 只在 --target-repo world 进闸 —— world 单的派单根 = projectRegistry 按 projectId
+# 直登的 world 检出，合同写范围全部落空 = 派错实例/仓；docs 派单根 = 主仓（路径必在），
+# 缺省 server 语义不变，两者进闸只会徒增误拦面。
+CHECKOUT_SCOPE_PROBE_TARGET_REPOS = ("world",)
+# 实例 id → 注册表项目 id 的**显式**迁移映射（仓落点预检的读口回落用）——
+# 口径同 src/app/services/project-data-paths.ts 的 canonicalRegisteredProjectId：
+# 只认显式映射（wsp_sandbox / wsp_demo → stratix），**不做** wsp_ 前缀通配 ——
+# wsp_world 这类显式登记过的项目 id 按本名命中，绝不被通配吸走（读口/写口两把尺，
+# 写口口径见 project-data-paths.ts 的「读口 / 写口两把尺」段）。
+LEGACY_REGISTERED_PROJECT_ID_MAP = {"wsp_sandbox": "stratix", "wsp_demo": "stratix"}
 
 def find_base_ref_drift_warning(repo_root: str, base_ref: str,
                                 base_ref_explicit: bool,
@@ -4100,6 +4125,122 @@ def host_cli_precheck_violation_message() -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# 仓落点预检（@since task_1798586015494_5 · mission_1798582251273_31）
+# ---------------------------------------------------------------------------
+# 事故形态（mission_1798580310948_3）：合同的 allowedPaths 在目标实例检出里
+# 一条都不存在 —— 派单链全绿放行，worker 领单后对着空仓无处下笔，阻塞 ~3.5 分钟
+# 即终态（零交付），白烧一轮派发。既有预检 A / B 判「授权面 vs 合同面」的覆盖，
+# 判不了「授权面在目标仓里是否存在」；MCP 受理面按拆仓归属清单判「路径归属哪份仓」，
+# 也判不了登记检出里有没有这些路径。本预检补这道盲区。
+#
+# 口径：
+#   · 只在 --target-repo world 进闸（CHECKOUT_SCOPE_PROBE_TARGET_REPOS）；
+#   · 检出根：stratix_project_list（只读）按 project_id 直查 --instance 原值，
+#     未命中走显式迁移映射回落；工具失败 / 无登记 / 非活跃 / 缺 checkout_path /
+#     路径在盘上不存在 ⇒ 解析不出 ⇒ 整段跳过（fail-open，不新增派单失败面）；
+#   · 探测集合 = 生效写范围（显式 allowed-path + 派生 __tests__ + 自评缺省）；
+#     条目非法（绝对路径 / . .. 段 / .git）不计入（裁决权在 MCP 路径合法性校验）；
+#     前缀条目（尾缀 /** / 裸目录）探其根段；
+#   · 全部不存在 ⇒ 拒派（exit 2，零写副作用：挂点在 driver_claim 之前）；
+#   · 部分存在 ⇒ 放行 + stderr 一行 warning（fail-open 不拦）。
+#   判据只看盘上存在性（os.path.isdir / isfile）与只读读口：不建单、不占 driver。
+
+
+def project_checkout_path_for_instance(base: str, instance_id: str) -> str | None:
+    """实例 id → 登记检出的绝对路径（只读；解析不出返回 None ⇒ 预检跳过）。
+
+    取值顺序（与 service 侧 boot.ts 的 registeredProjectForInstance 同序）：
+      ① stratix_project_list 按 project_id **直查**实例 id 原值（新登记项目 id
+         就是实例 id ⇒ 直接命中）；
+      ② 未命中按**显式**迁移映射回落（LEGACY_REGISTERED_PROJECT_ID_MAP ——
+         只认显式映射，不做前缀通配；wsp_world 这类显式登记的项目按本名命中）。
+    工具失败 / 无登记 / 非活跃 / 缺 checkout_path / 路径在盘上不存在 ⇒ None
+    （调用方按「解析不出」整段跳过本预检 —— fail-open，不新增派单失败面）。
+    """
+    try:
+        listing = call(base, "stratix_project_list", {})
+    except Exception:
+        return None
+    projects = listing.get("projects") if isinstance(listing, dict) else None
+    if not isinstance(projects, list):
+        return None
+    wanted = [instance_id]
+    if instance_id in LEGACY_REGISTERED_PROJECT_ID_MAP:
+        wanted.append(LEGACY_REGISTERED_PROJECT_ID_MAP[instance_id])
+    for project in projects:
+        if not isinstance(project, dict):
+            continue
+        if project.get("project_id") not in wanted:
+            continue
+        status = project.get("status")
+        if status is not None and status != "active":
+            # 非活跃条目（archived 等）的检出不算数 —— 与 service 侧
+            # resolveDispatchRoot 的 status === 'active' 同判；继续找显式映射回落，
+            # 找不到 ⇒ None ⇒ 预检整段跳过（fail-open）。
+            continue
+        checkout = project.get("checkout_path")
+        if not isinstance(checkout, str) or not checkout.strip():
+            return None
+        if not (os.path.isdir(checkout) or os.path.isfile(checkout)):
+            return None
+        return checkout
+    return None
+
+
+def probe_allowed_paths_against_checkout(allowed_paths, checkout_path) -> tuple[list[str], list[str]]:
+    """把生效写范围逐条对照检出根探测（纯函数；只读盘上存在性）。
+
+    返回 (存在的条目, 不存在的条目) —— 按原始条目保序逐条回报：
+    前缀条目探其根段（尾缀 /** / 裸目录 ⇒ 探折叠后的目录；裸 `**` ⇒ 仓根本身）；
+    文件条目探字面路径。条目非法（绝对路径 / . .. 段 / .git）不计入探测
+    （裁决权在 MCP 路径合法性校验 —— 非法合同在受理面按路径非法拒收）。
+    """
+    present: list[str] = []
+    missing: list[str] = []
+    seen: set[str] = set()
+    for entry in allowed_paths or []:
+        normalized = _normalize_scope_entry(entry)
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        if not _is_valid_scope_entry(normalized):
+            continue
+        probe = _strip_trailing_glob(normalized)
+        if probe is None:
+            probe = normalized
+        target = os.path.join(checkout_path, *probe.split("/")) if probe else checkout_path
+        if os.path.isdir(target) or os.path.isfile(target):
+            present.append(entry)
+        else:
+            missing.append(entry)
+    return present, missing
+
+
+def checkout_missing_scope_violation_message(instance_id: str, checkout_path: str,
+                                             missing_paths: list[str]) -> str:
+    """仓落点预检的一行死因：合同写范围落点在该实例的仓里**全部**不存在。"""
+    listed = "、".join(missing_paths)
+    return (
+        f"仓落点预检：实例「{instance_id}」的登记检出 {checkout_path} 里，"
+        f"合同的写范围落点**全部**不存在（{listed}）—— "
+        "这些路径在该实例的仓里不存在，是否派错实例/仓？"
+        "核对 --instance（world 单的派单根 = projectRegistry 按 projectId 直登的检出）"
+        "与 --target-repo 后重派；本次不派单（零写副作用：不 driver_claim、不建单不派活）。"
+    )
+
+
+def checkout_partial_scope_warning_message(instance_id: str, checkout_path: str,
+                                           missing_paths: list[str]) -> str:
+    """仓落点预检的部分存在警告：放行不拦（fail-open），只提醒派单方核对。"""
+    listed = "、".join(missing_paths)
+    return (
+        f"# 仓落点预检警告：实例「{instance_id}」的登记检出 {checkout_path} 里，"
+        f"写范围落点「{listed}」不存在（部分存在 ⇒ 放行，不拦派单）—— "
+        "若这些落点应在交付期新建则忽略本警告；否则核对是否派错实例/仓。"
+    )
+
+
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
     _id[0] += 1
     body = json.dumps({"jsonrpc": "2.0", "method": method, "id": _id[0],
@@ -4627,6 +4768,15 @@ def parser() -> argparse.ArgumentParser:
                          "零交付；缺省不跳过（解析不出即本地拒派，exit 2，附 shim / "
                          "npm link 修复提示）；本旗标供未来非 CLI worker 形态显式豁免"
                          "（stderr 留痕），纯本地开关，不透传 MCP")
+    # 仓落点预检跳过旗标（本单 task_1798586015494_5）：纯本地预检开关 ——
+    # 不透传 MCP，缺省 False ⇒ 预检生效。
+    ap.add_argument("--skip-checkout-scope-precheck", dest="skip_checkout_scope_precheck",
+                    action="store_true", default=False,
+                    help="跳过仓落点预检（--target-repo world 时判合同 allowedPaths 在实例"
+                         "登记检出里是否全部不存在）：全部不存在 ⇒ 本地拒派（exit 2，"
+                         "提示是否派错实例/仓）；部分存在 ⇒ 警告放行；检出根解析不出 ⇒ "
+                         "整段跳过（fail-open）。缺省不跳过；本旗标供显式豁免"
+                         "（stderr 留痕），纯本地开关，不透传 MCP")
     ap.add_argument("--allowed-path", action="append", default=[],
                     help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次；"
                          "每条额外派生一条「同目录树 __tests__」缺省白名单并入合同"
@@ -5123,6 +5273,36 @@ def main(argv: list[str] | None = None) -> int:
     # 落进下面的 resolve_character 会拿 None 去查名册（把合并请求变成一次 registry 误调用）。
     if a.cmd == "merge":
         return run_merge(base, a)
+
+    # 仓落点预检（@since task_1798586015494_5 · mission_1798582251273_31）：
+    # --target-repo world 时判合同的生效写范围在 --instance 登记检出里是否**全部**
+    # 不存在 —— 全部不存在 = 派错实例/仓，worker 领单无处下笔（实证
+    # mission_1798580310948_3：阻塞 ~3.5 分钟零交付终态，白烧一轮派发）⇒ 零写副作用拒派。
+    # 位置：discover 之后、driver_claim **之前** ⇒ 拒派不占 driver、不建单不派活；
+    # 部分存在 ⇒ 警告放行；检出根解析不出 ⇒ 整段跳过（fail-open，不新增派单失败面）。
+    # 续 WIP 派单整段跳过：world 单与 continueFromTaskId 在受理面互斥（基点只有
+    # repo 相对一种说法），这条组合本来就派不出去。
+    if (a.cmd == "assign" and a.target_repo in CHECKOUT_SCOPE_PROBE_TARGET_REPOS
+            and a.instance and not continue_order):
+        if a.skip_checkout_scope_precheck:
+            print("# 仓落点预检跳过：--skip-checkout-scope-precheck 显式给出 —— "
+                  "不判合同写范围在实例登记检出里的存在性（审计留痕）", file=sys.stderr)
+        else:
+            checkout_path = project_checkout_path_for_instance(base, a.instance)
+            if checkout_path is None:
+                print(f"# 仓落点预检跳过：实例「{a.instance}」的登记检出解析不出"
+                      f"（读口失败 / 未登记 / 非活跃 / checkout_path 缺失或不存在）"
+                      "—— fail-open 放行", file=sys.stderr)
+            else:
+                present_paths, missing_paths = probe_allowed_paths_against_checkout(
+                    effective_allowed_paths, checkout_path)
+                if missing_paths and not present_paths:
+                    print(checkout_missing_scope_violation_message(
+                        a.instance, checkout_path, missing_paths), file=sys.stderr)
+                    return 2
+                if missing_paths:
+                    print(checkout_partial_scope_warning_message(
+                        a.instance, checkout_path, missing_paths), file=sys.stderr)
 
     # 编组交付物必须在任何写调用之前本地预检；只读 status 失败时不派单。
     if a.mission_id is not None:
