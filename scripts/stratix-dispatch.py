@@ -16,6 +16,7 @@
       [--preset-path PATH ...] \
       [--baseline-preflight fast|all|off] \
       [--target-repo server|world|docs] \
+      [--skip-host-cli-precheck] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
@@ -434,6 +435,27 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
   判定是纯函数（不 IO、不建单、不占 driver），位置在本地校验入口
   （discover / driver_claim 之前）⇒ 拒派路径零副作用。
 
+宿主 CLI 预检（预检 C；仅 assign 生效；本单 task_1798556009947_15）：
+  assign 且将创建任务工作区时判宿主 stratix 可解析性：shutil.which('stratix')
+  解析不出 ⇒ 业务拒绝（退出码 2，零副作用：不 discover、不 driver_claim、
+  不建单不派活）。why：d77bab40（restore S4 CLI publish packaging）起 gateway
+  对带工作区的 spawn 注入 <stratix-worker-bootstrap> 版本门
+  （src/stratix-gateway/service/task-execution.ts 的 workerPromptWithVersionGate
+  —— 有 workspacePath 才注入），worker 开工第一步必须跑
+  `stratix version --json`，退出码非 0 即停止后续动作；宿主解析不出 stratix
+  ⇒ worker 领单第一步就死（实证 2026-12-29 晚：task_1798554761904_3 /
+  task_1798554803542_6 各 ~78 秒零交付失败 —— ~/.npm-global/bin 空、主检出
+  node_modules/.bin 无 stratix）。环境缺口要在派单侧 fail-fast，别等 worker
+  领任务跑起来才发现。与预检 A / B 的「识别不出 ⇒ 放行」相反，这道闸
+  fail-closed：which 找不到就是找不到，派出去必死无疑。
+  报错文案给可操作修复提示二选一：
+    ① 补 shim（~/.local/bin/stratix → `exec node <仓>/bin/stratix.js "$@"`）；
+    ② 或在 stratix 主检出里 npm link。
+  判据只看 PATH 解析（shutil.which），不探 shim 内容、不试运行、不触网。
+  --skip-host-cli-precheck 显式跳过（供未来非 CLI worker 形态；缺省不跳过，
+  跳过时 stderr 留痕一行，不静默）。纯本地预检开关，不透传 MCP。
+  注：src/ 注入面的根治（例如注入仓内绝对路径调用）另立单，不在本单范围。
+
 STRATIX_MCP_URL 优先参与探测；具备 result/driver/wait 新工具的服务优先于旧服务。
 """
 import argparse
@@ -441,6 +463,7 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -3757,6 +3780,48 @@ def whitespace_evidence_warning_message(hints: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# 宿主 CLI 预检（预检 C · task_1798556009947_15）
+# ---------------------------------------------------------------------------
+# 事故形态（2026-12-29 晚，d77bab40 restore S4 CLI publish packaging 上 master 后）：
+#   gateway 对带工作区的 spawn 注入 <stratix-worker-bootstrap> 版本门
+#   （src/stratix-gateway/service/task-execution.ts 的 workerPromptWithVersionGate
+#   —— 有 workspacePath 才注入），worker 开工第一步必须跑 `stratix version --json`，
+#   退出码非 0 即停止后续动作。当晚宿主上没有任何全局 stratix 命令
+#   （~/.npm-global/bin 空、主检出 node_modules/.bin 无 stratix）⇒ 两单领单即死：
+#   task_1798554761904_3（发版验收）/ task_1798554803542_6（m5 首派）各 ~78 秒
+#   零交付失败（zero_change），白烧一个车道。受理侧不预检宿主 CLI 可解析性 =
+#   环境缺口要等 worker 领任务跑起来才发现 —— 本段把它提到派单侧 fail-fast。
+#
+# 口径：assign 且将创建任务工作区（assign 恒带 workspace）⇒ shutil.which('stratix')
+#   判宿主可解析；解析不出 ⇒ 业务拒绝（退出码 2，零副作用：本预检挂在本地校验
+#   入口的警告族之后、discover 之前 ⇒ 不触网、不 driver_claim、不建单不派活）。
+#   与预检 A / B 的「识别不出 ⇒ 放行」相反，这道闸 **fail-closed**：环境缺口是
+#   可确定性判定的 —— which 找不到就是找不到，派出去必死无疑。
+#   判据只看 PATH 解析：不探 shim 内容、不试运行、不触网。
+#   --skip-host-cli-precheck 显式跳过（供未来非 CLI worker 形态；缺省不跳过，
+#   跳过时 stderr 留痕一行，不静默）。纯本地预检开关，不透传 MCP。
+#   注：src/ 注入面的根治（例如注入仓内绝对路径调用）另立单，不在本单范围。
+
+
+def host_cli_precheck_violation_message() -> str:
+    """预检 C 的拒收文案 —— 给可操作的修复提示：补 shim 或 npm link。"""
+    return (
+        "宿主 CLI 预检（预检 C）：宿主 PATH 上解析不出 stratix 可执行 —— 带工作区的任务"
+        "在 gateway 侧会被注入 worker 版本门（开工第一步必须跑 `stratix version --json`"
+        "自检，退出码非 0 即停止后续动作），派出去必然 worker 领单即死、零交付"
+        "（实证 task_1798554761904_3 / task_1798554803542_6 各 ~78 秒失败）；"
+        "本次不派单（零副作用：不 discover、不 driver_claim、不建单不派活）。"
+        "修复二选一："
+        "① 补 shim：创建 ~/.local/bin/stratix，内容"
+        " `exec node <仓>/bin/stratix.js \"$@\"`（<仓> 换成 stratix 主检出的绝对路径，"
+        "并 chmod +x）；"
+        "② 或在 stratix 主检出里 npm link（把 stratix 挂上全局 PATH）。"
+        "若未来 worker 形态不再依赖宿主 CLI，用 --skip-host-cli-precheck 显式跳过本预检"
+        "（审计留痕）。"
+    )
+
+
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
     _id[0] += 1
     body = json.dumps({"jsonrpc": "2.0", "method": method, "id": _id[0],
@@ -4248,6 +4313,16 @@ def parser() -> argparse.ArgumentParser:
                          "all 全部实跑（长套件场景显式选它）；off 完全不跑；"
                          "缺省不发送（公开默认：fast —— MCP 侧缺省生效）；"
                          "三值之外本地拒派（argparse 拒收，退出码 2，零副作用）")
+    # 宿主 CLI 预检跳过旗标（本单 task_1798556009947_15）：纯本地预检开关 ——
+    # 不透传 MCP，缺省 False ⇒ 预检生效（fail-closed）。
+    ap.add_argument("--skip-host-cli-precheck", dest="skip_host_cli_precheck",
+                    action="store_true", default=False,
+                    help="跳过宿主 CLI 预检（预检 C）：不再判 PATH 上能否解析 stratix ——"
+                         "带工作区的任务在 gateway 侧会被注入 worker 版本门（开工第一步"
+                         "必须跑 stratix version --json），宿主解析不出 ⇒ worker 领单即死、"
+                         "零交付；缺省不跳过（解析不出即本地拒派，exit 2，附 shim / "
+                         "npm link 修复提示）；本旗标供未来非 CLI worker 形态显式豁免"
+                         "（stderr 留痕），纯本地开关，不透传 MCP")
     ap.add_argument("--allowed-path", action="append", default=[],
                     help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次；"
                          "每条额外派生一条「同目录树 __tests__」缺省白名单并入合同"
@@ -4651,6 +4726,21 @@ def main(argv: list[str] | None = None) -> int:
         if whitespace_evidence_hints:
             print(whitespace_evidence_warning_message(whitespace_evidence_hints),
                   file=sys.stderr)
+        # 宿主 CLI 预检（预检 C · 本单 task_1798556009947_15）：assign 恒带 workspace
+        # ⇒ gateway 恒注入 worker 版本门（workerPromptWithVersionGate：有
+        # workspacePath 才注入），宿主解析不出 stratix ⇒ worker 领单第一步就死、
+        # ~78 秒零交付（实证 task_1798554761904_3 / task_1798554803542_6）。
+        # 派单侧 fail-fast：shutil.which('stratix') 判不出 ⇒ 业务拒绝（exit 2），
+        # 位置在 discover 之前 ⇒ 零副作用（不触网、不 driver_claim、不建单不派活）。
+        # --skip-host-cli-precheck 显式跳过（供未来非 CLI worker 形态；缺省不跳过，
+        # 跳过时留痕一行，不静默）。
+        if a.skip_host_cli_precheck:
+            print("# 宿主 CLI 预检跳过：--skip-host-cli-precheck 显式给出 —— "
+                  "不判宿主 stratix 可解析性（供非 CLI worker 形态；审计留痕）",
+                  file=sys.stderr)
+        elif shutil.which("stratix") is None:
+            print(host_cli_precheck_violation_message(), file=sys.stderr)
+            return 2
 
     base = discover()
     print(f"# MCP: {base}", file=sys.stderr)
