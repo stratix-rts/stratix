@@ -26,6 +26,10 @@
  *      时钟起点同源取真实 epoch）。
  */
 
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
 import { taskFailureCode } from '@stratix-rts/task-engine';
 
 import type { TransportEvent } from '../../../app/services/cli-transport/transport';
@@ -479,6 +483,9 @@ describe('失联处置集成（真执行环 + deliver 包装挂处置节点）',
 
   it('timeout 判定 ⇒ 任务自动落 failed：output 串首「空闲超时：」⇒ 分类码 idle_timeout', async () => {
     const store = createStore();
+    // 落盘面隔离（@since task_1798560149141_1）：执行环的熔断持久化等缺省真盘口
+    //   （dataDir 缺省 = 机器真实数据目录）钉进本用例临时目录。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-disposition-exec-'));
     const clock = makeClock(Date.now());
     const clockStart = clock.now();
 
@@ -502,7 +509,8 @@ describe('失联处置集成（真执行环 + deliver 包装挂处置节点）',
 
     const service = createStratixService({
       store,
-      taskExecution: { createTransport: factory },
+      // 落盘面隔离（@since task_1798560149141_1）：执行环缺省真盘口钉进本用例临时目录。
+      taskExecution: { createTransport: factory, dataDir: dir },
     });
     const created = service.character.createCharacter({
       name: '伽马',
@@ -564,5 +572,6 @@ describe('失联处置集成（真执行环 + deliver 包装挂处置节点）',
     releaseTask();
     await new Promise((resolve) => setTimeout(resolve, 50));
     void service;
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
