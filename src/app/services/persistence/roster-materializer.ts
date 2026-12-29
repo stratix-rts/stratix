@@ -111,12 +111,27 @@ function skippedResult(instanceId: ProjectInstanceId, reason: RosterMaterializeS
 // 对外：物化（DB 半）
 // ============================================================================
 
+/**
+ * **可物化角色**（@since task_1798582816926_20）—— roster 角色定义 + 两条**运行层**初值。
+ *
+ * why 扩这一档（不是另写一条写路径）：MCP 侧「把角色登记到指定副本」要复用本物化器的
+ *   幂等与容量守门，但它给的是**建档参数**（皮肤 / 模型绑定），不是契约里的角色定义
+ *   —— roster 契约**不拥有**这两项（它们是运行层字段，见文件头「字段归属表」）。
+ *   ⇒ 契约路径不传这两项 ⇒ 行为逐字不变（建行时仍留空）；MCP 路径传了就落库。
+ */
+export interface MaterializableRoleDefinition extends RosterRoleDefinition {
+  /** 皮肤资源键（运行层字段；缺省 = 不绑定）。 */
+  readonly skinId?: string;
+  /** 角色级模型绑定（运行层字段；缺省 = 不绑定）。 */
+  readonly model?: string;
+}
+
 /** 物化选项（DB 半）。 */
 export interface RosterMaterializeOptions {
   /** 目标副本 id（= 新副本；**不是**默认沙盒）。 */
   readonly instanceId: ProjectInstanceId;
-  /** roster 角色定义清单（读盘半的产物）。 */
-  readonly roles: readonly RosterRoleDefinition[];
+  /** roster 角色定义清单（读盘半的产物；可带皮肤 / 模型绑定两条运行层初值）。 */
+  readonly roles: readonly MaterializableRoleDefinition[];
   /** 建行时间戳（epoch ms；缺省 = 现在）。 */
   readonly now?: number;
   /** 日志口（缺省静默）。 */
@@ -178,6 +193,9 @@ function countInstanceCharacters(db: SqliteDatabaseLike, instanceId: ProjectInst
  *
  * why 运行态字段建行时留空/取初值：`appearance` / `skin_id` / `external_session_id` 是**运行层**的
  *   （外观由用户挑、外部会话由首次对话产生）⇒ 物化不编造它们。
+ *   ⚠️ `skin_id` / `model` 的例外（@since task_1798582816926_20）：契约路径**不传**这两项
+ *   ⇒ 仍留空（逐字不变）；MCP「登记到指定副本」路径**显式传** ⇒ 落库（调用方要什么给什么，
+ *   不静默丢字段）。`model` 列由 `ensureGameSaveTables` 兜底建出（v18），老库也能直接物化。
  */
 function insertMaterializedRow(
   db: SqliteDatabaseLike,
@@ -191,14 +209,16 @@ function insertMaterializedRow(
     level: number;
     experience: number;
     contextEnabled: boolean;
+    skinId: string | null;
+    model: string | null;
     now: number;
   }
 ): void {
   db.prepare(
     `INSERT OR IGNORE INTO ${CHARACTERS_TABLE}
        (id, name, kind, persona, level, exp, appearance, body_type, skin_id,
-        external_session_id, context_enabled, created_at, updated_at, instance_id, role_id)
-     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?)`
+        external_session_id, context_enabled, created_at, updated_at, instance_id, role_id, model)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, ?, ?)`
   ).run(
     row.id,
     row.name,
@@ -206,11 +226,13 @@ function insertMaterializedRow(
     row.persona,
     row.level,
     row.experience,
+    row.skinId,
     row.contextEnabled ? 1 : 0,
     row.now,
     row.now,
     row.instanceId,
-    row.roleId
+    row.roleId,
+    row.model
   );
 }
 
@@ -310,6 +332,9 @@ export function materializeRosterCharacters(
         level: role.level,
         experience: role.experience,
         contextEnabled: role.contextEnabled,
+        // 皮肤 / 模型绑定：契约路径不传（留空，行为逐字不变）；MCP 路径显式传（调用方要什么给什么）。
+        skinId: role.skinId ?? null,
+        model: role.model ?? null,
         now,
       });
       created.push(characterId);

@@ -252,6 +252,8 @@ export const projectUpdateTool: ToolSpec = {
     '何时不用：登记新项目 —— 用 stratix_project_register；收起项目 —— 用 stratix_project_archive。',
     '边界：只改给了的字段（不给 = 不改）。改检出路径时**重跑注册校验**（新路径必须是 git 仓、不能与其它项目重叠）—— 校验不过零副作用拒收。' +
     '变更追加一条审计（append-only，含变更前后）。',
+    '目标定位（@since task_1798582816926_20）：project_id **按注册表原样精确命中** —— 注册表里登记过的 id 就是它自己（`wsp_` 开头的 id 也一样：那可能是显式登记过的项目 id，不是旧实例别名）。' +
+    '精确命中不到时才走**显式**迁移映射（`wsp_sandbox` / `wsp_demo` → `stratix`）；两处都没有 ⇒ 报「项目未注册」，**不折到别的项目**（零副作用）。',
     '错误：invalid_arguments（项目未注册 / 字段形状非法 / 检出不是 git 仓 / 路径重叠）/ internal_error（注册表落盘失败）。',
   ].join('\n'),
   inputSchema: {
@@ -316,6 +318,7 @@ export const projectArchiveTool: ToolSpec = {
     '何时不用：删项目 —— 本工具不删数据（归档只是收起，任务 / 账本 / 工作区都留着）；改项目字段 —— 用 stratix_project_update。',
     '边界：只切换状态（active ⇄ archived），**绝不**删除检出目录、账本、任务或工作区。' +
     '归档不影响已经在跑的任务。变更追加一条审计。',
+    '目标定位（@since task_1798582816926_20）：与 stratix_project_update 同一口径 —— project_id 按注册表**原样精确命中**（`wsp_` 开头也按本名），命中不到才走显式迁移映射；都没有 ⇒ 报「项目未注册」，零副作用。',
     '错误：invalid_arguments（项目未注册 / archived 不是布尔）/ internal_error（注册表落盘失败）。',
   ].join('\n'),
   inputSchema: {

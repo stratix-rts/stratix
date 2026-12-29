@@ -1148,6 +1148,47 @@ export type TaskOrphanSettleOutcome =
     };
 
 /**
+ * 「把角色登记到指定副本」的入参（@since task_1798582816926_20 · 断点②）。
+ *
+ * why 单列一份（不直接复用 app 层的 spec 类型）：协议层只认**形状**，
+ *   落库 / 镜像发布那些事在组合根那侧适配（工具层零 fs / 零 sqlite）。
+ */
+export interface CharacterInstanceRegistrationSpec {
+  /** 目标副本 / 项目 id（须为已注册项目 id 或既有实例 id）。 */
+  readonly instanceId: string;
+  /** 角色人格局名。 */
+  readonly name: string;
+  /** 绑定的 CLI agent 种类。 */
+  readonly agentKind: string;
+  /** 人设提示词（缺省 = 空）。 */
+  readonly persona?: string;
+  /** 皮肤资源键（缺省 = 不绑定）。 */
+  readonly skinId?: string;
+  /** 角色级模型绑定（缺省 = 不绑定）。 */
+  readonly model?: string;
+}
+
+/**
+ * 登记结果（成功 / 失败；失败带稳定机器可读码）。
+ *
+ * why 失败也带码：工具层据此把「副本不存在」「重名」「库异常」分开说 ——
+ *   混成一句「登记失败」会让调用方瞎试（重名要改名、副本不存在要先登记项目）。
+ */
+export type CharacterInstanceRegistrationOutcome =
+  | { readonly ok: true; readonly character: CharacterView }
+  | {
+      readonly ok: false;
+      readonly code:
+        | 'invalid_arguments'
+        | 'not_found'
+        | 'duplicate'
+        | 'capacity'
+        | 'internal_error';
+      readonly error: string;
+      readonly hint?: string;
+    };
+
+/**
  * 数据面端口（MCP 侧对 core 总线与状态的**唯一**依赖面）。
  *
  * why 是端口而不是直接 import core/store：工具语义与「状态从哪来、命令往哪投」解耦，
@@ -1816,6 +1857,22 @@ export interface McpHost {
    *   绝不回一份「项目列表为空」冒充「真没有项目」。
    */
   readonly projectRegistry?: ProjectRegistryService;
+  /**
+   * **把角色登记到指定副本**（@since task_1798582816926_20 · 断点②）——
+   * `stratix_character_create` 的可选 `instance_id` 的唯一落点。
+   *
+   * why 是端口：登记要**落库**（characters 行带 instance_id）+ **发布镜像**
+   *   （驾驶面按项目取数要看得到它 ⇒ 派单守门解析得到归属）——
+   *   协议层与工具层零 fs / 零 sqlite ⇒ 只能经端口（与 `projectRegistry` 同一款纪律）。
+   *   权威实现 = app/services/project-role-materializer.ts 的
+   *   `createProjectCharacterMaterializer`（走既有 roster 物化通道：幂等 + 容量守门齐备）。
+   *
+   * 缺省 = 本进程没有这条通道（stdio 等宿主）⇒ 工具如实报 internal_error，
+   *   绝不假装登记成功（也不落一半：登记是全有或全无）。
+   */
+  readonly registerCharacterInInstance?: (
+    spec: CharacterInstanceRegistrationSpec,
+  ) => CharacterInstanceRegistrationOutcome;
   /**
    * goal 爬山循环服务（SAC E15）—— `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`
    * 的唯一落点：get 只读；propose 只提案不采纳（暂存 latest-wins）；advance 读证据文件
