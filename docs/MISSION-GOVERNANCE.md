@@ -226,6 +226,9 @@
 与门序（①相位 → ②血统检查点 → ③结算 → ④其它未过检查点 → ⑤探针三态）**不变** ——
 本门是⑤内部的新分支，不新增触发时机、不新增相位取值。
 
+> 2026-12-30 更新（R7 · task_1798562094611_11）：本门落下后还会**追加**查一路收割回执（见下方 R7）；
+> 回执也没有 ⇒ 才维持 `no-auditable-merge-evidence`。本节正文不重写。
+
 - **内容级等价不得单独作为通过依据**：patch-id 等价 / 内容级收编只作为**补充信号**
   （`stratix_delivery_merge` 台账、收编判定的 `adopted` 结论），不能替代图可达性正结论
   进重评放行判据 —— 收编判定自己也写着「没有内容级证明不改血统判定」；
@@ -252,6 +255,50 @@ docs 线 = stratix **同仓**的长期分支 `docs/product-atlas`（文档单经
 - **没配 docs 线的部署**：`origin/docs/product-atlas` 引用解不出来 ⇒ 该基线不参与、不告警 ——
   结论与引入前逐字相同（「没有这条线」≠「判不了」）；任一基线**判不了** ⇒ `unknown`，不猜、不关。
 - **纯报告豁免道一字不动**：主仓战报（`reports/weak-model/**`）照旧走纯报告豁免 / 本就在 master 血统。
+
+**R7 增补（@since task_1798562094611_11 · mission_1798560228574_3 第二棒：lineage 回执读口网关接线 ——
+收割回执作为第四路证据）**：
+
+**事故（2026-12-29 晚，父会话真机四连：mission_1798555954543_11 / _15 / _19 / _22）**：四条交付都经
+`stratix_delivery_merge` 正常收割（`outcome=merged` + `mergeCommit` 落 `delivery-merges-audit.jsonl`），
+settle head 实测都在 master 祖先链上 —— 编组任务却永远停在待复核，父会话被迫逐条 `stratix_mission_complete`。
+**断点在证据源，不在「没并回」**：R5 兜底证据门吃的是守门证据，守门证据来自服务侧**内存台账**
+（`MissionDeliveryLineageLedger`，进程重启即失忆）+ 任务离开世界态后点名不出任何任务 ⇒ 守门回**空结论**
+（`violations` / `skipped` / `onMaster` 全空）⇒ R5 判 `no-auditable-merge-evidence` ⇒ 永不自动关单。
+R5 的「判不了 ≠ 判过」是对的 —— 缺的是**第二条持久的证据源**：收割回执本身（append-only 账本、
+任务 id ↔ 合并提交、跨重启活着）。
+
+**口径（判据变更落档：回执 = 账，双证 = 账 + 图可达）**：血统重评在 R5 兜底证据门落下时**追加**查一路
+**收割回执**（`delivery-merges-audit.jsonl` 的 `merged` / `already_merged` 行）——
+
+- **回执单独不算证据**：回执是「人写的账」，合并提交必须经复核探针（`getMissionMergeCommitProbe`，与
+  supersede 放行道同一台、基线表同源）判「是基线祖先」才进 `mergeReceipts` 证据桶；不在基线上
+  （本地并了没推上远端）/ 判不了 / 探针缺席 ⇒ 这条回执不算证据（fail closed）。
+- **归属经台账拼装，不猜**：账本按任务 id 记、不带编组 id ⇒ 经任务→编组归属台账
+  （`delivery-mission-bindings.jsonl`）归并；拼不出归属的回执不归任何编组（归错编组 = 替别的单作证）；
+  绑在别的编组名下的回执不替这条编组作证。
+- **一条经复核的回执都没有 ⇒ 维持 `no-auditable-merge-evidence`**，detail 如实写明是哪一态
+  （读不到账 / 查了没有 / 探针缺席 / 回执在案但提交不在基线上）——「判不了 ≠ 判过」不破坏。
+- **只追加一路证据源，不放宽任何门**：越线 / 判不了 / 已有守门证据的单原样返回（回执不救越线）；
+  结算门、其它未过检查点门、血统检查点门照旧；放行仍走 `completeMission` 同一条相位机。
+  本路是⑤内部兜底证据门之后的新分支（manager 的 ⑤′），不新增触发时机、不新增相位取值。
+- **R5「内容级等价不得单独作为通过依据」不破坏**：回执不是内容级等价，且同样只作补充信号 ——
+  锚定到图可达的合并提交上才够格进放行判据（与未并回清单 / failed 救援对同一本账同一把尺）。
+- **读口由网关在读面登记（core 零 IO）**：`stratix_mission_status` 在血统惰性重评**之前**，板上有待复核
+  候选 ⇒ 读两本账 → `indexDeliveryMergeReceiptsByMission` → `setMissionDeliveryMergeReceiptReader`
+  登记同步读口；无候选不读盘（读路径不许变成 IO 热点）。账本 missing ⇒ 空集（查了没有）；
+  读不到 / degraded / 没有 dataDir ⇒ null（读不到账）。读口缺席时判定与 R5 逐字一致。
+- **留痕**：按回执放行的检查点写「守门零证据，按收割回执放行（delivery-merges-audit 台账 + 合并提交
+  基线图可达双证）」+「任务 X 经 stratix_delivery_merge 并回（合并提交 Y，merged）」逐条点名
+  （锚点是合并提交 ⇒ 事后 `git merge-base --is-ancestor <mergeCommit> <基线>` 可复算；docs 线并回
+  逐条点名是哪条线，不冒充「在 master 上」）；读面回执 `lineage_reevaluation.detail` 带同一句放行依据
+  （不必翻检查点才知道靠什么关的）。
+- **落点**：判据 `src/core/mission/reevaluation.ts` 的 `decideMergeReceiptFallback`；拼装与登记处
+  `src/core/mission/merge-receipts.ts`；接线 `src/stratix-gateway/mcp/tools/mission.ts` 的
+  `installMergeReceiptReaderOnStatusRead`。测试钉：`src/core/mission/__tests__/mission-lineage-merge-receipts.test.ts`
+  （判据表 + manager ⑤′）与 `src/stratix-gateway/mcp/__tests__/mission-lineage-merge-receipts.test.ts`
+  （读面接线：临时 dataDir 两本账 + 真工具面 —— 读一次即关单 / 账本 missing / 提交不在基线图 / 归属拼不出 /
+  degraded / 无候选不读盘）。
 
 ## docs 线承接：target_repo=docs 的受理、归属与合并落点（task_1798418256307_41）
 
