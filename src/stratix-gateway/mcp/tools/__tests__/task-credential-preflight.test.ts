@@ -150,6 +150,8 @@ describe('派单前通道凭据预检', () => {
     expect(envelope.data.character).toMatchObject({ id: 'ch_worker', agent_kind: 'codex' });
     expect(envelope.data.status).toBe('queued');
     expect(Object.keys(envelope.data).sort()).toEqual([
+      // task_1798514396126_81：受理回执 queued 时新增 queueReason 五键（键入列同步，断言机制不动）。
+      'blocking_task_id',
       'character',
       'driver',
       // task_1797908333930_10：扇出前成本预估（两档计价）+ 累计消耗口径（显式声明）——
@@ -161,9 +163,13 @@ describe('派单前通道凭据预检', () => {
       'idempotent_replay',
       'idle_timeout_ms',
       'max_output_events',
+      'missing_dependency_ids',
+      'missing_instance_id',
       'mission_id',
       'origin',
       'poll',
+      'queue_reason',
+      'queue_wait_ms',
       'queued_at',
       'status',
       'task_id',

@@ -241,11 +241,14 @@ describe('派单前验收命令环境预检', () => {
 
     expect(envelope.ok).toBe(true);
     expect(Object.keys(envelope.data).sort()).toEqual([
+      // task_1798514396126_81：受理回执 queued 时新增 queueReason 五键（键入列同步，断言机制不动）。
+      'blocking_task_id',
       'character', 'driver',
       // task_1797908333930_10：扇出前成本预估 + 累计消耗口径（受理面恒带这两段）。
       'fanout_budget', 'fanout_cost_estimate',
       'idempotency_key', 'idempotent_replay', 'idle_timeout_ms',
-      'max_output_events', 'mission_id', 'origin', 'poll', 'queued_at', 'status', 'task_id',
+      'max_output_events', 'missing_dependency_ids', 'missing_instance_id', 'mission_id',
+      'origin', 'poll', 'queue_reason', 'queue_wait_ms', 'queued_at', 'status', 'task_id',
       // task_1797313713300_6：本夹具派单未显式传 timeout_ms ⇒ 受理回执新带 timeout_default_warning
       //   （缺省超时误杀防御）。键入列本身是这条特性的合法同步点 —— 断言机制（精确清单）不动。
       'timeout_default_warning', 'timeout_ms', 'title', 'wait', 'workspace',

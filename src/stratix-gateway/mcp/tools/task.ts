@@ -146,6 +146,10 @@ import {
   type TaskAssetLanding,
   type TaskDeliveryWriteScopeAudit,
   type TaskNodeModulesDependency,
+  taskQueueReasonOf,
+  type TaskQueueReasonInput,
+  type TaskQueueReasonResult,
+  type TaskQueueSubject,
 } from '@stratix-rts/task-engine';
 
 import {
@@ -609,7 +613,7 @@ function timeoutWarningFor(task: CharacterTask | PersistedTaskRecord): string | 
 
 type Origin = (typeof ORIGIN_VALUES)[number];
 
-function assignmentReceipt(
+export function assignmentReceipt(
   task: CharacterTask | PersistedTaskRecord,
   state: WorldState,
   origin: Origin,
@@ -652,10 +656,39 @@ function assignmentReceipt(
 ) {
   const character = state.characters.find((item) => item.id === task.characterId);
   const workspace = 'workspace' in task ? task.workspace : undefined;
+  // —— 排队原因五键（@since task_1798514396126_81 · 需求③）——
+  //   只对 queued 任务给出（其余相位连键都不出现 —— 与 task-result-node 的投影同一口径）。
+  //   判据单源 = @stratix-rts/task-engine 的 taskQueueReasonOf（与出队守门 / 结果读口共用
+  //   这一份，绝不在回执层另写一份判据）。工具层拿不到服务侧进程内的 busy 集
+  //   （app/services/task-service.ts 的并发纪律表）⇒ 不传 busyCharacters，判据按 tasks
+  //   在办状态缺省推导（running / awaiting_approval 即忙）—— 与读口投影同口径；
+  //   局限如实记下：受理瞬间「刚入队还没起跑」的自家单可能被按 character_busy 归因。
+  const queueInfo: TaskQueueReasonResult | null =
+    task.status === 'queued'
+      ? taskQueueReasonOf({
+          subject: task as TaskQueueSubject,
+          tasks: state.tasks ?? [],
+          missions: state.missions ?? [],
+          activeInstanceId: state.activeInstanceId,
+          now: Date.now(),
+        } satisfies TaskQueueReasonInput)
+      : null;
   return {
     task_id: task.id,
     character: { id: task.characterId, name: character?.name ?? null, agent_kind: character?.agentKind ?? null },
     status: task.status,
+    // 排队原因（@since task_1798514396126_81）：**只对 queued 任务给出**，五键成组出现
+    //   （原因 / 占着谁 / 已等多久 / 缺哪条依赖 / 缺哪本副本），消费方不必按 reason 再猜
+    //   该看哪个键。非 queued 的回执形状与引入前逐字不变（零回退）。
+    ...(queueInfo !== null
+      ? {
+          queue_reason: queueInfo.reason,
+          blocking_task_id: queueInfo.blockingTaskId,
+          queue_wait_ms: queueInfo.queueWaitMs,
+          missing_dependency_ids: [...queueInfo.missingDependencyIds],
+          missing_instance_id: queueInfo.missingInstanceId,
+        }
+      : {}),
     ...(requestedInstance !== null ? { instance_id: requestedInstance } : {}),
     /** 派单方给的目标标题（trim 后）；没给为 null（标题由需求全文首句推导）。 */
     title,
@@ -2539,6 +2572,7 @@ const taskAssignToolBase: ToolSpec = {
     'mission_id 指向的编组任务已终态（phase=done / phase=cancelled）时同样拒收（mission_terminal / 零副作用，details.reason=mission_terminal_done / mission_terminal_cancelled）：终态编组任务接不了任务终态回报（历史不改写），挂了就是把交付挂到孤儿上 —— 要继续就新建一条编组任务（stratix_mission_create + stratix_mission_confirm）后挂 mission_id 派单。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
+    '回执排队原因（@since task_1798514396126_81）：任务受理为 queued 时，回执带五键成组的排队归因 —— queue_reason（character_busy / instance_not_ready / dependency_not_ready / unknown / null=刚排上还没到滞留阈值）、blocking_task_id（占着该角色执行位的那条任务）、queue_wait_ms、missing_dependency_ids、missing_instance_id；判据与出队守门 / stratix_task_status 读口共用同一份（@stratix-rts/task-engine 的 taskQueueReasonOf）。非 queued 受理（直接开跑 / 直达 failed）不带这组键，回执形状与引入前逐字不变。',
     'idempotencyKey 是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
     `referenceFiles 是可选的参考图数组（最多 ${MAX_REFERENCE_FILES} 个本地图片的**绝对路径**）：派单前逐条校验 —— 只接受数据目录下的 task-artifacts/ 与 textures/ 两处允许目录里的现存图片（png / jpg / jpeg / webp），单文件 ≤ 10 MB、合计 ≤ 50 MB；不合法一律 invalid_arguments **零副作用拒收**（不建单、不派活、不起 CLI）。当前仅 minimax（mcode）支持图像透传，其它 CLI 通道带图一律 unsupported_kind 零副作用拒收；不要改用文本路径冒充看图。不给时行为与旧版逐字不变。`,
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
