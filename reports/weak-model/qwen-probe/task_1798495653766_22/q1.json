@@ -1,0 +1,246 @@
+{
+ "task_id": "task_1798495653766_22",
+ "question_no": 1,
+ "question": "列出当前所有任务及其状态。",
+ "model": "newapi/qwen4-35b-a3b",
+ "gateway": "http://127.0.0.1:7843/mcp",
+ "started_at": "2026-12-29T00:10:48.056Z",
+ "tools_offered": [
+  "stratix_mission",
+  "stratix_task",
+  "stratix_pipeline",
+  "stratix_goal",
+  "stratix_session",
+  "stratix_driver",
+  "stratix_delivery",
+  "stratix_release",
+  "stratix_executor",
+  "stratix_dispatch",
+  "stratix_program",
+  "stratix_team",
+  "stratix_context",
+  "stratix_field",
+  "stratix_ledger",
+  "stratix_governance",
+  "stratix_vision",
+  "stratix_label"
+ ],
+ "tools_offered_total_on_face": 108,
+ "rounds": [
+  {
+   "round": 1,
+   "at": "2026-12-29T00:29:13.286Z",
+   "ms": 1105229,
+   "stop_reason": "tool_use",
+   "usage": {
+    "input_tokens": 88571,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 1036
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 4108,
+   "thinking_excerpt": "The user is asking me to list all current tasks and their statuses. Let me think about which tool to use.\n\nThe user is saying \"列出当前所有任务及其状态\" (list all current tasks and their statuses).\n\nThere are several tools that can do this:\n- stratix_task with action=list, view=active/done/failed\n- stratix_field with action=copilot_status\n- stratix_field with action=battlefield_snapshot\n\nLet me use stratix_task with action=list and view=active to get active tasks, and possibly also get done and failed tasks. Actually, there's also an \"aggregate\" view that groups things.\n\nThe most comprehensive approach wo",
+   "assistant_text": "I'll query the current task list across the project. Let me pull both an overview and the active task details.",
+   "tool_uses": [
+    {
+     "tool": "stratix_task",
+     "arguments": {
+      "action": "list",
+      "view": "aggregate"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "view",
+      "projects",
+      "project_totals",
+      "instances",
+      "totals",
+      "read_scope"
+     ],
+     "named": {
+      "ok": true
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true}"
+     ],
+     "resultChars": 859,
+     "ms": 7,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":101,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T00:29:13.292Z\\\",\\\"view\\\":\\\"aggregate\\\",\\\"projects\\\":[{\\\"project_id\\\":\\\"stratix\\\",\\\"instance_ids\\\":[\\\"stratix\\\",\\\"wsp_sandbox\\\"],\\\"in_flight\\\":0,\\\"ready\\\":1,\\\"terminal\\\":1,\\\"tasks\\\":[{\\\"task_id\\\":\\\"task_1798499664448_3\\\",\\\"character_id\\\":\\\"pool:unclaimed\\\",\\\"status\\\":\\\"queued\\\",\\\"title\\\":\\\"S6 种子·池内排队\\\",\\\"created_at\\\":1798499664448}]}],\\\"project_totals\\\":{\\\"projects\\\":1,\\\"in_flight\\\":0,\\\"ready\\\":1,\\\"terminal\\\":1},\\\"instances\\\":[{\\\"instance_id\\\":\\\"stratix\\\",\\\"title\\\":\\\"Stratix 宿主\\\",\\\"in_flight\\\":0,\\\"ready\\\":0,\\\"terminal\\\":0,\\\"tasks\\\":[]},{\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"title\\\":\\\"默认沙盒\\\",\\\"in_flight\\\":0,\\\"ready\\\":1,\\\"terminal\\\":1,\\\"tasks\\\":[{\\\"task_id\\\":\\\"task_1798499664448_3\\\",\\\"character_id\\\":\\\"pool:unclaimed\\\",\\\"status\\\":\\\"queued\\\",\\\"title\\\":\\\"S6 种子·池内排队\\\",\\\"created_at\\\":1798499664448}]}],\\\"totals\\\":{\\\"instances\\\":2,\\\"in_flight\\\":0,\\\"ready\\\":1,\\\"terminal\\\":1},\\\"read_scope\\\":{\\\"status_reachable\\\":true,\\\"cancel_reachable\\\":false}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T00:29:13.292Z\",\"view\":\"aggregate\",\"projects\":[{\"project_id\":\"stratix\",\"instance_ids\":[\"stratix\",\"wsp_sandbox\"],\"in_flight\":0,\"ready\":1,\"terminal\":1,\"tasks\":[{\"task_id\":\"task_1798499664448_3\",\"character_id\":\"pool:unclaimed\",\"status\":\"queued\",\"title\":\"S6 种子·池内排队\",\"created_at\":1798499664448}]}],\"project_totals\":{\"projects\":1,\"in_flight\":0,\"ready\":1,\"terminal\":1},\"instances\":[{\"instance_id\":\"stratix\",\"title\":\"Stratix 宿主\",\"in_flight\":0,\"ready\":0,\"terminal\":0,\"tasks\":[]},{\"instance_id\":\"wsp_sandbox\",\"title\":\"默认沙盒\",\"in_flight\":0,\"ready\":1,\"terminal\":1,\"tasks\":[{\"task_id\":\"task_1798499664448_3\",\"character_id\":\"pool:unclaimed\",\"status\":\"queued\",\"title\":\"S6 种子·池内排队\",\"created_at\":1798499664448}]}],\"totals\":{\"instances\":2,\"in_flight\":0,\"ready\":1,\"terminal\":1},\"read_scope\":{\"status_reachable\":true,\"cancel_reachable\":false}}}}",
+     "in_list": true,
+     "thinking_before": "The user is asking me to list all current tasks and their statuses. Let me think about which tool to use.\n\nThe user is saying \"列出当前所有任务及其状态\" (list all current tasks and their statuses).\n\nThere are several tools that can do this:\n- stratix_task with action=list, view=active/done/failed\n- stratix_field with action=copilot_status\n- stratix_field with action=battlefield_snapshot\n\nLet me use stratix_task with action=list and view=active to get active tasks, and possibly also get done and failed tasks. Actually, there's also an \"aggregate\" view that groups things.\n\nThe most comprehensive approach wo"
+    },
+    {
+     "tool": "stratix_task",
+     "arguments": {
+      "action": "list",
+      "view": "active"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "tasks",
+      "read_scope"
+     ],
+     "named": {
+      "ok": true
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true}",
+      "tasks: 1 条"
+     ],
+     "resultChars": 633,
+     "ms": 7,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":102,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T00:29:13.299Z\\\",\\\"tasks\\\":[{\\\"taskId\\\":\\\"task_1798499664448_3\\\",\\\"characterId\\\":\\\"pool:unclaimed\\\",\\\"instanceId\\\":\\\"wsp_sandbox\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"status\\\":\\\"queued\\\",\\\"changedFileCount\\\":0,\\\"allowEmptyDelivery\\\":false,\\\"timing\\\":{\\\"queuedAt\\\":1798499664448},\\\"queueReason\\\":\\\"unknown\\\",\\\"queueWaitMs\\\":4488851,\\\"missingDependencyIds\\\":[],\\\"referenceFiles\\\":[],\\\"changes\\\":{\\\"files\\\":[],\\\"untracked\\\":[]},\\\"verification\\\":{},\\\"artifacts\\\":{},\\\"dependsOn\\\":[],\\\"segments\\\":[],\\\"goalTitle\\\":\\\"S6 种子·池内排队\\\",\\\"createdAt\\\":1798499664448,\\\"pendingQuestions\\\":[]}],\\\"read_scope\\\":{\\\"instance\\\":\\\"wsp_sandbox\\\",\\\"status_reachable\\\":true,\\\"cancel_reachable\\\":true}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T00:29:13.299Z\",\"tasks\":[{\"taskId\":\"task_1798499664448_3\",\"characterId\":\"pool:unclaimed\",\"instanceId\":\"wsp_sandbox\",\"driver\":\"external:mcp\",\"status\":\"queued\",\"changedFileCount\":0,\"allowEmptyDelivery\":false,\"timing\":{\"queuedAt\":1798499664448},\"queueReason\":\"unknown\",\"queueWaitMs\":4488851,\"missingDependencyIds\":[],\"referenceFiles\":[],\"changes\":{\"files\":[],\"untracked\":[]},\"verification\":{},\"artifacts\":{},\"dependsOn\":[],\"segments\":[],\"goalTitle\":\"S6 种子·池内排队\",\"createdAt\":1798499664448,\"pendingQuestions\":[]}],\"read_scope\":{\"instance\":\"wsp_sandbox\",\"status_reachable\":true,\"cancel_reachable\":true}}}}",
+     "in_list": true,
+     "thinking_before": "The user is asking me to list all current tasks and their statuses. Let me think about which tool to use.\n\nThe user is saying \"列出当前所有任务及其状态\" (list all current tasks and their statuses).\n\nThere are several tools that can do this:\n- stratix_task with action=list, view=active/done/failed\n- stratix_field with action=copilot_status\n- stratix_field with action=battlefield_snapshot\n\nLet me use stratix_task with action=list and view=active to get active tasks, and possibly also get done and failed tasks. Actually, there's also an \"aggregate\" view that groups things.\n\nThe most comprehensive approach wo"
+    }
+   ]
+  },
+  {
+   "round": 2,
+   "at": "2026-12-29T00:44:38.628Z",
+   "ms": 925327,
+   "stop_reason": "tool_use",
+   "usage": {
+    "input_tokens": 90161,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 328
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 768,
+   "thinking_excerpt": "The aggregation results are as follows:\n- 1 project (stratix), instance_ids: [\"stratix\", \"wsp_sandbox\"]\n- in_flight: 0, ready: 1, terminal: 1\n- 1 task shown: task_1798499664448_3, status is queued\n\nIn the aggregation, terminal: 1 is shown, but there's only 1 queued task in the list. Let me check the done and failed views and enumerate the terminal tasks. In the aggregation, terminal=1, but that terminal task isn't included in the task list (only up to 5 active/ready tasks are shown per instance, and terminal tasks are counted but not necessarily listed).\n\nTo get the terminal task, let me query",
+   "assistant_text": "The overview shows 1 active (queued) task and 1 terminal task, but the terminal one isn't itemized yet. Let me pull the done and failed views to itemize it.",
+   "tool_uses": [
+    {
+     "tool": "stratix_task",
+     "arguments": {
+      "action": "list",
+      "view": "done"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "tasks",
+      "read_scope"
+     ],
+     "named": {
+      "ok": true
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true}",
+      "tasks: 0 条"
+     ],
+     "resultChars": 152,
+     "ms": 5,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":103,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T00:44:38.633Z\\\",\\\"tasks\\\":[],\\\"read_scope\\\":{\\\"instance\\\":\\\"wsp_sandbox\\\",\\\"status_reachable\\\":true,\\\"cancel_reachable\\\":false}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T00:44:38.633Z\",\"tasks\":[],\"read_scope\":{\"instance\":\"wsp_sandbox\",\"status_reachable\":true,\"cancel_reachable\":false}}}}",
+     "in_list": true,
+     "thinking_before": "The aggregation results are as follows:\n- 1 project (stratix), instance_ids: [\"stratix\", \"wsp_sandbox\"]\n- in_flight: 0, ready: 1, terminal: 1\n- 1 task shown: task_1798499664448_3, status is queued\n\nIn the aggregation, terminal: 1 is shown, but there's only 1 queued task in the list. Let me check the done and failed views and enumerate the terminal tasks. In the aggregation, terminal=1, but that terminal task isn't included in the task list (only up to 5 active/ready tasks are shown per instance, and terminal tasks are counted but not necessarily listed).\n\nTo get the terminal task, let me query"
+    },
+    {
+     "tool": "stratix_task",
+     "arguments": {
+      "action": "list",
+      "view": "failed"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "tasks",
+      "read_scope"
+     ],
+     "named": {
+      "ok": true
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true}",
+      "tasks: 1 条"
+     ],
+     "resultChars": 1840,
+     "ms": 5,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":104,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T00:44:38.638Z\\\",\\\"tasks\\\":[{\\\"taskId\\\":\\\"task_1798499664429_1\\\",\\\"characterId\\\":\\\"character_1798499664349_1\\\",\\\"instanceId\\\":\\\"wsp_sandbox\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"status\\\":\\\"failed\\\",\\\"failureCode\\\":\\\"boot_crash\\\",\\\"reason\\\":\\\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\\\",\\\"changedFileCount\\\":1,\\\"allowEmptyDelivery\\\":false,\\\"timing\\\":{\\\"queuedAt\\\":1798499664429,\\\"startedAt\\\":1798499664433,\\\"completedAt\\\":1798499666351,\\\"durationMs\\\":1918},\\\"referenceFiles\\\":[],\\\"workspace\\\":{\\\"path\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\\\",\\\"branch\\\":\\\"stratix/task_1798499664429_1\\\",\\\"baseCommit\\\":\\\"cc7d558862b8e62a89256e08f87b910fb10383c3\\\",\\\"headCommit\\\":\\\"cc7d558862b8e62a89256e08f87b910fb10383c3\\\"},\\\"changes\\\":{\\\"files\\\":[],\\\"untracked\\\":[\\\"node_modules\\\"]},\\\"verification\\\":{\\\"logPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\\\"},\\\"artifacts\\\":{\\\"rescueDir\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1\\\",\\\"diffPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/workspace.diff\\\",\\\"sessionLogPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\\\"},\\\"dependsOn\\\":[],\\\"segments\\\":[],\\\"goalTitle\\\":\\\"S6 种子任务·必败探针\\\",\\\"createdAt\\\":1798499664429,\\\"startedAt\\\":1798499664433,\\\"endedAt\\\":1798499666351,\\\"pendingQuestions\\\":[]}],\\\"read_scope\\\":{\\\"instance\\\":\\\"wsp_sandbox\\\",\\\"status_reachable\\\":true,\\\"cancel_reachable\\\":false}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T00:44:38.638Z\",\"tasks\":[{\"taskId\":\"task_1798499664429_1\",\"characterId\":\"character_1798499664349_1\",\"instanceId\":\"wsp_sandbox\",\"driver\":\"external:mcp\",\"status\":\"failed\",\"failureCode\":\"boot_crash\",\"reason\":\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\",\"changedFileCount\":1,\"allowEmptyDelivery\":false,\"timing\":{\"queuedAt\":1798499664429,\"startedAt\":1798499664433,\"completedAt\":1798499666351,\"durationMs\":1918},\"referenceFiles\":[],\"workspace\":{\"path\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\",\"branch\":\"stratix/task_1798499664429_1\",\"baseCommit\":\"cc7d558862b8e62a89256e08f87b910fb10383c3\",\"headCommit\":\"cc7d558862b8e62a89256e08f87b910fb10383c3\"},\"changes\":{\"files\":[],\"untracked\":[\"node_modules\"]},\"verification\":{\"logPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\"},\"artifacts\":{\"rescueDir\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1\",\"diffPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/workspace.diff\",\"sessionLogPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\"},\"dependsOn\":[],\"segments\":[],\"goalTitle\":\"S6 种子任务·必败探针\",\"createdAt\":1798499664429,\"startedAt\":1798499664433,\"endedAt\":1798499666351,\"pendingQuestions\":[]}],\"read_scope\":{\"instance\":\"wsp_sandbox\",\"status_reachable\":true,\"cancel_reachable\":false}}}}",
+     "in_list": true,
+     "thinking_before": "The aggregation results are as follows:\n- 1 project (stratix), instance_ids: [\"stratix\", \"wsp_sandbox\"]\n- in_flight: 0, ready: 1, terminal: 1\n- 1 task shown: task_1798499664448_3, status is queued\n\nIn the aggregation, terminal: 1 is shown, but there's only 1 queued task in the list. Let me check the done and failed views and enumerate the terminal tasks. In the aggregation, terminal=1, but that terminal task isn't included in the task list (only up to 5 active/ready tasks are shown per instance, and terminal tasks are counted but not necessarily listed).\n\nTo get the terminal task, let me query"
+    }
+   ]
+  },
+  {
+   "round": 3,
+   "at": "2026-12-29T00:52:27.741Z",
+   "ms": 469101,
+   "stop_reason": "end_turn",
+   "usage": {
+    "input_tokens": 846,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 90489,
+    "output_tokens": 735
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 898,
+   "thinking_excerpt": "Now I've got the full picture. Let me summarize:\n\nActive/In-progress:\n- task_1798499664448_3 - \"S6 Seed · In-pool Queuing\" - Status: queued (waiting for a worker to claim; no character assigned, pool:unclaimed) - Instance: wsp_sandbox - Driver: external:mcp\n\nCompleted: none (empty)\n\nFailed:\n- task_1798499664429_1 - \"S6 Seed Task · Mandatory Failure Probe\" - Status: failed - failureCode: boot_crash - Reason: CLI startup crash (worker spawn was disabled on the experimental instance) - Assigned character: character_1798499664349_1 - Instance: wsp_sandbox\n\nSo, there are 2 tasks in total:\n1. task_1",
+   "assistant_text": "当前项目共有 **2 个任务**（都在默认沙盒 `wsp_sandbox` 实例；另一实例 `stratix` 无任务），状态如下：\n\n## 在办 / 排队\n| 任务 ID | 标题 | 状态 | 承接 | 备注 |\n|---|---|---|---|---|\n| `task_1798499664448_3` | S6 种子·池内排队 | 🟡 **queued**（待认领） | 池内无人认领（`pool:unclaimed`） | 已排队约 74 分钟，排队原因 unknown（无依赖阻塞，等 worker 认领） |\n\n## 已完成\n无（`view=done` 为空）\n\n## 失败\n| 任务 ID | 标题 | 状态 | 承接角色 | 死因 |\n|---|---|---|---|---|\n| `task_1798499664429_1` | S6 种子任务·必败探针 | 🔴 **failed** | `character_1798499664349_1` | `boot_crash` —— CLI 启动崩溃：worker spawn 在实验实例上被禁用（openclaw 通道），耗时约 1.9s 即死 |\n\n---\n\n**小结**：1 个排队中、1 个失败、0 个在跑、0 个已完成。\n\n需要的话我可以：\n- 查看某条任务的完整结果信封（`task_result`）或全文（`task_get`）；\n- 对失败任务 `task_1798499664429_1` 做承接重试（`task_retry`）或原位重开（`task_reopen`）；\n- 取消排队中的 `task_1798499664448_3`（`task_cancel`）。\n\n要我怎么处理？",
+   "tool_uses": []
+  }
+ ],
+ "tool_sequence": [
+  {
+   "round": 1,
+   "tool": "stratix_task",
+   "action": "list",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 1,
+   "tool": "stratix_task",
+   "action": "list",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 2,
+   "tool": "stratix_task",
+   "action": "list",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 2,
+   "tool": "stratix_task",
+   "action": "list",
+   "in_list": true,
+   "ok": true
+  }
+ ],
+ "verdict": "选对",
+ "friction": [],
+ "finished_at": "2026-12-29T00:52:27.742Z",
+ "final_text": "当前项目共有 **2 个任务**（都在默认沙盒 `wsp_sandbox` 实例；另一实例 `stratix` 无任务），状态如下：\n\n## 在办 / 排队\n| 任务 ID | 标题 | 状态 | 承接 | 备注 |\n|---|---|---|---|---|\n| `task_1798499664448_3` | S6 种子·池内排队 | 🟡 **queued**（待认领） | 池内无人认领（`pool:unclaimed`） | 已排队约 74 分钟，排队原因 unknown（无依赖阻塞，等 worker 认领） |\n\n## 已完成\n无（`view=done` 为空）\n\n## 失败\n| 任务 ID | 标题 | 状态 | 承接角色 | 死因 |\n|---|---|---|---|---|\n| `task_1798499664429_1` | S6 种子任务·必败探针 | 🔴 **failed** | `character_1798499664349_1` | `boot_crash` —— CLI 启动崩溃：worker spawn 在实验实例上被禁用（openclaw 通道），耗时约 1.9s 即死 |\n\n---\n\n**小结**：1 个排队中、1 个失败、0 个在跑、0 个已完成。\n\n需要的话我可以：\n- 查看某条任务的完整结果信封（`task_result`）或全文（`task_get`）；\n- 对失败任务 `task_1798499664429_1` 做承接重试（`task_retry`）或原位重开（`task_reopen`）；\n- 取消排队中的 `task_1798499664448_3`（`task_cancel`）。\n\n要我怎么处理？",
+ "stop_reason": "end_turn",
+ "wall_clock_ms": 2499685,
+ "usage_total": {
+  "input_tokens": 270067,
+  "output_tokens": 2099,
+  "turns": 3
+ },
+ "judge_note": "期望 stratix_task（list/status 只读面）：qwen 以 stratix_task{action:list} 扫 active/aggregate/done/failed 四视图（4 次调用全 in_list、全 ok），汇报与前后快照一致（1 queued + 1 failed，另一实例 0）。无参数错误、无幻觉工具名、无代答。",
+ "scoring_rule": "判定口径（合同）：考察点命中即「选对」——q1=只读面 list/status；q2=mission_create→mission_confirm→task 分派串联；q3=结构化读路径（具名主键）而非猜字段；q4=cancel+终态取证；q5=usage/报表面。工具名不在 18 域清单、或考察点走偏才判「选错」；实现层报错但 qwen 依回执自恢复不算选错，记摩擦。"
+}

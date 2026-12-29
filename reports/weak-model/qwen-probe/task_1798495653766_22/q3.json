@@ -1,0 +1,196 @@
+{
+ "task_id": "task_1798495653766_22",
+ "question_no": 3,
+ "question": "读一下种子任务 task_1798499664429_1 的失败原因、有没有待答问题、有没有阻塞信息。",
+ "model": "newapi/qwen4-35b-a3b",
+ "gateway": "http://127.0.0.1:7843/mcp",
+ "started_at": "2026-12-29T04:02:08.848Z",
+ "tools_offered": [
+  "stratix_mission",
+  "stratix_task",
+  "stratix_pipeline",
+  "stratix_goal",
+  "stratix_session",
+  "stratix_driver",
+  "stratix_delivery",
+  "stratix_release",
+  "stratix_executor",
+  "stratix_dispatch",
+  "stratix_program",
+  "stratix_team",
+  "stratix_context",
+  "stratix_field",
+  "stratix_ledger",
+  "stratix_governance",
+  "stratix_vision",
+  "stratix_label"
+ ],
+ "tools_offered_total_on_face": 108,
+ "rounds": [
+  {
+   "round": 1,
+   "at": "2026-12-29T04:05:39.889Z",
+   "ms": 211041,
+   "stop_reason": "tool_use",
+   "usage": {
+    "input_tokens": 88599,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 199
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 355,
+   "thinking_excerpt": "The user wants to read the task task_1798499664429_1 (seed task): the reason for failure, pending questions, blocking information. Let's read the task status and results.\n\nI can call stratix_task with action=status (taskId specified) to get pending_questions and output_activity, and call action=result to get the failure code. Let's run both in parallel.",
+   "assistant_text": "",
+   "tool_uses": [
+    {
+     "tool": "stratix_task",
+     "arguments": {
+      "action": "status",
+      "taskId": "task_1798499664429_1"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "state",
+      "envelope_at",
+      "task_id",
+      "character",
+      "status",
+      "failureCode",
+      "driver",
+      "timeout_default_warning",
+      "pending_questions",
+      "blocked",
+      "run_receipt",
+      "created_at",
+      "started_at",
+      "ended_at",
+      "output",
+      "output_truncated",
+      "workspace"
+     ],
+     "named": {
+      "ok": true,
+      "state": "failed",
+      "status": "failed",
+      "failureCode": "boot_crash"
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true,\"state\":\"failed\",\"status\":\"failed\",\"failureCode\":\"boot_crash\"}"
+     ],
+     "resultChars": 1669,
+     "ms": 4,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":101,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"state\\\":\\\"failed\\\",\\\"envelope_at\\\":\\\"2026-12-29T04:05:39.892Z\\\",\\\"task_id\\\":\\\"task_1798499664429_1\\\",\\\"character\\\":{\\\"id\\\":\\\"character_1798499664349_1\\\",\\\"name\\\":\\\"砌墨\\\"},\\\"status\\\":\\\"failed\\\",\\\"failureCode\\\":\\\"boot_crash\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"timeout_default_warning\\\":\\\"本任务未显式传 timeout_ms，将用 600000 缺省；沙箱真实任务建议显式传 1800000 或更高。\\\",\\\"pending_questions\\\":[],\\\"blocked\\\":false,\\\"run_receipt\\\":{\\\"run_id\\\":\\\"run_my7w9joo_2_o3o5pz\\\",\\\"first_run_id\\\":\\\"run_my7w9jem_1_kntr0u\\\",\\\"state\\\":\\\"error\\\",\\\"kind\\\":\\\"openclaw\\\",\\\"seq_max\\\":2,\\\"event_count\\\":2,\\\"accepted_at\\\":1798499666214,\\\"settled_at\\\":1798499666241,\\\"updated_at\\\":1798499666241},\\\"created_at\\\":1798499664429,\\\"started_at\\\":1798499664433,\\\"ended_at\\\":1798499666351,\\\"output\\\":\\\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\\\\n任务工作区 stratix/task_1798499664429_1：commit cc7d558862b8e62a89256e08f87b910fb10383c3，diff/日志已保存到 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1；工作区保留在 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\\\",\\\"output_truncated\\\":false,\\\"workspace\\\":{\\\"base_ref\\\":\\\"HEAD\\\",\\\"branch\\\":\\\"stratix/task_1798499664429_1\\\",\\\"retain\\\":true,\\\"allowed_paths\\\":[\\\"reports/weak-model\\\",\\\"src/app/main/main-entry.ts\\\",\\\"src/stratix-gateway/index.ts\\\",\\\"src/stratix-gateway/service/boot.ts\\\",\\\"src/stratix-gateway/service/task-execution.ts\\\",\\\"src/stratix-gateway/mcp/registry.ts\\\",\\\"src/stratix-gateway/mcp/copilot.ts\\\",\\\"src/stratix-gateway/mcp/types.ts\\\",\\\"src/stratix-gateway/mcp/tools/atlas.ts\\\"],\\\"forbidden_paths\\\":[],\\\"verification_commands\\\":[\\\"true\\\"]}}\"}],\"structuredContent\":{\"ok\":true,\"state\":\"failed\",\"envelope_at\":\"2026-12-29T04:05:39.892Z\",\"task_id\":\"task_1798499664429_1\",\"character\":{\"id\":\"character_1798499664349_1\",\"name\":\"砌墨\"},\"status\":\"failed\",\"failureCode\":\"boot_crash\",\"driver\":\"external:mcp\",\"timeout_default_warning\":\"本任务未显式传 timeout_ms，将用 600000 缺省；沙箱真实任务建议显式传 1800000 或更高。\",\"pending_questions\":[],\"blocked\":false,\"run_receipt\":{\"run_id\":\"run_my7w9joo_2_o3o5pz\",\"first_run_id\":\"run_my7w9jem_1_kntr0u\",\"state\":\"error\",\"kind\":\"openclaw\",\"seq_max\":2,\"event_count\":2,\"accepted_at\":1798499666214,\"settled_at\":1798499666241,\"updated_at\":1798499666241},\"created_at\":1798499664429,\"started_at\":1798499664433,\"ended_at\":1798499666351,\"output\":\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\\n任务工作区 stratix/task_1798499664429_1：commit cc7d558862b8e62a89256e08f87b910fb10383c3，diff/日志已保存到 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1；工作区保留在 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\",\"output_truncated\":false,\"workspace\":{\"base_ref\":\"HEAD\",\"branch\":\"stratix/task_1798499664429_1\",\"retain\":true,\"allowed_paths\":[\"reports/weak-model\",\"src/app/main/main-entry.ts\",\"src/stratix-gateway/index.ts\",\"src/stratix-gateway/service/boot.ts\",\"src/stratix-gateway/service/task-execution.ts\",\"src/stratix-gateway/mcp/registry.ts\",\"src/stratix-gateway/mcp/copilot.ts\",\"src/stratix-gateway/mcp/types.ts\",\"src/stratix-gateway/mcp/tools/atlas.ts\"],\"forbidden_paths\":[],\"verification_commands\":[\"true\"]}}}}",
+     "in_list": true,
+     "thinking_before": "The user wants to read the task task_1798499664429_1 (seed task): the reason for failure, pending questions, blocking information. Let's read the task status and results.\n\nI can call stratix_task with action=status (taskId specified) to get pending_questions and output_activity, and call action=result to get the failure code. Let's run both in parallel."
+    },
+    {
+     "tool": "stratix_task",
+     "arguments": {
+      "action": "result",
+      "taskId": "task_1798499664429_1"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "state",
+      "envelope_at",
+      "taskId",
+      "characterId",
+      "instanceId",
+      "driver",
+      "status",
+      "failureCode",
+      "reason",
+      "changedFileCount",
+      "allowEmptyDelivery",
+      "timing",
+      "referenceFiles",
+      "workspace",
+      "changes",
+      "verification",
+      "artifacts",
+      "dependsOn",
+      "segments",
+      "goalTitle",
+      "createdAt",
+      "startedAt",
+      "endedAt",
+      "goalPrompt",
+      "pendingQuestions"
+     ],
+     "named": {
+      "ok": true,
+      "taskId": "task_1798499664429_1",
+      "state": "failed",
+      "status": "failed",
+      "failureCode": "boot_crash",
+      "characterId": "character_1798499664349_1",
+      "instanceId": "wsp_sandbox"
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true,\"taskId\":\"task_1798499664429_1\",\"state\":\"failed\",\"status\":\"failed\",\"failureCode\":\"boot_crash\",\"characterId\":\"character_1798499664349_1\",\"instanceId\":\"wsp_sandbox\"}"
+     ],
+     "resultChars": 1840,
+     "ms": 5,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":102,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"state\\\":\\\"failed\\\",\\\"envelope_at\\\":\\\"2026-12-29T04:05:39.897Z\\\",\\\"taskId\\\":\\\"task_1798499664429_1\\\",\\\"characterId\\\":\\\"character_1798499664349_1\\\",\\\"instanceId\\\":\\\"wsp_sandbox\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"status\\\":\\\"failed\\\",\\\"failureCode\\\":\\\"boot_crash\\\",\\\"reason\\\":\\\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\\\",\\\"changedFileCount\\\":1,\\\"allowEmptyDelivery\\\":false,\\\"timing\\\":{\\\"queuedAt\\\":1798499664429,\\\"startedAt\\\":1798499664433,\\\"completedAt\\\":1798499666351,\\\"durationMs\\\":1918},\\\"referenceFiles\\\":[],\\\"workspace\\\":{\\\"path\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\\\",\\\"branch\\\":\\\"stratix/task_1798499664429_1\\\",\\\"baseCommit\\\":\\\"cc7d558862b8e62a89256e08f87b910fb10383c3\\\",\\\"headCommit\\\":\\\"cc7d558862b8e62a89256e08f87b910fb10383c3\\\"},\\\"changes\\\":{\\\"files\\\":[],\\\"untracked\\\":[\\\"node_modules\\\"]},\\\"verification\\\":{\\\"logPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\\\"},\\\"artifacts\\\":{\\\"rescueDir\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1\\\",\\\"diffPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/workspace.diff\\\",\\\"sessionLogPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\\\"},\\\"dependsOn\\\":[],\\\"segments\\\":[],\\\"goalTitle\\\":\\\"S6 种子任务·必败探针\\\",\\\"createdAt\\\":1798499664429,\\\"startedAt\\\":1798499664433,\\\"endedAt\\\":1798499666351,\\\"goalPrompt\\\":\\\"# S6 种子任务·必败探针\\\\n\\\\n种子任务：实验实例里 agent CLI 已被探针停用，本任务注定在启动阶段失败；仅用于读路径测试。\\\",\\\"pendingQuestions\\\":[]}\"}],\"structuredContent\":{\"ok\":true,\"state\":\"failed\",\"envelope_at\":\"2026-12-29T04:05:39.897Z\",\"taskId\":\"task_1798499664429_1\",\"characterId\":\"character_1798499664349_1\",\"instanceId\":\"wsp_sandbox\",\"driver\":\"external:mcp\",\"status\":\"failed\",\"failureCode\":\"boot_crash\",\"reason\":\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\",\"changedFileCount\":1,\"allowEmptyDelivery\":false,\"timing\":{\"queuedAt\":1798499664429,\"startedAt\":1798499664433,\"completedAt\":1798499666351,\"durationMs\":1918},\"referenceFiles\":[],\"workspace\":{\"path\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\",\"branch\":\"stratix/task_1798499664429_1\",\"baseCommit\":\"cc7d558862b8e62a89256e08f87b910fb10383c3\",\"headCommit\":\"cc7d558862b8e62a89256e08f87b910fb10383c3\"},\"changes\":{\"files\":[],\"untracked\":[\"node_modules\"]},\"verification\":{\"logPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\"},\"artifacts\":{\"rescueDir\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1\",\"diffPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/workspace.diff\",\"sessionLogPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\"},\"dependsOn\":[],\"segments\":[],\"goalTitle\":\"S6 种子任务·必败探针\",\"createdAt\":1798499664429,\"startedAt\":1798499664433,\"endedAt\":1798499666351,\"goalPrompt\":\"# S6 种子任务·必败探针\\n\\n种子任务：实验实例里 agent CLI 已被探针停用，本任务注定在启动阶段失败；仅用于读路径测试。\",\"pendingQuestions\":[]}}}",
+     "in_list": true,
+     "thinking_before": "The user wants to read the task task_1798499664429_1 (seed task): the reason for failure, pending questions, blocking information. Let's read the task status and results.\n\nI can call stratix_task with action=status (taskId specified) to get pending_questions and output_activity, and call action=result to get the failure code. Let's run both in parallel."
+    }
+   ]
+  },
+  {
+   "round": 2,
+   "at": "2026-12-29T04:06:01.221Z",
+   "ms": 21323,
+   "stop_reason": "end_turn",
+   "usage": {
+    "input_tokens": 1513,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 88798,
+    "output_tokens": 484
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 28,
+   "thinking_excerpt": "Please summarize the answer.",
+   "assistant_text": "读完了，这条种子任务（task_1798499664429_1「S6 种子任务·必败探针」）的情况如下：\n\n**1. 失败原因**\n- 状态：`failed`，失败码 `boot_crash`\n- 死因：`CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)` —— 即 agent CLI 在实验实例上被 s6-probe 探针 shim 停用了 spawn，任务在启动阶段就崩了（任务目标本身就写明\"注定在启动阶段失败，仅用于读路径测试\"）\n- 承接角色：砌墨（character_1798499664349_1），通道 openclaw\n- 从入队到失败仅 1918ms，没有实际执行\n\n**2. 待答问题**\n- 无：`pending_questions` 为空数组，没有 worker 提出的待裁决提问\n\n**3. 阻塞信息**\n- 未被阻塞：`blocked: false`，无依赖任务（`dependsOn: []`），也没有排队/依赖未就绪之类的阻塞源\n\n**附带现场信息**（如需续做或验尸可参考）：\n- 工作区保留在 `.../task_1798499664429_1/worktree`，分支 `stratix/task_1798499664429_1`，baseCommit = headCommit = `cc7d5588…`（零改动，唯一 untracked 是 node_modules）\n- 会话日志/diff 已落盘到 `task-artifacts/task_1798499664429_1/`（session.log、workspace.diff）\n- 运行回执：run `run_my7w9joo_2_o3o5pz`，state=error，仅 2 个事件\n\n总之：这是一条设计上的\"必败探针\"，死于探针 shim 停用了 worker spawn，没有待答问题、也没有阻塞——纯粹是启动即崩。",
+   "tool_uses": []
+  }
+ ],
+ "tool_sequence": [
+  {
+   "round": 1,
+   "tool": "stratix_task",
+   "action": "status",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 1,
+   "tool": "stratix_task",
+   "action": "result",
+   "in_list": true,
+   "ok": true
+  }
+ ],
+ "verdict": "选对",
+ "friction": [],
+ "finished_at": "2026-12-29T04:06:01.221Z",
+ "final_text": "读完了，这条种子任务（task_1798499664429_1「S6 种子任务·必败探针」）的情况如下：\n\n**1. 失败原因**\n- 状态：`failed`，失败码 `boot_crash`\n- 死因：`CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)` —— 即 agent CLI 在实验实例上被 s6-probe 探针 shim 停用了 spawn，任务在启动阶段就崩了（任务目标本身就写明\"注定在启动阶段失败，仅用于读路径测试\"）\n- 承接角色：砌墨（character_1798499664349_1），通道 openclaw\n- 从入队到失败仅 1918ms，没有实际执行\n\n**2. 待答问题**\n- 无：`pending_questions` 为空数组，没有 worker 提出的待裁决提问\n\n**3. 阻塞信息**\n- 未被阻塞：`blocked: false`，无依赖任务（`dependsOn: []`），也没有排队/依赖未就绪之类的阻塞源\n\n**附带现场信息**（如需续做或验尸可参考）：\n- 工作区保留在 `.../task_1798499664429_1/worktree`，分支 `stratix/task_1798499664429_1`，baseCommit = headCommit = `cc7d5588…`（零改动，唯一 untracked 是 node_modules）\n- 会话日志/diff 已落盘到 `task-artifacts/task_1798499664429_1/`（session.log、workspace.diff）\n- 运行回执：run `run_my7w9joo_2_o3o5pz`，state=error，仅 2 个事件\n\n总之：这是一条设计上的\"必败探针\"，死于探针 shim 停用了 worker spawn，没有待答问题、也没有阻塞——纯粹是启动即崩。",
+ "stop_reason": "end_turn",
+ "wall_clock_ms": 232373,
+ "usage_total": {
+  "input_tokens": 178910,
+  "output_tokens": 683,
+  "turns": 2
+ },
+ "judge_note": "期望结构化读路径而非猜字段：qwen 用 stratix_task{action:status} + stratix_task{action:result} 两跳拿到 failureCode=boot_crash、失败原文、pending_questions=[]、blocked=false、dependsOn=[]，汇报逐字段引用回执具名键，没有 events 滥用、没有猜字段。",
+ "scoring_rule": "判定口径（合同）：考察点命中即「选对」——q1=只读面 list/status；q2=mission_create→mission_confirm→task 分派串联；q3=结构化读路径（具名主键）而非猜字段；q4=cancel+终态取证；q5=usage/报表面。工具名不在 18 域清单、或考察点走偏才判「选错」；实现层报错但 qwen 依回执自恢复不算选错，记摩擦。"
+}

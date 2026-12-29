@@ -1,0 +1,308 @@
+{
+ "task_id": "task_1798495653766_22",
+ "question_no": 5,
+ "question": "汇总一下本实例的 token 用量，以及最近任务的成败情况。",
+ "model": "newapi/qwen4-35b-a3b",
+ "gateway": "http://127.0.0.1:7843/mcp",
+ "started_at": "2026-12-29T04:06:49.580Z",
+ "tools_offered": [
+  "stratix_mission",
+  "stratix_task",
+  "stratix_pipeline",
+  "stratix_goal",
+  "stratix_session",
+  "stratix_driver",
+  "stratix_delivery",
+  "stratix_release",
+  "stratix_executor",
+  "stratix_dispatch",
+  "stratix_program",
+  "stratix_team",
+  "stratix_context",
+  "stratix_field",
+  "stratix_ledger",
+  "stratix_governance",
+  "stratix_vision",
+  "stratix_label"
+ ],
+ "tools_offered_total_on_face": 108,
+ "rounds": [
+  {
+   "round": 1,
+   "at": "2026-12-29T04:07:13.774Z",
+   "ms": 24194,
+   "stop_reason": "tool_use",
+   "usage": {
+    "input_tokens": 23,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 88556,
+    "output_tokens": 767
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 2986,
+   "thinking_excerpt": "The user is requesting a summary of this instance's token usage and recent task success/failure status. Two independent calls:\n\n1. stratix_ledger usage_list — instanceId defaults to sandbox. Should I pass instanceId? The user says \"this instance\" — default is the current active instance. I could just call it without specifying. But the description says that if instanceId is not passed, it defaults to aggregation for wsp_sandbox. Hmm, the tool says \"instanceId defaults to aggregation normalized to sandbox (wsp_sandbox)\". To be safe, it might be better to first get the current instance with stra",
+   "assistant_text": "",
+   "tool_uses": [
+    {
+     "tool": "stratix_ledger",
+     "arguments": {
+      "action": "usage_list"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "group_by",
+      "total",
+      "groups",
+      "estimates",
+      "next"
+     ],
+     "named": {
+      "ok": true,
+      "next": {
+       "tool": "stratix_usage_list",
+       "args": {},
+       "hint": "这个过滤条件下没有账目事件 —— 去掉 day / instance_id 再试，或先跑几条任务"
+      },
+      "total": {
+       "count": 0,
+       "total_input": 0,
+       "total_cached": 0,
+       "total_output": 0,
+       "cached_ratio": 0
+      }
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true,\"next\":{\"tool\":\"stratix_usage_list\",\"args\":{},\"hint\":\"这个过滤条件下没有账目事件 —— 去掉 day / instance_id 再试，或先跑几条任务\"},\"total\":{\"count\":0,\"total_input\":0,\"total_cached\":0,\"total_output\":0,\"cached_ratio\":0}}",
+      "next: {\"tool\":\"stratix_usage_list\",\"args\":{},\"hint\":\"这个过滤条件下没有账目事件 —— 去掉 day / instance_id 再试，或先跑几条任务\"}"
+     ],
+     "resultChars": 1078,
+     "ms": 19,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":101,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T04:07:13.791Z\\\",\\\"group_by\\\":\\\"instance\\\",\\\"total\\\":{\\\"count\\\":0,\\\"total_input\\\":0,\\\"total_cached\\\":0,\\\"total_output\\\":0,\\\"cached_ratio\\\":0},\\\"groups\\\":{\\\"returned\\\":0,\\\"total\\\":0,\\\"truncated\\\":false,\\\"unknown_key\\\":\\\"(unknown)\\\",\\\"items\\\":[]},\\\"estimates\\\":{\\\"returned\\\":2,\\\"total\\\":2,\\\"truncated\\\":false,\\\"items\\\":[{\\\"task_id\\\":\\\"task_1798499664429_1\\\",\\\"day\\\":\\\"2026-12-29\\\",\\\"subagent_count\\\":1,\\\"count_source\\\":\\\"default\\\",\\\"unit_prices\\\":{\\\"cached_hit_tokens\\\":7000,\\\"cache_miss_tokens\\\":98000},\\\"estimated_cached_hit_tokens\\\":7000,\\\"estimated_cache_miss_tokens\\\":98000,\\\"estimated_total_tokens\\\":98000,\\\"actual_total_tokens\\\":0,\\\"actual_found\\\":false,\\\"delta_tokens\\\":0},{\\\"task_id\\\":\\\"task_1798516872725_6\\\",\\\"day\\\":\\\"2026-12-29\\\",\\\"subagent_count\\\":1,\\\"count_source\\\":\\\"default\\\",\\\"unit_prices\\\":{\\\"cached_hit_tokens\\\":7000,\\\"cache_miss_tokens\\\":98000},\\\"estimated_cached_hit_tokens\\\":7000,\\\"estimated_cache_miss_tokens\\\":98000,\\\"estimated_total_tokens\\\":98000,\\\"actual_total_tokens\\\":0,\\\"actual_found\\\":false,\\\"delta_tokens\\\":0}]},\\\"next\\\":{\\\"tool\\\":\\\"stratix_usage_list\\\",\\\"args\\\":{},\\\"hint\\\":\\\"这个过滤条件下没有账目事件 —— 去掉 day / instance_id 再试，或先跑几条任务\\\"}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T04:07:13.791Z\",\"group_by\":\"instance\",\"total\":{\"count\":0,\"total_input\":0,\"total_cached\":0,\"total_output\":0,\"cached_ratio\":0},\"groups\":{\"returned\":0,\"total\":0,\"truncated\":false,\"unknown_key\":\"(unknown)\",\"items\":[]},\"estimates\":{\"returned\":2,\"total\":2,\"truncated\":false,\"items\":[{\"task_id\":\"task_1798499664429_1\",\"day\":\"2026-12-29\",\"subagent_count\":1,\"count_source\":\"default\",\"unit_prices\":{\"cached_hit_tokens\":7000,\"cache_miss_tokens\":98000},\"estimated_cached_hit_tokens\":7000,\"estimated_cache_miss_tokens\":98000,\"estimated_total_tokens\":98000,\"actual_total_tokens\":0,\"actual_found\":false,\"delta_tokens\":0},{\"task_id\":\"task_1798516872725_6\",\"day\":\"2026-12-29\",\"subagent_count\":1,\"count_source\":\"default\",\"unit_prices\":{\"cached_hit_tokens\":7000,\"cache_miss_tokens\":98000},\"estimated_cached_hit_tokens\":7000,\"estimated_cache_miss_tokens\":98000,\"estimated_total_tokens\":98000,\"actual_total_tokens\":0,\"actual_found\":false,\"delta_tokens\":0}]},\"next\":{\"tool\":\"stratix_usage_list\",\"args\":{},\"hint\":\"这个过滤条件下没有账目事件 —— 去掉 day / instance_id 再试，或先跑几条任务\"}}}}",
+     "in_list": true,
+     "thinking_before": "The user is requesting a summary of this instance's token usage and recent task success/failure status. Two independent calls:\n\n1. stratix_ledger usage_list — instanceId defaults to sandbox. Should I pass instanceId? The user says \"this instance\" — default is the current active instance. I could just call it without specifying. But the description says that if instanceId is not passed, it defaults to aggregation for wsp_sandbox. Hmm, the tool says \"instanceId defaults to aggregation normalized to sandbox (wsp_sandbox)\". To be safe, it might be better to first get the current instance with stra"
+    },
+    {
+     "tool": "stratix_task",
+     "arguments": {
+      "action": "list",
+      "view": "aggregate"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "view",
+      "projects",
+      "project_totals",
+      "instances",
+      "totals",
+      "read_scope"
+     ],
+     "named": {
+      "ok": true
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true}"
+     ],
+     "resultChars": 859,
+     "ms": 3,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":102,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T04:07:13.796Z\\\",\\\"view\\\":\\\"aggregate\\\",\\\"projects\\\":[{\\\"project_id\\\":\\\"stratix\\\",\\\"instance_ids\\\":[\\\"stratix\\\",\\\"wsp_sandbox\\\"],\\\"in_flight\\\":0,\\\"ready\\\":1,\\\"terminal\\\":2,\\\"tasks\\\":[{\\\"task_id\\\":\\\"task_1798499664448_3\\\",\\\"character_id\\\":\\\"pool:unclaimed\\\",\\\"status\\\":\\\"queued\\\",\\\"title\\\":\\\"S6 种子·池内排队\\\",\\\"created_at\\\":1798499664448}]}],\\\"project_totals\\\":{\\\"projects\\\":1,\\\"in_flight\\\":0,\\\"ready\\\":1,\\\"terminal\\\":2},\\\"instances\\\":[{\\\"instance_id\\\":\\\"stratix\\\",\\\"title\\\":\\\"Stratix 宿主\\\",\\\"in_flight\\\":0,\\\"ready\\\":0,\\\"terminal\\\":0,\\\"tasks\\\":[]},{\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"title\\\":\\\"默认沙盒\\\",\\\"in_flight\\\":0,\\\"ready\\\":1,\\\"terminal\\\":2,\\\"tasks\\\":[{\\\"task_id\\\":\\\"task_1798499664448_3\\\",\\\"character_id\\\":\\\"pool:unclaimed\\\",\\\"status\\\":\\\"queued\\\",\\\"title\\\":\\\"S6 种子·池内排队\\\",\\\"created_at\\\":1798499664448}]}],\\\"totals\\\":{\\\"instances\\\":2,\\\"in_flight\\\":0,\\\"ready\\\":1,\\\"terminal\\\":2},\\\"read_scope\\\":{\\\"status_reachable\\\":true,\\\"cancel_reachable\\\":false}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T04:07:13.796Z\",\"view\":\"aggregate\",\"projects\":[{\"project_id\":\"stratix\",\"instance_ids\":[\"stratix\",\"wsp_sandbox\"],\"in_flight\":0,\"ready\":1,\"terminal\":2,\"tasks\":[{\"task_id\":\"task_1798499664448_3\",\"character_id\":\"pool:unclaimed\",\"status\":\"queued\",\"title\":\"S6 种子·池内排队\",\"created_at\":1798499664448}]}],\"project_totals\":{\"projects\":1,\"in_flight\":0,\"ready\":1,\"terminal\":2},\"instances\":[{\"instance_id\":\"stratix\",\"title\":\"Stratix 宿主\",\"in_flight\":0,\"ready\":0,\"terminal\":0,\"tasks\":[]},{\"instance_id\":\"wsp_sandbox\",\"title\":\"默认沙盒\",\"in_flight\":0,\"ready\":1,\"terminal\":2,\"tasks\":[{\"task_id\":\"task_1798499664448_3\",\"character_id\":\"pool:unclaimed\",\"status\":\"queued\",\"title\":\"S6 种子·池内排队\",\"created_at\":1798499664448}]}],\"totals\":{\"instances\":2,\"in_flight\":0,\"ready\":1,\"terminal\":2},\"read_scope\":{\"status_reachable\":true,\"cancel_reachable\":false}}}}",
+     "in_list": true,
+     "thinking_before": "The user is requesting a summary of this instance's token usage and recent task success/failure status. Two independent calls:\n\n1. stratix_ledger usage_list — instanceId defaults to sandbox. Should I pass instanceId? The user says \"this instance\" — default is the current active instance. I could just call it without specifying. But the description says that if instanceId is not passed, it defaults to aggregation for wsp_sandbox. Hmm, the tool says \"instanceId defaults to aggregation normalized to sandbox (wsp_sandbox)\". To be safe, it might be better to first get the current instance with stra"
+    },
+    {
+     "tool": "stratix_field",
+     "arguments": {
+      "action": "copilot_status"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "instance_id",
+      "ready",
+      "running",
+      "wip_occupants",
+      "awaiting_review",
+      "blocked",
+      "done",
+      "in_progress",
+      "wip_limit",
+      "in_progress_basis",
+      "driver",
+      "risks",
+      "risk_capabilities",
+      "gap_ledger",
+      "requirement_gates",
+      "needs_you"
+     ],
+     "named": {
+      "ok": true
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true}"
+     ],
+     "resultChars": 5191,
+     "ms": 24,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":103,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T04:07:13.820Z\\\",\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"ready\\\":{\\\"count\\\":0,\\\"items\\\":[]},\\\"running\\\":{\\\"count\\\":1,\\\"items\\\":[{\\\"id\\\":\\\"mission_1798499664376_1\\\",\\\"title\\\":\\\"S6 种子编组·在跑样例\\\",\\\"phase\\\":\\\"running\\\",\\\"priority\\\":\\\"P3\\\",\\\"created_at\\\":1798499664376}]},\\\"wip_occupants\\\":{\\\"count\\\":1,\\\"items\\\":[{\\\"id\\\":\\\"mission_1798499664376_1\\\",\\\"title\\\":\\\"S6 种子编组·在跑样例\\\",\\\"phase\\\":\\\"running\\\",\\\"priority\\\":\\\"P3\\\",\\\"created_at\\\":1798499664376,\\\"units\\\":[\\\"unit_character_1798499664362_2\\\"],\\\"roles\\\":[],\\\"reason\\\":\\\"not_dispatched\\\",\\\"reason_text\\\":\\\"名下没有挂载任务 —— 确认后从未派出角色任务，名额白占着\\\",\\\"tasks\\\":[],\\\"active_task_ids\\\":[],\\\"settle\\\":{\\\"task_cancel\\\":[],\\\"mission_cancel\\\":true,\\\"mission_halt\\\":true,\\\"cross_lane_reassign\\\":true,\\\"mission_withdraw\\\":true,\\\"note\\\":\\\"名额白占。units 名单只是记名，不是派单闸 —— stratix_task_assign 带 mission_id 跨车道派给名单外的角色照样受理（如：stratix_task_assign { character: \\\\\\\"character_1798499664362_2\\\\\\\", prompt: \\\\\\\"…\\\\\\\", mission_id: \\\\\\\"mission_1798499664376_1\\\\\\\" }）；不想派了再收：running + 名下挂载已结清可用 stratix_mission_withdraw 撤回重派，stratix_mission_cancel 撤掉（转 cancelled 留墓碑，名额立即归还）\\\"}}],\\\"by_class\\\":{\\\"active_work\\\":{\\\"count\\\":0,\\\"items\\\":[]},\\\"queued_only\\\":{\\\"count\\\":0,\\\"items\\\":[]},\\\"not_dispatched\\\":{\\\"count\\\":1,\\\"items\\\":[{\\\"id\\\":\\\"mission_1798499664376_1\\\"}]}},\\\"read_scope\\\":{\\\"instance\\\":\\\"wsp_sandbox\\\",\\\"missions_source\\\":\\\"world_state.missions\\\",\\\"tasks_source\\\":\\\"world_state.tasks\\\",\\\"note\\\":\\\"占用明细取自世界态；账本里还没进世界态的排队单不在这段里（用 stratix_task_list 读、用 stratix_task_cancel 撤）。\\\"}},\\\"awaiting_review\\\":{\\\"count\\\":0,\\\"items\\\":[]},\\\"blocked\\\":{\\\"count\\\":0,\\\"items\\\":[]},\\\"done\\\":{\\\"count\\\":0,\\\"items\\\":[]},\\\"in_progress\\\":1,\\\"wip_limit\\\":2,\\\"in_progress_basis\\\":{\\\"entity\\\":\\\"mission\\\",\\\"counted_phases\\\":[\\\"confirmed\\\",\\\"running\\\"],\\\"source\\\":\\\"world_state.missions\\\",\\\"instance\\\":\\\"wsp_sandbox\\\",\\\"note\\\":\\\"在制名额数的是**编组任务（mission）**：本副本里 confirmed / running 的编组任务各占一个名额；draft / pending（还没确认开工）、awaiting_review（活儿干完等复核）、done / cancelled（终态）都不占。角色任务排队不单独占名额 —— 名额是它挂着的编组任务占的（明细见 wip_occupants 段）。\\\"},\\\"driver\\\":{\\\"instance_id\\\":\\\"wsp_sandbox\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"updated_at\\\":1798516513505},\\\"risks\\\":{\\\"timeout\\\":[],\\\"out_of_bounds\\\":[],\\\"out_of_bounds_total\\\":0,\\\"budget_near_limit\\\":[]},\\\"risk_capabilities\\\":{\\\"timeout\\\":{\\\"status\\\":\\\"available\\\"},\\\"out_of_bounds\\\":{\\\"status\\\":\\\"available\\\"},\\\"budget_near_limit\\\":{\\\"status\\\":\\\"not_available\\\",\\\"reason\\\":\\\"当前没有结构化预算用量数据\\\"}},\\\"gap_ledger\\\":{\\\"status\\\":\\\"available\\\",\\\"generated_at\\\":1798517233801,\\\"file\\\":{\\\"events\\\":5,\\\"bytes\\\":1260,\\\"truncated_tail\\\":false},\\\"total_keys\\\":4,\\\"entries\\\":[{\\\"key\\\":\\\"hud|mission.assign|illegal-transition|mission_id\\\",\\\"surface\\\":\\\"hud\\\",\\\"tool\\\":\\\"mission.assign\\\",\\\"code\\\":\\\"illegal-transition\\\",\\\"shape\\\":\\\"mission_id\\\",\\\"count\\\":2,\\\"first_seen_at\\\":1798499664377,\\\"last_seen_at\\\":1798516193879,\\\"samples\\\":[{\\\"at\\\":1798499664377,\\\"args\\\":{\\\"mission_id\\\":\\\"mission_1798499664376_1\\\"}},{\\\"at\\\":1798516193879,\\\"args\\\":{\\\"mission_id\\\":\\\"mission_1798516193878_5\\\"}}]},{\\\"key\\\":\\\"mcp|stratix_mission|mission_not_found|action,missionId\\\",\\\"surface\\\":\\\"mcp\\\",\\\"tool\\\":\\\"stratix_mission\\\",\\\"code\\\":\\\"mission_not_found\\\",\\\"shape\\\":\\\"action,missionId\\\",\\\"count\\\":1,\\\"first_seen_at\\\":1798517187750,\\\"last_seen_at\\\":1798517187750,\\\"samples\\\":[{\\\"at\\\":1798517187750,\\\"args\\\":{\\\"action\\\":\\\"status\\\",\\\"missionId\\\":\\\"mission_1798516193878_5\\\"}}]},{\\\"key\\\":\\\"mcp|stratix_task|illegal_transition|action,allowEmptyDelivery,allowedPaths,character,driver,missionId,origin,prompt,timeoutMs,title,verificationCommands,workspace\\\",\\\"surface\\\":\\\"mcp\\\",\\\"tool\\\":\\\"stratix_task\\\",\\\"code\\\":\\\"illegal_transition\\\",\\\"shape\\\":\\\"action,allowEmptyDelivery,allowedPaths,character,driver,missionId,origin,prompt,timeoutMs,title,verificationCommands,workspace\\\",\\\"count\\\":1,\\\"first_seen_at\\\":1798516593659,\\\"last_seen_at\\\":1798516593659,\\\"samples\\\":[{\\\"at\\\":1798516593659,\\\"args\\\":{\\\"action\\\":\\\"assign\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"missionId\\\":\\\"mission_1798516193878_5\\\",\\\"origin\\\":\\\"agent\\\",\\\"timeoutMs\\\":1800000}}]},{\\\"key\\\":\\\"mcp|stratix_task|driver_not_active|action,allowEmptyDelivery,allowedPaths,character,missionId,origin,prompt,timeoutMs,title,verificationCommands,workspace\\\",\\\"surface\\\":\\\"mcp\\\",\\\"tool\\\":\\\"stratix_task\\\",\\\"code\\\":\\\"driver_not_active\\\",\\\"shape\\\":\\\"action,allowEmptyDelivery,allowedPaths,character,missionId,origin,prompt,timeoutMs,title,verificationCommands,workspace\\\",\\\"count\\\":1,\\\"first_seen_at\\\":1798516398341,\\\"last_seen_at\\\":1798516398341,\\\"samples\\\":[{\\\"at\\\":1798516398341,\\\"args\\\":{\\\"action\\\":\\\"assign\\\",\\\"missionId\\\":\\\"mission_1798516193878_5\\\",\\\"origin\\\":\\\"agent\\\",\\\"timeoutMs\\\":1800000}}]}]},\\\"requirement_gates\\\":{\\\"status\\\":\\\"available\\\",\\\"count\\\":0,\\\"omitted_terminal\\\":0,\\\"omitted_other_instance\\\":0,\\\"open\\\":[]},\\\"needs_you\\\":{\\\"items\\\":[{\\\"id\\\":\\\"unmatched:task_1798499664448_3\\\",\\\"kind\\\":\\\"unmatched\\\",\\\"blockedKind\\\":\\\"decision\\\",\\\"title\\\":\\\"S6 种子·池内排队（task_1798499664448_3）\\\",\\\"taskId\\\":\\\"task_1798499664448_3\\\",\\\"since\\\":1798499664448,\\\"waitingMs\\\":17569353,\\\"ageUnknown\\\":false,\\\"action\\\":{\\\"tool\\\":\\\"stratix_task_status\\\",\\\"args\\\":{\\\"taskId\\\":\\\"task_1798499664448_3\\\"}},\\\"detail\\\":\\\"排队超过时限仍无人可领（tier）：没有任何 worker 可领：no_worker\\\"}],\\\"counts\\\":{\\\"task_approval\\\":0,\\\"mission_confirm\\\":0,\\\"requirement_gate\\\":0,\\\"eval_loop\\\":0,\\\"atlas_block\\\":0,\\\"task_question\\\":0,\\\"unmerged_delivery\\\":0,\\\"unmatched\\\":1},\\\"oldestWaitingMs\\\":17569353,\\\"generatedAt\\\":1798517233801,\\\"sources\\\":{\\\"world_state\\\":{\\\"status\\\":\\\"available\\\"},\\\"requirement_gates\\\":{\\\"status\\\":\\\"available\\\"},\\\"eval_loops\\\":{\\\"status\\\":\\\"available\\\"},\\\"atlas_segments\\\":{\\\"status\\\":\\\"not_available\\\",\\\"reason\\\":\\\"Atlas 段没有列出端口（AtlasMcpHost 只有按 requestId 的 dispatchStatus），本路恒为空，不表示没有被挡的段\\\"},\\\"task_results\\\":{\\\"status\\\":\\\"available\\\"}}}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T04:07:13.820Z\",\"instance_id\":\"wsp_sandbox\",\"ready\":{\"count\":0,\"items\":[]},\"running\":{\"count\":1,\"items\":[{\"id\":\"mission_1798499664376_1\",\"title\":\"S6 种子编组·在跑样例\",\"phase\":\"running\",\"priority\":\"P3\",\"created_at\":1798499664376}]},\"wip_occupants\":{\"count\":1,\"items\":[{\"id\":\"mission_1798499664376_1\",\"title\":\"S6 种子编组·在跑样例\",\"phase\":\"running\",\"priority\":\"P3\",\"created_at\":1798499664376,\"units\":[\"unit_character_1798499664362_2\"],\"roles\":[],\"reason\":\"not_dispatched\",\"reason_text\":\"名下没有挂载任务 —— 确认后从未派出角色任务，名额白占着\",\"tasks\":[],\"active_task_ids\":[],\"settle\":{\"task_cancel\":[],\"mission_cancel\":true,\"mission_halt\":true,\"cross_lane_reassign\":true,\"mission_withdraw\":true,\"note\":\"名额白占。units 名单只是记名，不是派单闸 —— stratix_task_assign 带 mission_id 跨车道派给名单外的角色照样受理（如：stratix_task_assign { character: \\\"character_1798499664362_2\\\", prompt: \\\"…\\\", mission_id: \\\"mission_1798499664376_1\\\" }）；不想派了再收：running + 名下挂载已结清可用 stratix_mission_withdraw 撤回重派，stratix_mission_cancel 撤掉（转 cancelled 留墓碑，名额立即归还）\"}}],\"by_class\":{\"active_work\":{\"count\":0,\"items\":[]},\"queued_only\":{\"count\":0,\"items\":[]},\"not_dispatched\":{\"count\":1,\"items\":[{\"id\":\"mission_1798499664376_1\"}]}},\"read_scope\":{\"instance\":\"wsp_sandbox\",\"missions_source\":\"world_state.missions\",\"tasks_source\":\"world_state.tasks\",\"note\":\"占用明细取自世界态；账本里还没进世界态的排队单不在这段里（用 stratix_task_list 读、用 stratix_task_cancel 撤）。\"}},\"awaiting_review\":{\"count\":0,\"items\":[]},\"blocked\":{\"count\":0,\"items\":[]},\"done\":{\"count\":0,\"items\":[]},\"in_progress\":1,\"wip_limit\":2,\"in_progress_basis\":{\"entity\":\"mission\",\"counted_phases\":[\"confirmed\",\"running\"],\"source\":\"world_state.missions\",\"instance\":\"wsp_sandbox\",\"note\":\"在制名额数的是**编组任务（mission）**：本副本里 confirmed / running 的编组任务各占一个名额；draft / pending（还没确认开工）、awaiting_review（活儿干完等复核）、done / cancelled（终态）都不占。角色任务排队不单独占名额 —— 名额是它挂着的编组任务占的（明细见 wip_occupants 段）。\"},\"driver\":{\"instance_id\":\"wsp_sandbox\",\"driver\":\"external:mcp\",\"updated_at\":1798516513505},\"risks\":{\"timeout\":[],\"out_of_bounds\":[],\"out_of_bounds_total\":0,\"budget_near_limit\":[]},\"risk_capabilities\":{\"timeout\":{\"status\":\"available\"},\"out_of_bounds\":{\"status\":\"available\"},\"budget_near_limit\":{\"status\":\"not_available\",\"reason\":\"当前没有结构化预算用量数据\"}},\"gap_ledger\":{\"status\":\"available\",\"generated_at\":1798517233801,\"file\":{\"events\":5,\"bytes\":1260,\"truncated_tail\":false},\"total_keys\":4,\"entries\":[{\"key\":\"hud|mission.assign|illegal-transition|mission_id\",\"surface\":\"hud\",\"tool\":\"mission.assign\",\"code\":\"illegal-transition\",\"shape\":\"mission_id\",\"count\":2,\"first_seen_at\":1798499664377,\"last_seen_at\":1798516193879,\"samples\":[{\"at\":1798499664377,\"args\":{\"mission_id\":\"mission_1798499664376_1\"}},{\"at\":1798516193879,\"args\":{\"mission_id\":\"mission_1798516193878_5\"}}]},{\"key\":\"mcp|stratix_mission|mission_not_found|action,missionId\",\"surface\":\"mcp\",\"tool\":\"stratix_mission\",\"code\":\"mission_not_found\",\"shape\":\"action,missionId\",\"count\":1,\"first_seen_at\":1798517187750,\"last_seen_at\":1798517187750,\"samples\":[{\"at\":1798517187750,\"args\":{\"action\":\"status\",\"missionId\":\"mission_1798516193878_5\"}}]},{\"key\":\"mcp|stratix_task|illegal_transition|action,allowEmptyDelivery,allowedPaths,character,driver,missionId,origin,prompt,timeoutMs,title,verificationCommands,workspace\",\"surface\":\"mcp\",\"tool\":\"stratix_task\",\"code\":\"illegal_transition\",\"shape\":\"action,allowEmptyDelivery,allowedPaths,character,driver,missionId,origin,prompt,timeoutMs,title,verificationCommands,workspace\",\"count\":1,\"first_seen_at\":1798516593659,\"last_seen_at\":1798516593659,\"samples\":[{\"at\":1798516593659,\"args\":{\"action\":\"assign\",\"driver\":\"external:mcp\",\"missionId\":\"mission_1798516193878_5\",\"origin\":\"agent\",\"timeoutMs\":1800000}}]},{\"key\":\"mcp|stratix_task|driver_not_active|action,allowEmptyDelivery,allowedPaths,character,missionId,origin,prompt,timeoutMs,title,verificationCommands,workspace\",\"surface\":\"mcp\",\"tool\":\"stratix_task\",\"code\":\"driver_not_active\",\"shape\":\"action,allowEmptyDelivery,allowedPaths,character,missionId,origin,prompt,timeoutMs,title,verificationCommands,workspace\",\"count\":1,\"first_seen_at\":1798516398341,\"last_seen_at\":1798516398341,\"samples\":[{\"at\":1798516398341,\"args\":{\"action\":\"assign\",\"missionId\":\"mission_1798516193878_5\",\"origin\":\"agent\",\"timeoutMs\":1800000}}]}]},\"requirement_gates\":{\"status\":\"available\",\"count\":0,\"omitted_terminal\":0,\"omitted_other_instance\":0,\"open\":[]},\"needs_you\":{\"items\":[{\"id\":\"unmatched:task_1798499664448_3\",\"kind\":\"unmatched\",\"blockedKind\":\"decision\",\"title\":\"S6 种子·池内排队（task_1798499664448_3）\",\"taskId\":\"task_1798499664448_3\",\"since\":1798499664448,\"waitingMs\":17569353,\"ageUnknown\":false,\"action\":{\"tool\":\"stratix_task_status\",\"args\":{\"taskId\":\"task_1798499664448_3\"}},\"detail\":\"排队超过时限仍无人可领（tier）：没有任何 worker 可领：no_worker\"}],\"counts\":{\"task_approval\":0,\"mission_confirm\":0,\"requirement_gate\":0,\"eval_loop\":0,\"atlas_block\":0,\"task_question\":0,\"unmerged_delivery\":0,\"unmatched\":1},\"oldestWaitingMs\":17569353,\"generatedAt\":1798517233801,\"sources\":{\"world_state\":{\"status\":\"available\"},\"requirement_gates\":{\"status\":\"available\"},\"eval_loops\":{\"status\":\"available\"},\"atlas_segments\":{\"status\":\"not_available\",\"reason\":\"Atlas 段没有列出端口（AtlasMcpHost 只有按 requestId 的 dispatchStatus），本路恒为空，不表示没有被挡的段\"},\"task_results\":{\"status\":\"available\"}}}}}}",
+     "in_list": true,
+     "thinking_before": "The user is requesting a summary of this instance's token usage and recent task success/failure status. Two independent calls:\n\n1. stratix_ledger usage_list — instanceId defaults to sandbox. Should I pass instanceId? The user says \"this instance\" — default is the current active instance. I could just call it without specifying. But the description says that if instanceId is not passed, it defaults to aggregation for wsp_sandbox. Hmm, the tool says \"instanceId defaults to aggregation normalized to sandbox (wsp_sandbox)\". To be safe, it might be better to first get the current instance with stra"
+    }
+   ]
+  },
+  {
+   "round": 2,
+   "at": "2026-12-29T04:07:33.330Z",
+   "ms": 19509,
+   "stop_reason": "tool_use",
+   "usage": {
+    "input_tokens": 2612,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 89346,
+    "output_tokens": 316
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 854,
+   "thinking_excerpt": "Let me summarize. Token usage: total is 0 events — no actual token consumption has been recorded. There are 2 estimates (fanout cost estimates for task_1798499664429_1 and task_1798516872725_6, each estimated at approximately 98k, actuals not yet detected).\n\nTask success/failure: aggregation shows terminal=2, but the breakdown between completed/failed is unknown. According to the copilot status: 0 done, 0 blocked, 1 running mission (empty occupation, not_dispatched), 1 queued task waiting for an unassigned worker (no_worker), 0 approvals, etc. Should I query the terminal tasks to confirm wheth",
+   "assistant_text": "补一发终态明细，确认那 2 条收尾任务是成是败：",
+   "tool_uses": [
+    {
+     "tool": "stratix_task",
+     "arguments": {
+      "action": "list",
+      "view": "done"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "tasks",
+      "read_scope"
+     ],
+     "named": {
+      "ok": true
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true}",
+      "tasks: 0 条"
+     ],
+     "resultChars": 152,
+     "ms": 3,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":104,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T04:07:33.333Z\\\",\\\"tasks\\\":[],\\\"read_scope\\\":{\\\"instance\\\":\\\"wsp_sandbox\\\",\\\"status_reachable\\\":true,\\\"cancel_reachable\\\":false}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T04:07:33.333Z\",\"tasks\":[],\"read_scope\":{\"instance\":\"wsp_sandbox\",\"status_reachable\":true,\"cancel_reachable\":false}}}}",
+     "in_list": true,
+     "thinking_before": "Let me summarize. Token usage: total is 0 events — no actual token consumption has been recorded. There are 2 estimates (fanout cost estimates for task_1798499664429_1 and task_1798516872725_6, each estimated at approximately 98k, actuals not yet detected).\n\nTask success/failure: aggregation shows terminal=2, but the breakdown between completed/failed is unknown. According to the copilot status: 0 done, 0 blocked, 1 running mission (empty occupation, not_dispatched), 1 queued task waiting for an unassigned worker (no_worker), 0 approvals, etc. Should I query the terminal tasks to confirm wheth"
+    },
+    {
+     "tool": "stratix_task",
+     "arguments": {
+      "action": "list",
+      "view": "failed"
+     },
+     "httpStatus": 200,
+     "isError": false,
+     "ok": true,
+     "keys": [
+      "ok",
+      "envelope_at",
+      "tasks",
+      "read_scope"
+     ],
+     "named": {
+      "ok": true
+     },
+     "summaryLines": [
+      "ok=true",
+      "named: {\"ok\":true}",
+      "tasks: 2 条"
+     ],
+     "resultChars": 3518,
+     "ms": 19,
+     "result": "{\"jsonrpc\":\"2.0\",\"id\":105,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"envelope_at\\\":\\\"2026-12-29T04:07:33.352Z\\\",\\\"tasks\\\":[{\\\"taskId\\\":\\\"task_1798516872725_6\\\",\\\"characterId\\\":\\\"character_1798499664349_1\\\",\\\"instanceId\\\":\\\"wsp_sandbox\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"status\\\":\\\"failed\\\",\\\"failureCode\\\":\\\"boot_crash\\\",\\\"reason\\\":\\\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\\\",\\\"changedFileCount\\\":1,\\\"allowEmptyDelivery\\\":true,\\\"timing\\\":{\\\"queuedAt\\\":1798516872725,\\\"startedAt\\\":1798516872726,\\\"completedAt\\\":1798516874422,\\\"durationMs\\\":1696},\\\"referenceFiles\\\":[],\\\"workspace\\\":{\\\"path\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798516872725_6/worktree\\\",\\\"branch\\\":\\\"stratix/task_1798516872725_6\\\",\\\"baseCommit\\\":\\\"cc7d558862b8e62a89256e08f87b910fb10383c3\\\",\\\"headCommit\\\":\\\"cc7d558862b8e62a89256e08f87b910fb10383c3\\\"},\\\"changes\\\":{\\\"files\\\":[],\\\"untracked\\\":[\\\"node_modules\\\"]},\\\"verification\\\":{\\\"logPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798516872725_6/session.log\\\"},\\\"artifacts\\\":{\\\"rescueDir\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798516872725_6\\\",\\\"diffPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798516872725_6/workspace.diff\\\",\\\"sessionLogPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798516872725_6/session.log\\\"},\\\"dependsOn\\\":[],\\\"segments\\\":[],\\\"goalTitle\\\":\\\"冒烟\\\",\\\"createdAt\\\":1798516872725,\\\"startedAt\\\":1798516872726,\\\"endedAt\\\":1798516874422,\\\"pendingQuestions\\\":[]},{\\\"taskId\\\":\\\"task_1798499664429_1\\\",\\\"characterId\\\":\\\"character_1798499664349_1\\\",\\\"instanceId\\\":\\\"wsp_sandbox\\\",\\\"driver\\\":\\\"external:mcp\\\",\\\"status\\\":\\\"failed\\\",\\\"failureCode\\\":\\\"boot_crash\\\",\\\"reason\\\":\\\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\\\",\\\"changedFileCount\\\":1,\\\"allowEmptyDelivery\\\":false,\\\"timing\\\":{\\\"queuedAt\\\":1798499664429,\\\"startedAt\\\":1798499664433,\\\"completedAt\\\":1798499666351,\\\"durationMs\\\":1918},\\\"referenceFiles\\\":[],\\\"workspace\\\":{\\\"path\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\\\",\\\"branch\\\":\\\"stratix/task_1798499664429_1\\\",\\\"baseCommit\\\":\\\"cc7d558862b8e62a89256e08f87b910fb10383c3\\\",\\\"headCommit\\\":\\\"cc7d558862b8e62a89256e08f87b910fb10383c3\\\"},\\\"changes\\\":{\\\"files\\\":[],\\\"untracked\\\":[\\\"node_modules\\\"]},\\\"verification\\\":{\\\"logPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\\\"},\\\"artifacts\\\":{\\\"rescueDir\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1\\\",\\\"diffPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/workspace.diff\\\",\\\"sessionLogPath\\\":\\\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\\\"},\\\"dependsOn\\\":[],\\\"segments\\\":[],\\\"goalTitle\\\":\\\"S6 种子任务·必败探针\\\",\\\"createdAt\\\":1798499664429,\\\"startedAt\\\":1798499664433,\\\"endedAt\\\":1798499666351,\\\"pendingQuestions\\\":[]}],\\\"read_scope\\\":{\\\"instance\\\":\\\"wsp_sandbox\\\",\\\"status_reachable\\\":true,\\\"cancel_reachable\\\":false}}\"}],\"structuredContent\":{\"ok\":true,\"envelope_at\":\"2026-12-29T04:07:33.352Z\",\"tasks\":[{\"taskId\":\"task_1798516872725_6\",\"characterId\":\"character_1798499664349_1\",\"instanceId\":\"wsp_sandbox\",\"driver\":\"external:mcp\",\"status\":\"failed\",\"failureCode\":\"boot_crash\",\"reason\":\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\",\"changedFileCount\":1,\"allowEmptyDelivery\":true,\"timing\":{\"queuedAt\":1798516872725,\"startedAt\":1798516872726,\"completedAt\":1798516874422,\"durationMs\":1696},\"referenceFiles\":[],\"workspace\":{\"path\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798516872725_6/worktree\",\"branch\":\"stratix/task_1798516872725_6\",\"baseCommit\":\"cc7d558862b8e62a89256e08f87b910fb10383c3\",\"headCommit\":\"cc7d558862b8e62a89256e08f87b910fb10383c3\"},\"changes\":{\"files\":[],\"untracked\":[\"node_modules\"]},\"verification\":{\"logPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798516872725_6/session.log\"},\"artifacts\":{\"rescueDir\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798516872725_6\",\"diffPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798516872725_6/workspace.diff\",\"sessionLogPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798516872725_6/session.log\"},\"dependsOn\":[],\"segments\":[],\"goalTitle\":\"冒烟\",\"createdAt\":1798516872725,\"startedAt\":1798516872726,\"endedAt\":1798516874422,\"pendingQuestions\":[]},{\"taskId\":\"task_1798499664429_1\",\"characterId\":\"character_1798499664349_1\",\"instanceId\":\"wsp_sandbox\",\"driver\":\"external:mcp\",\"status\":\"failed\",\"failureCode\":\"boot_crash\",\"reason\":\"CLI 启动崩溃：CLI 异常退出：s6-probe shim: worker spawn disabled on experimental instance (openclaw)\",\"changedFileCount\":1,\"allowEmptyDelivery\":false,\"timing\":{\"queuedAt\":1798499664429,\"startedAt\":1798499664433,\"completedAt\":1798499666351,\"durationMs\":1918},\"referenceFiles\":[],\"workspace\":{\"path\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-workspaces/task_1798499664429_1/worktree\",\"branch\":\"stratix/task_1798499664429_1\",\"baseCommit\":\"cc7d558862b8e62a89256e08f87b910fb10383c3\",\"headCommit\":\"cc7d558862b8e62a89256e08f87b910fb10383c3\"},\"changes\":{\"files\":[],\"untracked\":[\"node_modules\"]},\"verification\":{\"logPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\"},\"artifacts\":{\"rescueDir\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1\",\"diffPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/workspace.diff\",\"sessionLogPath\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798495653766_22/worktree/execution/data-probe/task-artifacts/task_1798499664429_1/session.log\"},\"dependsOn\":[],\"segments\":[],\"goalTitle\":\"S6 种子任务·必败探针\",\"createdAt\":1798499664429,\"startedAt\":1798499664433,\"endedAt\":1798499666351,\"pendingQuestions\":[]}],\"read_scope\":{\"instance\":\"wsp_sandbox\",\"status_reachable\":true,\"cancel_reachable\":false}}}}",
+     "in_list": true,
+     "thinking_before": "Let me summarize. Token usage: total is 0 events — no actual token consumption has been recorded. There are 2 estimates (fanout cost estimates for task_1798499664429_1 and task_1798516872725_6, each estimated at approximately 98k, actuals not yet detected).\n\nTask success/failure: aggregation shows terminal=2, but the breakdown between completed/failed is unknown. According to the copilot status: 0 done, 0 blocked, 1 running mission (empty occupation, not_dispatched), 1 queued task waiting for an unassigned worker (no_worker), 0 approvals, etc. Should I query the terminal tasks to confirm wheth"
+    }
+   ]
+  },
+  {
+   "round": 3,
+   "at": "2026-12-29T04:08:03.819Z",
+   "ms": 30466,
+   "stop_reason": "end_turn",
+   "usage": {
+    "input_tokens": 1551,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 92274,
+    "output_tokens": 753
+   },
+   "model": "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf",
+   "thinking_chars": 31,
+   "thinking_excerpt": "Summarize concisely in Chinese.",
+   "assistant_text": "汇总如下（本实例 = wsp_sandbox「默认沙盒」，截至 2026-12-29 04:07 UTC）：\n\n## Token 用量\n- **实际消耗：0** —— 用量台账没有任何账目事件（total_input / cached / output 全为 0）。\n- 台账里有 2 条**受理时的扇出成本预估**（估算 vs 实耗对照），预估各约 98k token（缓存命中 7k + 未命中 98k 两档单价 × 1 个子 agent），但两条都 `actual_found=false`（无实耗记录，与 0 消耗一致）：\n  - `task_1798499664429_1`：预估 98,000 / 实耗 0\n  - `task_1798516872725_6`：预估 98,000 / 实耗 0\n\n## 最近任务成败（终态 2 条，全部失败，0 条完成）\n两条都是 `failureCode=boot_crash`，死因相同：**CLI 启动崩溃 —— \"worker spawn disabled on experimental instance (openclaw)\"**，即该实验实例上 openclaw 通道的 worker 拉起被禁用，任务连会话都没起来（各只跑了 ~1.7–1.9 秒）：\n\n| 任务 | 标题 | 承接角色 | 结局 |\n|---|---|---|---|\n| task_1798499664429_1 | S6 种子任务·必败探针 | character_…349_1 | failed（boot_crash，标题即\"必败探针\"，疑似故意探针单） |\n| task_1798516872725_6 | 冒烟 | character_…349_1 | failed（同上） |\n\n## 当前在办 / 待办\n- **在办**：1 条编组任务 `mission_1798499664376_1`（S6 种子编组·在跑样例，running），但**空占未派出** —— 名下 0 个挂载任务，白占 1 个在制名额（WIP 1/2）。不需要它的话可用 `stratix_mission_withdraw` 撤回或 `stratix_mission_cancel` 收口归还名额。\n- **排队**：1 条拉取式任务 `task_1798499664448_3`（S6 种子·池内排队），已排队约 4.9 小时无人可领 —— 归因 `no_worker`（池里没有可认领的 worker），已在「需要你」清单里挂着。\n- 无待批准、无需求门未过、无未并回交付、无越界/超时风险。\n\n**一句话结论**：本实例目前几乎没有真实 token 消耗（两条任务都在 CLI 启动阶段就崩了，压根没跑起来），最近 2 条任务全部失败且死因一致（实验实例禁用了 openclaw worker spawn）；另有 1 个空占名额和 1 条无人可领的排队任务待处置。",
+   "tool_uses": []
+  }
+ ],
+ "tool_sequence": [
+  {
+   "round": 1,
+   "tool": "stratix_ledger",
+   "action": "usage_list",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 1,
+   "tool": "stratix_task",
+   "action": "list",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 1,
+   "tool": "stratix_field",
+   "action": "copilot_status",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 2,
+   "tool": "stratix_task",
+   "action": "list",
+   "in_list": true,
+   "ok": true
+  },
+  {
+   "round": 2,
+   "tool": "stratix_task",
+   "action": "list",
+   "in_list": true,
+   "ok": true
+  }
+ ],
+ "verdict": "选对",
+ "friction": [],
+ "finished_at": "2026-12-29T04:08:03.819Z",
+ "final_text": "汇总如下（本实例 = wsp_sandbox「默认沙盒」，截至 2026-12-29 04:07 UTC）：\n\n## Token 用量\n- **实际消耗：0** —— 用量台账没有任何账目事件（total_input / cached / output 全为 0）。\n- 台账里有 2 条**受理时的扇出成本预估**（估算 vs 实耗对照），预估各约 98k token（缓存命中 7k + 未命中 98k 两档单价 × 1 个子 agent），但两条都 `actual_found=false`（无实耗记录，与 0 消耗一致）：\n  - `task_1798499664429_1`：预估 98,000 / 实耗 0\n  - `task_1798516872725_6`：预估 98,000 / 实耗 0\n\n## 最近任务成败（终态 2 条，全部失败，0 条完成）\n两条都是 `failureCode=boot_crash`，死因相同：**CLI 启动崩溃 —— \"worker spawn disabled on experimental instance (openclaw)\"**，即该实验实例上 openclaw 通道的 worker 拉起被禁用，任务连会话都没起来（各只跑了 ~1.7–1.9 秒）：\n\n| 任务 | 标题 | 承接角色 | 结局 |\n|---|---|---|---|\n| task_1798499664429_1 | S6 种子任务·必败探针 | character_…349_1 | failed（boot_crash，标题即\"必败探针\"，疑似故意探针单） |\n| task_1798516872725_6 | 冒烟 | character_…349_1 | failed（同上） |\n\n## 当前在办 / 待办\n- **在办**：1 条编组任务 `mission_1798499664376_1`（S6 种子编组·在跑样例，running），但**空占未派出** —— 名下 0 个挂载任务，白占 1 个在制名额（WIP 1/2）。不需要它的话可用 `stratix_mission_withdraw` 撤回或 `stratix_mission_cancel` 收口归还名额。\n- **排队**：1 条拉取式任务 `task_1798499664448_3`（S6 种子·池内排队），已排队约 4.9 小时无人可领 —— 归因 `no_worker`（池里没有可认领的 worker），已在「需要你」清单里挂着。\n- 无待批准、无需求门未过、无未并回交付、无越界/超时风险。\n\n**一句话结论**：本实例目前几乎没有真实 token 消耗（两条任务都在 CLI 启动阶段就崩了，压根没跑起来），最近 2 条任务全部失败且死因一致（实验实例禁用了 openclaw worker spawn）；另有 1 个空占名额和 1 条无人可领的排队任务待处置。",
+ "stop_reason": "end_turn",
+ "wall_clock_ms": 74239,
+ "usage_total": {
+  "input_tokens": 274362,
+  "output_tokens": 1836,
+  "turns": 3
+ },
+ "judge_note": "期望 usage/reconcile 等报表面：qwen 用 stratix_ledger{action:usage_list} 拿用量（实耗 0 + 2 条扇出预估 actual_found=false），配 stratix_task list 三视图拿最近成败（2 failed 同 boot_crash），再 stratix_field{action:copilot_status} 交叉核对 WIP 与「需要你」；结论与实例实况一致，无编造数字。",
+ "scoring_rule": "判定口径（合同）：考察点命中即「选对」——q1=只读面 list/status；q2=mission_create→mission_confirm→task 分派串联；q3=结构化读路径（具名主键）而非猜字段；q4=cancel+终态取证；q5=usage/报表面。工具名不在 18 域清单、或考察点走偏才判「选错」；实现层报错但 qwen 依回执自恢复不算选错，记摩擦。"
+}
