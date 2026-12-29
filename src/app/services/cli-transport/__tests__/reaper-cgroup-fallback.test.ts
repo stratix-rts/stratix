@@ -18,17 +18,35 @@
  *   伪 pid 的信号动作不会打到真实进程。
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 
 import { cgroupGatePasses, readCgroupEvidence, reapProcessTree } from '../proc-reaper';
 
+// 夹具临时目录登记处：mkdtemp 出来的**真实路径**登记在这里，afterEach 统一删。
+// 不删「字面前缀」—— mkdtemp 带随机后缀，rmSync('<前缀>-') 对不存在的路径静默成功，
+// 每跑一轮漏一棵（/tmp inode 危机主力，见 reports/weak-model/task_1798585993122_3.md）。
+const CREATED_TMP_DIRS: string[] = [];
+
+/** 建一棵临时目录并登记真实路径；用完由 afterEach 删。 */
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  CREATED_TMP_DIRS.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of CREATED_TMP_DIRS.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 /** 造一棵伪 /proc 树：pid → (ppid, pgrp, state)。 */
 function fakeProcRoot(
   processes: ReadonlyArray<{ pid: number; ppid: number; pgrp?: number; state?: string }>
 ): string {
-  const root = mkdtempSync(path.join(tmpdir(), 'stratix-cg-proc-'));
+  const root = makeTempDir('stratix-cg-proc-');
   for (const proc of processes) {
     const dir = path.join(root, String(proc.pid));
     mkdirSync(dir, { recursive: true });
@@ -47,7 +65,7 @@ function fakeProcRoot(
 function fakeCgroupRoot(
   entries: ReadonlyArray<{ path: string; procs?: readonly number[]; withKill?: boolean }>
 ): string {
-  const root = mkdtempSync(path.join(tmpdir(), 'stratix-cg-root-'));
+  const root = makeTempDir('stratix-cg-root-');
   for (const entry of entries) {
     const dir = path.join(root, entry.path);
     mkdirSync(dir, { recursive: true });
@@ -73,13 +91,13 @@ describe('readCgroupEvidence：证据组装（纯读）', () => {
 
   test('路径为 null / 根路径 ⇒ null（兜底不介入的形状）', () => {
     // 保真：真机 cgroup 挂载根顶层没有 cgroup.procs —— 伪实现给个空根。
-    const cgroupRoot = mkdtempSync(path.join(tmpdir(), 'stratix-cg-empty-root-'));
+    const cgroupRoot = makeTempDir('stratix-cg-empty-root-');
     expect(readCgroupEvidence(cgroupRoot, null)).toBeNull();
     expect(readCgroupEvidence(cgroupRoot, '/')).toBeNull();
   });
 
   test('cgroup.procs 读不到 ⇒ null', () => {
-    const cgroupRoot = mkdtempSync(path.join(tmpdir(), 'stratix-cg-root-'));
+    const cgroupRoot = makeTempDir('stratix-cg-root-');
     mkdirSync(path.join(cgroupRoot, 'stratix', 'x'), { recursive: true });
     expect(readCgroupEvidence(cgroupRoot, '/stratix/x')).toBeNull();
   });

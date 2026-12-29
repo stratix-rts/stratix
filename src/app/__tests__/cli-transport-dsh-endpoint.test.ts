@@ -17,7 +17,7 @@
  * （覆盖层形状 = plugins/dsh-bridge/llm-example.patch.yml；凭据按环境变量名解析）。
  */
 
-import { existsSync, mkdtempSync, readFileSync, statSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
 import os from 'os';
 import path from 'path';
 
@@ -34,6 +34,24 @@ import {
 } from '../services/cli-transport';
 import { ensureDshEndpointPatch } from '../services/cli-transport/dsh-endpoint-patch-node';
 import { collect, createFakeProcessFactory } from './helpers/fake-process';
+
+// 夹具临时目录登记处：mkdtemp 出来的**真实路径**登记在这里，afterEach 统一删。
+// 不删「字面前缀」—— mkdtemp 带随机后缀，rmSync('<前缀>-') 对不存在的路径静默成功，
+// 每跑一轮漏一棵（/tmp inode 危机主力，见 reports/weak-model/task_1798585993122_3.md）。
+const CREATED_TMP_DIRS: string[] = [];
+
+/** 建一棵临时目录并登记真实路径；用完由 afterEach 删。 */
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  CREATED_TMP_DIRS.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of CREATED_TMP_DIRS.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 /** 哨兵串：任何**错误文案**里都不许出现它（值回显 = 密钥可能进日志）。 */
 const SENTINEL = 'sk-SENTINEL-DO-NOT-LOG';
@@ -460,8 +478,7 @@ describe('dsh adapter（task_219）：运行器与 --patch 覆盖层', () => {
 // ============================================================================
 
 describe('ensureDshEndpointPatch：落盘语义', () => {
-  const makeDir = (): string =>
-    mkdtempSync(path.join(os.tmpdir(), 'stratix-dsh-patch-'));
+  const makeDir = (): string => makeTempDir('stratix-dsh-patch-');
 
   test('首次写入：内容等于渲染结果，目录不存在时自动创建', async () => {
     const root = makeDir();
@@ -518,7 +535,7 @@ describe('dsh 端点接线：createCliTransport + 假进程工厂', () => {
   ];
 
   test('argv 带 --patch 且指向真实存在的文件；凭据不是 Stratix 塞进 env 的', async () => {
-    const patchDir = path.join(mkdtempSync(path.join(os.tmpdir(), 'stratix-dsh-wire-')), 'dsh');
+    const patchDir = path.join(makeTempDir('stratix-dsh-wire-'), 'dsh');
     const fake = createFakeProcessFactory({ stdout: RUN_LINES });
     const transport = createCliTransport(
       createDshAdapter({ dshRunner: 'local', dshModelEndpoint: ENDPOINT, dshPatchDir: patchDir }),
