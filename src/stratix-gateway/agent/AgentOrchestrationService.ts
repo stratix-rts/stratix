@@ -32,7 +32,12 @@ import { StratixAgentConfig } from '../../stratix-core';
 import { AgentRouter, agentRouter } from '../../stratix-core/agent/AgentRouter';
 import type { AgentTask } from '../../stratix-core/agent/types';
 import { loadApiKey } from '../api/apiKeyStore';
-import { parseTaskCredentialPresets, type TaskCredentialPreset, type TaskCredentialSource } from '../mcp/types';
+import {
+  parseTaskCredentialPresets,
+  parseTaskEnvironmentExcludes,
+  type TaskCredentialPreset,
+  type TaskCredentialSource,
+} from '../mcp/types';
 
 import { LLMAgent } from './agents/LLMAgent';
 import { OpenClawAgent } from './agents/OpenClawAgent';
@@ -515,7 +520,7 @@ async function appendExcludePatterns(excludeFile: string, patterns: readonly str
   if (missing.length === 0) return;
   const lines: string[] = [];
   if (existing.length === 0) {
-    lines.push('# 由 Stratix 网关写入：凭据预置目录（不进入 git 追踪）');
+    lines.push('# 由 Stratix 网关写入：凭据预置目录与环境产物（不进入 git 追踪）');
   }
   lines.push(...missing);
   const separator = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
@@ -581,7 +586,16 @@ export function withCredentialPresetLifecycle(
   return {
     prepare: async (input: TaskWorkspacePrepareInput): Promise<TaskWorkspaceLease> => {
       const presets = readContractCredentialPresets(input.workspace);
+      // 环境产物排除**无条件**应用（缺省清单代码内置，不依赖合同有没有追加键）：
+      // task_1798569526236_40 的连坐交付里 worker 没有任何合同键，缺省清单正是那单缺的闸。
+      // 解析失败（合同键形状非法）⇒ 抛错 ⇒ prepare 失败 ⇒ 任务不派出（fail-fast）。
+      const excludes = readContractEnvironmentExcludes(input.workspace);
       const lease = await base.prepare(input);
+      await applyEnvironmentExcludes({
+        worktreeDirectory: lease.cwd,
+        excludes,
+        logger: options.logger,
+      });
       if (presets.length === 0) return lease;
       await applyCredentialPresets({
         worktreeDirectory: lease.cwd,
@@ -592,4 +606,92 @@ export function withCredentialPresetLifecycle(
     },
     ...(base.restore ? { restore: base.restore } : {}),
   };
+}
+
+// ============================================================================
+// 环境产物排除 —— prepWorkspace 相位把已知环境产物写进 git exclude
+// （@since task_1798573079346_1 · mission_1798572022726_45）
+// ============================================================================
+//
+// why 要有这道闸（双实证背景）：
+//   task_1798569526236_40：worker 按 SPEC 跑 `npm run -s typecheck` 之后，
+//   sync-dev-fallback 物化了 `scripts/repo-split/dev-fallback-manifest.json`、
+//   node_modules 软链、以及 gitdir 迁移产物 `.git-local/` —— 这些**环境产物**被
+//   增量提交纪律的 `git add -A` 卷进 WIP 提交 ⇒ 越界门拒收整条交付，
+//   54+25 例全绿的业务交付被环境噪声连坐。
+//
+// 三条硬纪律：
+//   1. **复用凭据预置的写口**：exclude 落点解析（共用目录 info/exclude）与幂等追加
+//      就是 applyCredentialPresets 在用的那两个函数 —— 不另起炉灶；
+//   2. **默认清单代码内置**：合同只承载**追加**条目（默认清单不写死在合同里），
+//      不给追加键 ⇒ 只写缺省清单；
+//   3. **不放宽越界门**：git 自己认 exclude ⇒ `git add -A` 之后产物根本不进索引，
+//      G2 审计看到的触点集合变小是因为产物**确实没被写进 git**，审计尺一字未动。
+
+/** prepWorkspace 缺省排除的已知环境产物（代码内置；合同只承载追加）。 */
+const DEFAULT_ENVIRONMENT_EXCLUDE_PATTERNS: readonly string[] = [
+  // why node_modules 不带尾斜杠：它以**软链**形态物化（共享检出软链家族），git 对
+  // 「软链之后」的路径不展开（不枚举、不 add）—— 尾斜杠模式撞不上软链本体；
+  // 无尾斜杠模式既盖住软链本体也盖住真实目录形态，交付门禁
+  // node_modules_real_directory 的软链豁免口径不受影响。
+  'node_modules',
+  'scripts/repo-split/dev-fallback-manifest.json',
+  '.git-local/',
+  '.stratix-scratch/',
+];
+
+/** 把仓内相对条目归一成 git exclude 模式：目录带尾斜杠（整棵树排除），文件不带，锚在 worktree 根。 */
+function environmentExcludePattern(entry: string): string {
+  return entry.endsWith('/') ? `/${entry}` : `/${entry}`;
+}
+
+/** 合同面读法：`workspace.environment_excludes`（鸭子类型地读，形状非法 ⇒ 抛错 fail-fast）。 */
+export function readContractEnvironmentExcludes(workspace: unknown): readonly string[] {
+  const raw = (workspace as { environment_excludes?: unknown } | null | undefined)?.environment_excludes;
+  const parsed = parseTaskEnvironmentExcludes(raw);
+  if (!parsed.ok) throw new Error(`环境产物排除合同非法：${parsed.error}`);
+  return parsed.excludes;
+}
+
+/** 一次环境产物排除的总结（只记落点与生效清单，不记别的）。 */
+export interface EnvironmentExcludesApplication {
+  /** 生效的完整排除模式清单（缺省清单 ⊕ 合同追加，已去重）。 */
+  readonly patterns: readonly string[];
+  /** git exclude 文件的落点。 */
+  readonly excludeFile: string;
+}
+
+/**
+ * 把已知环境产物模式写进这个 worktree 真正认的 git exclude 文件（prepWorkspace 相位）。
+ *
+ * 口径：
+ *   - 复用凭据预置的落点解析与幂等追加写口（resolveGitExcludeFile / appendExcludePatterns）；
+ *   - 已存在的 exclude 内容追加不覆盖；幂等（重复 prep 不重复写行）；
+ *   - 排除写不进去 ⇒ 抛错（fail-fast ⇒ 任务不派出，与凭据预置同一铁律）；
+ *   - 空清单（缺省 ⊕ 追加都空）⇒ 不碰文件系统（零行为差异，与凭据预置的空清单口径一致）。
+ */
+export async function applyEnvironmentExcludes(
+  input: {
+    readonly worktreeDirectory: string;
+    readonly excludes?: readonly string[];
+    readonly logger?: (line: string) => void;
+  },
+): Promise<EnvironmentExcludesApplication> {
+  const root = path.resolve(input.worktreeDirectory);
+  const patterns = [
+    ...new Set([
+      ...DEFAULT_ENVIRONMENT_EXCLUDE_PATTERNS.map(environmentExcludePattern),
+      ...(input.excludes ?? []).map(environmentExcludePattern),
+    ]),
+  ];
+  if (patterns.length === 0) {
+    throw new Error('环境产物排除失败：生效清单为空（缺省清单缺失？）');
+  }
+  const excludeFile = await resolveGitExcludeFile(root);
+  await appendExcludePatterns(excludeFile, patterns);
+  input.logger?.(
+    `[environment-excludes] 已预排除 ${patterns.length} 条环境产物模式（缺省 ${DEFAULT_ENVIRONMENT_EXCLUDE_PATTERNS.length}`
+    + ` + 合同追加 ${(input.excludes ?? []).length}）；git exclude=${excludeFile}`,
+  );
+  return { patterns, excludeFile };
 }
