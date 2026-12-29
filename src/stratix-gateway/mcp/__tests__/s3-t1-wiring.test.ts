@@ -77,8 +77,9 @@ const DRIVER = 'external:zhaoye';
 /** HTTP 段的另一条车道（预先接管的活跃 driver；claim 用例断言「从它手里接管」）。 */
 const OTHER_DRIVER = 'external:other';
 /** 生产主面 /mcp 的注册清单原文（index.ts 挂载行里的那一段；静态读源钉它逐字不变）。 */
+// @since task_1798562255951_13（名册归档查询面）：组合根自装的第四件（mission 域只读面）。
 const PRODUCTION_REGISTRY_LITERAL =
-  'buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS])';
+  'buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS, ...MISSION_ARCHIVE_MCP_TOOLS])';
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const noopLogger = (): void => { /* 测试里不往控制台喷 */ };
 

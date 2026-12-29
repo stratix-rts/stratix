@@ -147,6 +147,9 @@ import { PIPELINE_MCP_TOOLS } from './mcp/tools/pipeline';
 // 接入向导两件工具（探针 T1–T5 + 验证套件 V1–V6；@since task_1798344639199_1）：
 //   mcp/server.ts 的 DEFAULT_MCP_TOOLS 同样不在本单合同内 ⇒ 按仓库既有先例（管线三件）在组合根自装。
 import { EXECUTOR_ONBOARD_MCP_TOOLS } from './mcp/tools/executor-verify';
+// 名册归档查询面一件（@since task_1798562255951_13）：mcp/server.ts 的 DEFAULT_MCP_TOOLS
+//   同样不在本单合同内 ⇒ 按仓库既有先例（管线三件 / 执行体上架两件）在组合根自装。
+import { MISSION_ARCHIVE_MCP_TOOLS } from './mcp/tools/mission-archive';
 import { resolveBuildId } from './mcp/server-version';
 import { MAX_REFERENCE_FILE_BYTES, MAX_REFERENCE_FILES_TOTAL_BYTES } from './mcp/tools/task';
 import { resolveMcpAuthConfig, type McpAuthConfig } from './mcp/transport/bearer-auth';
@@ -1339,7 +1342,7 @@ export async function startGatewayService(
     // 件数口径与 /mcp 端点的实际注册表一致（DEFAULT + 管线三件 + 接入向导两件）—— serverIdentity 不许撒谎
     //   （世界快照的 server.tool_count 是外部 agent 的发现面）。
     if (mcpToolCountCache === null)
-      mcpToolCountCache = buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS]).size;
+      mcpToolCountCache = buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS, ...MISSION_ARCHIVE_MCP_TOOLS]).size;
     return {
       buildId: resolveBuildId(process.env, runtimeIdentity.commit),
       startedAt: runtimeIdentity.startedAt,
@@ -1604,7 +1607,7 @@ export async function startGatewayService(
   //   折行会让 /mcp 从「挂载面」里静默消失（全量 jest 实证红）。
   //   v3 信封（@since task_1798458602204_9 · S3 T1 组 1）：作用域 = 只包 18 件域工具 ——
   //   域工具回执带具名主键 + state（§2.0「写返回体」），旧 87 件的 {ok, data|error} 字节不动（金丝雀并存）。
-  app.use('/mcp', createMcpHttpRouter(createMcpServer({ host: mcpHost, registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS]), v3Envelope: true, v3EnvelopeScope: 'domain' }), mcpRouterOptions));
+  app.use('/mcp', createMcpHttpRouter(createMcpServer({ host: mcpHost, registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...EXECUTOR_ONBOARD_MCP_TOOLS, ...MISSION_ARCHIVE_MCP_TOOLS]), v3Envelope: true, v3EnvelopeScope: 'domain' }), mcpRouterOptions));
 
   // 挂起超时自动恢复的墙钟挂点（S3 T4 · task_1798476695694_22）：每 30s 一拍问
   //   missionLifecycle.sweepHaltTimeouts —— haltPolicy.maxWaitSec 到点的 halted 编组按

@@ -3,6 +3,9 @@
 import { buildToolRegistry } from './registry';
 import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from './server';
 import { ATLAS_MCP_TOOLS } from './tools/atlas';
+// 名册归档查询面一件（@since task_1798562255951_13）：编组任务被名册挤出后的**只读**查面 ——
+//   白名单里有它 ⇒ 工具池也要有（specs 过滤的源清单不含它会在 createAtlasCopilotMcpServer 里抛「未注册工具」）。
+import { MISSION_ARCHIVE_MCP_TOOLS } from './tools/mission-archive';
 import { MEMO_MCP_TOOL_NAMES } from './tools/memo';
 // 有序管线三件（task_1798220727984_47）：副驾白名单里有它们 ⇒ 工具池也要有
 //   （specs 过滤的源清单不含它们会在 createAtlasCopilotMcpServer 里抛「未注册工具」）。
@@ -39,6 +42,11 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_mission_confirm',
   'stratix_mission_cancel',
   'stratix_mission_ready',
+  // 名册归档查询面（@since task_1798562255951_13 · mission_1798562221891_15）：
+  //   编组任务被名册挤出后，stratix_mission_status 回 mission_not_found —— 这件是**只读旁路**
+  //   （终态事实 + 名册条目归档 + 名下交付三源拼装），绝不参与任何关单裁决。
+  //   顺序 = 注册表里的排序位（29.93，紧跟 mission 域末段）。
+  'stratix_mission_archive',
   'stratix_copilot_status',
   'stratix_usage_list',
   'stratix_eval_confirm',
@@ -142,7 +150,7 @@ export function createAtlasCopilotMcpServer(
   options: AtlasCopilotMcpServerOptions = {},
 ): McpServer {
   const allowed = new Set(ATLAS_COPILOT_MCP_TOOL_NAMES);
-  const specs = [...DEFAULT_MCP_TOOLS, ...ATLAS_MCP_TOOLS, ...PIPELINE_MCP_TOOLS].filter(
+  const specs = [...DEFAULT_MCP_TOOLS, ...ATLAS_MCP_TOOLS, ...PIPELINE_MCP_TOOLS, ...MISSION_ARCHIVE_MCP_TOOLS].filter(
     (tool) => allowed.has(tool.name)
   );
   if (specs.length !== allowed.size) {

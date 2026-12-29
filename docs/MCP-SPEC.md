@@ -4875,6 +4875,39 @@ why 撤回不是撤掉也不是叫停：`remove` 一律拒绝已开工相位、`
 
 **错误**：`invalid_arguments`（缺 / 未知 action、未知字段、旧 schema 门拒收）+ 各 action 旧错误码并集；零新增错误码、HudCommand、持久化表、状态机或第二份任务状态。
 
+### 2.92 `stratix_mission_archive`（v1.112 新增 · mission 域只读面 · task_1798562255951_13）
+
+> **名册挤出后的历史查询面**（只读旁路）—— 编组任务被名册容量挤掉之后，`stratix_mission_status`（§2.6）回 `mission_not_found`；本工具把「名册之外」还能查到的三面拼成一条回执。
+
+**一句话**：查一条**不在名册里**的编组任务 —— 它的终态事实（收尾台账）、名册条目（归档档）、名下交付（生产库 `character_tasks`）都还在，本工具把三面拼起来回给你。
+
+**入参**（三个都可缺省）：
+
+| 参数 | 形状 | 缺省 | 作用 |
+| --- | --- | --- | --- |
+| `mission_id` | string | 缺省 = 列最近若干条 | 查单条；缺省按收尾时刻倒序列出 |
+| `limit` | integer 1..100 | 20 | 列模式条数（被截断时回 `truncated: true`） |
+| `instance_id` | string | 缺省 = 不按副本过滤 | 只对**带副本信息**的条目生效（没有副本信息的条目照常返回 —— 判不了 ≠ 判没了） |
+
+**三源**：
+
+| 源 | 落点 | 提供 | 读口 |
+| --- | --- | --- | --- |
+| 收尾台账 | `<dataDir>/mission-settlements.jsonl` | 终态相位（done / cancelled）+ 收尾时刻 | core 登记处 `MissionSettlementLedgerPort`（登记处缺席时读**同一份文件**的只读读口） |
+| 名册条目归档 | `<dataDir>/mission-archive.jsonl` | title / brief 建单值 / unitIds / dependsOn / parentId / createdAt | 本版新建（B 段在终态迁移那一拍追加）；**缺失时优雅降级**（不报错） |
+| 名下交付 | 生产库 `character_tasks`（`mission_id` 列） | 名下角色任务（角色 / 状态 / 产出摘要） | **只读**打开（库不在 / 驱动缺席 ⇒ 如实降级并带原因） |
+
+**双源真相口径（写死，不许含糊）**：**名册为准、归档只补历史**。还在名册里的那条字段取名册（回执标 `source: "roster"`）；已被挤掉的取归档（`source: "archive"`）；只有终态事实、连归档条目都没有的（归档面上线前的历史）标 `source: "settlement"`。同一 id 两处都有 ⇒ **以名册为准**，不把归档字段悄悄合进来（**不静默合并**）。
+
+**边界（铁律）**：纯只读 —— 不发命令、不改相位、不写任何文件、不碰生产库（只读打开）；**绝不参与任何关单裁决** —— 关单守门读的是收尾台账（`core/mission/machine.ts` 的 `evaluateParentMissionCompletionWithSettlementRuling`），**读回与关单不同源**（正面写死在 [DATA-RETENTION.md](DATA-RETENTION.md)）。
+
+**保留期**：归档档每副本 512 条（按收尾时刻淘汰最旧并留淘汰水位）；收尾台账与归档档**都会老化** ⇒ **可查深度有界**，不是永久档案。回执的 `sources` 段如实带出各源状态（`ok` / `missing` / `degraded`）、条数与淘汰水位。
+
+**可见性与装配**：进副驾白名单（编排者要用它查被挤掉的历史）；**worker 白名单不开**（worker 面默认不给看编排面读口）。排序位 29.93（mission 域末段，既有工具之间的相对次序不变）。装配在组合根自装 —— `mcp/server.ts` 的 `DEFAULT_MCP_TOOLS` 不在本单写范围内（照管线三件 / 执行体上架两件的既有先例）：主面 `/mcp` 一百零八 → 一百零九件，`DEFAULT_MCP_TOOLS` 本身**逐字未动**。
+
+**错误**：`internal_error`（本进程没有数据目录）。不新增错误码。
+
+
 ## 3. 一致性铁律
 
 ### 3.1 投影而非新功能层
@@ -5713,6 +5746,7 @@ tool_count 恒等注册表件数（103）、结果面唯一性（result 动词�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.112 | 2026-12-30 | **名册归档查询面 A+B（§2.92 新增 · 主面 /mcp 一百零八 → 一百零九件）**（task_1798562255951_13 · mission_1798562221891_15 · 设计稿 `reports/design/mission-roster-archive-probe.md`）：① **A 段 · 新工具 `stratix_mission_archive`**（§2.92，mission 域只读面，排序位 29.93）—— 查**不在名册里**的编组任务：终态事实（收尾台账 `mission-settlements.jsonl`）+ 名册条目归档（新增 `mission-archive.jsonl`）+ 名下交付（生产库 `character_tasks` 的 `mission_id` 列）**三源拼装**；入参 `mission_id?` / `limit?` / `instance_id?`；② **B 段 · 终态拍追加归档**：core 终态迁移落地那一拍（与收尾台账上报**同一拍**）把名册条目追加归档（`mission-archive.jsonl`，append-only 一行一条，512 条上限按收尾时刻淘汰最旧并**留水位**）—— 补上被名册挤出后彻底丢掉的那半（title / brief 建单值 / unitIds / dependsOn / parentId / createdAt）；③ **双源口径写死**「名册为准、归档只补历史」（回执标 `source`；不静默合并）；④ 归档面**纯只读、绝不参与关单裁决**（读回与关单不同源，正面写进 docs/DATA-RETENTION.md） | ✅ 纯增量：既有工具的名字、入参、语义与缺省行为**均未变**（`DEFAULT_MCP_TOOLS` 逐字未动 —— 组合根自装，照管线三件 / 执行体上架两件的既有先例）；不新增错误码（复用 `internal_error`）、不新增相位；**状态机 / 在办名册语义 / `dropSettledMissions` / `MAX_MISSIONS=100` 零改动**；⚠️ **新增持久化面** `<dataDir>/mission-archive.jsonl`（只追加，512 条上限，淘汰留水位）；⚠️ **主面 /mcp 一百零八 → 一百零九件**（注册序变化是客户端提示词缓存的一部分）；⚠️ 新工具**进副驾白名单**（worker 白名单不变）；报告见 `reports/weak-model/task_1798562255951_13.md` |
 | v1.111 | 2026-12-29 | **halt 口径同步：`stratix_mission_halt` 的「取消墓碑、不可恢复」与可恢复挂起的 suspend 指路（§2.45 描述块 + 工具描述串同源对齐 · tools/list 一百零三件不变）**（task_1798509478141_68 · R2 改派砌墨）：① **口径缺口（实测）**——旧 halt 描述只写「任意非终态 → cancelled 并留终态墓碑」，既没写明这是**不可恢复**的取消墓碑，也没给可恢复挂起的指路 ⇒ 操作者想「暂停一下」却调 `stratix_mission_halt`，拿到的是终态墓碑（`previous_phase` 被打成终态 `cancelled`；原相位不保留、无配对 resume、挂起账 `haltedAt` / `haltedFrom` 不写）—— 暂停与终止被当成同一个动作。② **本批只改文案、两处同源**——`src/stratix-gateway/mcp/tools/mission.ts` 的 `stratix_mission_halt` 描述串，与 §2.45 的 **description** 块同步同一口径：halt = 取消墓碑、**不可恢复**（写明 `previous_phase` 被打成的终态）+ **要可恢复挂起用 `stratix_mission { action: "suspend" }`**（confirmed / running / awaiting_review → halted，带 `haltedFrom` 恢复落点，配对 `resume` 回原相位）。③ **边界（明确不做）**——halt 运行时行为**逐字未变**（仍是 core 的 `mission.cancel`：任意非终态 → `cancelled` 墓碑，挂载任务照跑、原相位不改）；「halt 代理到 suspend / 返回可恢复 halted 相」属**语义变更**，单列待 owner 裁决，本批**不实现**；相位词表与终态词表（终态只认 done / cancelled）零改动。 | ✅ **零行为变更**：工具名 / 入参（`mission_id` / `reason`）/ 返回形状（`previous_phase` / `phase` / `halted` / `mounted_tasks` / `note` / `poll`）/ 错误码目录逐字不变；halt 相位机语义逐字不变（`applyMissionAction` 的 `cancel` → `cancelled`）。✅ 零新增工具（tools/list 一百零三件不变）、零新增错误码、零新增状态词（`halted` 是既有可逆挂起相位，本批不碰）。⚠ **可见面变化**：`tools/list` 里 `stratix_mission_halt` 的 description 串多了两句口径（提示词缓存内容变；工具签名与回执形状不变） |
 | v1.110 | 2026-12-29 | **S3a-v2 C 方案续作：escalate 问题关联读回 + mission cancelled 受控复活 + §2.1 级联钉**（task_1798501734581_49）：① `stratix_escalate_get` / `stratix_escalate_wait` 反查 `escalate-question-links.jsonl` 的最新关联，在原 `{state,basis,task_status,question_pending,escalation}` 外按需返回 `question{task_id,escalate_id,question,blocking,asked_at,by,pending}`；新关联行记录问题原文，回答清位后仍能读回哪条提问属于哪条升级。② `stratix_mission_reopen` 新增 `cancelled → pending`：task-engine 用独立 `revive` 动作开口，旧 `reopen: awaiting_review → running` 不变，`done` 仍拒绝；core 只允许手动复活，工具保留原检查点并追加重开检查点，同时复用 append-only 底座写 `mission_reopen` 到 `mission-reopens.jsonl`。③ 新增 `s3a-wiring.test.ts` 三组真实接线测试（escalate 全链 / 复活全链 / §2.1 六行与任务挂载、撤单、完成回报），并更新旧 mission-reopen 的 cancelled 钉子。 | ⚠ 行为变更多处且均为派单指定：`cancelled` 从 `mission_terminal` 改为可受控复活，`done` 不可逆不变；escalate get/wait 仅在有关联时纯增 `question` 块；新关联台账行纯增 `question` 原文；新增 `mission-reopens.jsonl`。✅ 工具件数、签名、错误码目录不变；旧 `awaiting_review → running` 与旧 halt 不连锁行为不变；未新增第二份任务状态。 |
 | v1.109 | 2026-12-30 | **goal 挂载的工具面入口补齐：`stratix_goal` 域路由 +`attach`（6 action · tools/list 一百零三件不变）**（task_1798493815034_10 · 发版验收缺口 B）：① **入口补齐**——goal 工具面此前只有读 / 提案 / 推进（get / propose / advance）、绑定（link）与关单（close），「给任务挂 goal」唯一生产入口是 CLI `scripts/stratix-goal.ts set`（直写 SQLite），goal.close 无米下锅、正向全链只能靠接线测试背书（实证 task_1798490023061_1 验收战报第四节）；本批新增独立实现件 `stratix_goal_attach`（`tools/goal.ts` 的 `goalAttachTool`，domain 'goal'，verb 'attach'，排序位 29.98，**只进域路由** `GOAL_ROUTES.attach`，不进 `GOAL_MCP_TOOLS` / DEFAULT 清单），编排面经 `stratix_goal{action:"attach", task_id, text, max_rounds?}` 调用；回执带 `action:'attached'` / goal 快照 + poll。② **零第二套裁决**——写面走 app 层 `GoalService.attachGoal`（`src/app/services/goal-service.ts` 新增口），判据与 CLI `stratix goal set` 逐字同源：任务不存在 → `goal_not_found`；已有 climbing goal → **app 层自有码** `goal_already_climbing`（不偷偷覆盖爬到一半的目标，MCP 面投影成目录既有 `illegal_transition`，details 带回 phase 与既有 goal 快照）；文本 trim 空白 / 超 20000 码点 → `goal_text_invalid`（MCP 面 `invalid_arguments`）；没挂过 goal 的任务与终态 goal（converged / stalled / aborted）都是合法起点（终态 = 新一轮爬山起点）；成功 = version 1 / climbing / round 0 / bestScore null / maxRounds 经 `normalizeGoalMaxRounds` 归一（非法 ⇒ 5，超上限夹 50）；trailFile 不写、任务相位不动。CLI 保持现状不接线。③ **v3 桥接**——`goal.attach → taskId` 进 `STRATIX_V3_DOMAIN_ACTIONS` / KEY_SOURCES（goal 族同键）。④ **钉子**——s3-t4-wiring 新增组 8 四例（attach 起点 + 全链 attach→close→aborted+closeSummary+轨迹行 score=0→propose/advance 拒→终态重挂；climbing 再 attach 拒 + 无 goal close 仍 not_found；文本门与 errors 目录核对）；S2a 认领 51→**52**、18 域全集 89→**90**；§2.0 矩阵行 89 动作列同步。报告见 `reports/weak-model/task_1798493815034_10.md` | ✅ 零新增错误码（already_climbing / text_invalid 是 app 服务层自有词表，MCP 面投影目录既有 illegal_transition / invalid_arguments）；✅ 零新增 DEFAULT 工具（103 件 / 域工具 18 件不变）；✅ 未动既有工具签名（goal 三件 + link / close 逐字不动；CLI 不接线）；⚠ goal action 枚举 +attach（可见面） |

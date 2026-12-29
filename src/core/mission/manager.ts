@@ -97,6 +97,11 @@ import {
 } from '../types';
 
 import {
+  buildMissionArchiveEntry,
+  getMissionArchive,
+  type MissionArchiveEntry,
+} from './archive';
+import {
   buildDualTrackBrief,
   getDualTrackRecord,
   pairTwinTaskIds,
@@ -2909,6 +2914,8 @@ class Manager implements MissionManager {
       unlocked?: MissionView[];
       /** 终态迁移落地的事实采集（收尾台账上报用，@since task_1797631872009_1）。 */
       settled?: MissionSettlementRecord;
+      /** 终态迁移落地的事实采集（归档追加用，@since task_1798562255951_13）。 */
+      archived?: MissionArchiveEntry;
     } = {};
 
     this.store.setState((state) => {
@@ -3016,6 +3023,17 @@ class Manager implements MissionManager {
           phase: next.phase as MissionSettlementRecord['phase'],
           settledAt: this.now(),
         };
+        // 归档事实的**采集**（@since task_1798562255951_13）：与收尾台账**同一拍**把名册条目上
+        //   「被挤出后会彻底丢掉的那半」抄成一条归档条目（title / brief 建单值 / unitIds /
+        //   dependsOn / parentId / createdAt）—— 写口同样在 setState 返回之后调用（不许塞进
+        //   store 的归并函数里：归并必须保持纯函数纪律）。
+        // why 与收尾台账同拍：两条留痕记的是**同一次终态迁移** —— 分两拍会留下「台账有、归档没有」
+        //   的半截现场（查询面就会出现一条查得到相位、查不到标题的怪条目）。
+        outcome.archived = buildMissionArchiveEntry(
+          next,
+          next.phase as MissionArchiveEntry['phase'],
+          outcome.settled.settledAt
+        );
       }
       return { ...state, missions, units: syncUnitMissions(state.units, next) };
     });
@@ -3031,6 +3049,22 @@ class Manager implements MissionManager {
         } catch {
           // 台账写失败不挡命令结果 —— 收尾事实已在 store 里；台账缺这一条的最坏后果是
           // 「该子任务被挤出后父门不放行」（fail closed），不会产生假放行。
+        }
+      }
+    }
+
+    // 归档追加（@since task_1798562255951_13）：终态迁移落地的**同一拍**把名册条目追加归档
+    //   （<dataDir>/mission-archive.jsonl，只追加）—— 补上被名册挤出后彻底丢掉的那半。
+    // 纪律与收尾台账同款：旁路留痕 —— 不 await、不重试、写口抛错不挡命令结果。
+    // why 绝不进裁决路径：归档面是**纯只读旁路**，读回与关单不同源（关单读的是收尾台账）；
+    //   归档写失败的最坏后果只是「这条挤出后查不到标题」，不会产生假放行。
+    if (outcome.archived) {
+      const archive = getMissionArchive();
+      if (archive) {
+        try {
+          archive.record(outcome.archived);
+        } catch {
+          // 归档写失败不挡命令结果 —— 相位与收尾事实都已在 store / 台账里。
         }
       }
     }
