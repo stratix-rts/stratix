@@ -17,7 +17,11 @@ import { createCoreMcpHost } from '../../context';
 import { McpToolError } from '../../envelope';
 import type { McpHost, ToolCallResult } from '../../types';
 import { findUncoveredDeliverables, taskAssignTool } from '../task';
-import { formatDeliverableScopeViolation } from '../deliverable-intent';
+import {
+  extractDeliverablePaths,
+  formatDeliverableScopeViolation,
+  splitDeliverablePaths,
+} from '../deliverable-intent';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../..');
 const DISPATCH_SCRIPT = path.join(REPO_ROOT, 'scripts', 'stratix-dispatch.py');
@@ -71,6 +75,31 @@ const COVERAGE_CASES: readonly CoverageCase[] = [
     uncovered: ['reports/a.md', 'reports/b/'],
   },
   { deliverables: undefined, allowedPaths: [], uncovered: [] },
+  // —— 通配残段守卫向量（@since task_1798577569358_3 · mission_1798575544564_13：
+  //    mission_1798572022726_45 checkpoint 三连实证的幻影 token：散文里的
+  //    `package*.json` / `vendor/**` 相邻词元被旧分词切成 `.json/vendor/` 幻影路径，
+  //    ①派单回退「未被 allowedPaths 覆盖：「.json/vendor/」」②交付点验假缺项
+  //    「缺 1/4 项交付物：.json/vendor/」。守卫后：散文词元不产幻影 ——
+  //    真非法通配符（package*.json 进写范围合同）由合同归一层照旧拒，与本闸无关）——
+  {
+    deliverables:
+      '单 commit；写范围＝src/a/**、reports/weak-model；禁止碰 package*.json/vendor/主检出。',
+    allowedPaths: ['src/a', 'reports/weak-model'],
+    // mission_45 原型：`.json/vendor/` 不再产出 ⇒ uncovered 为空。
+    uncovered: [],
+  },
+  {
+    deliverables: '交付 package*.json/vendor/x 与 reports/a.md',
+    allowedPaths: [],
+    // 幻影消失，真路径 `reports/a.md` 照旧提取并照旧判覆盖。
+    uncovered: ['reports/a.md'],
+  },
+  {
+    deliverables: '禁止碰 package*.json/task_<id>.md',
+    allowedPaths: [],
+    // 占位残段同型：`.json/task_<id>.md` 不再产出。
+    uncovered: [],
+  },
   // —— 尾缀 glob 折叠向量（task_1797464265460_23：脚本层预检对齐 MCP 侧 isPathPrefix；
   //    同一组向量 python / TS 两端逐字同判 —— 折叠只影响覆盖判定，报错点名仍是原文）——
   {
@@ -267,6 +296,42 @@ function runDispatchPreflight(deliverables: string, allowedPaths: readonly strin
 describe('deliverables 路径覆盖纯函数', () => {
   it.each(COVERAGE_CASES)('MCP 判定 %#', ({ deliverables, allowedPaths, uncovered }) => {
     expect(findUncoveredDeliverables(deliverables, allowedPaths)).toEqual(uncovered);
+  });
+
+  // 通配残段守卫（@since task_1798577569358_3 · mission_1798575544564_13）：
+  // mission_1798572022726_45 checkpoint 三连的幻影 token —— 散文里 `package*.json` 与
+  // `vendor/**` 相邻出现时，旧分词在 `*` 处断开、从 `.json` 重新起锚产出 `.json/vendor/`
+  // 幻影路径，①被预检拒「未被 allowedPaths 覆盖」②进点验清单假缺「缺 1/4 项交付物」。
+  // 钉法：散文措辞不再产出幻影 token；真路径（含强调记号形态）零误杀。
+  it('通配残段守卫：package*.json/vendor/ 相邻散文不再产出幻影 token', () => {
+    // mission_1798572022726_45 归档 brief.deliverables 终稿（逐字）。
+    const mission45Deliverables =
+      '单 commit；写范围＝src/stratix-gateway/service/**（workspace prepare 面与其 __tests__）、'
+      + 'src/stratix-gateway/mcp/tools/**、scripts/tests、scripts/__tests__、docs/MCP-SPEC.md、'
+      + 'reports/weak-model；禁止碰 package*.json/vendor/主检出。';
+    const scope = splitDeliverablePaths(mission45Deliverables);
+    expect(scope.writePaths).not.toContain('.json/vendor/');
+    expect(scope.readPaths).not.toContain('.json/vendor/');
+    expect(extractDeliverablePaths(mission45Deliverables)).not.toContain('.json/vendor/');
+    // 真路径照常提取（幻影消失 ≠ 全部丢失）。
+    expect(scope.writePaths).toEqual(
+      expect.arrayContaining(['src/stratix-gateway/service/', 'docs/MCP-SPEC.md']),
+    );
+    // 单测②③形态：混排文本里幻影消失、真路径保留。
+    expect(splitDeliverablePaths('交付 package*.json/vendor/x 与 reports/a.md').writePaths)
+      .toEqual(['reports/a.md']);
+    expect(splitDeliverablePaths('禁止碰 package*.json/task_<id>.md').writePaths).toEqual([]);
+    expect(extractDeliverablePaths('禁止碰 package*.json/task_<id>.md')).toEqual([]);
+  });
+
+  it('通配残段守卫不误杀：强调记号与正常路径照常提取', () => {
+    // 前字符是 * 但再往前是空白 ⇒ 强调记号里的真路径，照常提取（宁少提取、不误杀）。
+    expect(splitDeliverablePaths('强调 *reports/x.md* 保持提取').writePaths)
+      .toEqual(['reports/x.md']);
+    expect(splitDeliverablePaths('写 package.json 与 vendor/**。').writePaths).toEqual([]);
+    // 正常交付零回归。
+    expect(extractDeliverablePaths('交付 src/a/b.ts 与 docs/d.md'))
+      .toEqual(['src/a/b.ts', 'docs/d.md']);
   });
 
   it('两侧拒收文案逐字同源（占位形态按前缀目录归口校验）', () => {
