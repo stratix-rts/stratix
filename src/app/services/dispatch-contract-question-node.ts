@@ -88,8 +88,29 @@ export interface ContractQuestionRejection {
   readonly retry: ContractQuestionRetryHint;
 }
 
-/** 回执文件里「裁决」的那一半（granted / partial）—— 拒收回执不许把它顶掉。 */
-const ADJUDICATION_VERDICTS = new Set(['granted', 'partial']);
+/**
+ * 回执文件里「裁决」的那一半（granted / partial / rejected）—— 拒收回执不许把它顶掉。
+ *
+ * why rejected 算裁决（@since task_1798521783946_102 · R5）：它是父会话对提问的**显式拒绝**
+ *   （stratix_task_steer 受理即裁决：pipeline 挂起位被清、合同没扩 ⇒ 泵写下的终局回执）。
+ *   不认它 ⇒ 拒收回执路径会把这份裁决顶掉，worker 看不到「别等了」的信号。
+ */
+const ADJUDICATION_VERDICTS = new Set(['granted', 'partial', 'rejected']);
+
+/**
+ * 这份回执是不是一份**裁决**（而不是一份只剩拒收段的拒收回执）。
+ *
+ * why 还要看路径段：裁决拒绝（R5）必带 granted_paths / missing_paths，而拒收回执被撤掉
+ *   rejection 键后只剩 `{task_id, verdict:'rejected', at}` —— 那不是裁决，是**过期事实**
+ *   （worker 改好了提问，这份「你被拒了」该整个消失）。只认 verdict 会把过期事实
+ *   留成一份没有路径、没有缘由的僵尸「rejected」，worker 读到就是第二场误会。
+ */
+function isAdjudicationAnswer(value: Record<string, unknown>): boolean {
+  return (
+    ADJUDICATION_VERDICTS.has(String(value['verdict'])) &&
+    ('granted_paths' in value || 'missing_paths' in value)
+  );
+}
 
 /** 读一份 JSON 文件（读不出来就当没有：回执读不出来不许把这一拍炸穿）。 */
 async function readJsonFile(
@@ -227,8 +248,7 @@ export async function writeContractQuestionRejection(
 ): Promise<void> {
   const target = contractAnswerPath(cwd);
   const existing = await readJsonFile(target);
-  const keepAdjudication =
-    existing.ok && ADJUDICATION_VERDICTS.has(String(existing.value['verdict']));
+  const keepAdjudication = existing.ok && isAdjudicationAnswer(existing.value);
   const next: Record<string, unknown> = keepAdjudication
     ? { ...existing.value, rejection: serializeRejection(rejection) }
     : {
@@ -256,7 +276,7 @@ export async function clearContractQuestionRejection(cwd: string): Promise<void>
   if (!existing.ok) return;
   if (!('rejection' in existing.value)) return;
   const { rejection: _dropped, ...rest } = existing.value;
-  if (ADJUDICATION_VERDICTS.has(String(rest['verdict']))) {
+  if (isAdjudicationAnswer(rest)) {
     await writeJsonAtomic(target, rest);
     return;
   }
