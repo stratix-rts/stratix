@@ -148,7 +148,7 @@ function makeRescueHosts(options: RescueHostOptions): {
   const drivers = createTaskDriverService({ store: createMemoryTaskDriverStateStore() });
   drivers.claim(INSTANCE, DRIVER);
   const store = createStore({ activeInstanceId: INSTANCE });
-  const dataDir = mkdtempSync(path.join(tmpdir(), 'stratix-rescue-fixture-'));
+  const dataDir = makeTempDir('stratix-rescue-fixture-');
   if (options.ledgerLines && options.ledgerLines.length > 0) {
     writeFileSync(path.join(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME), options.ledgerLines.join('\n') + '\n', 'utf8');
   }
@@ -201,8 +201,23 @@ function plantFailureScene(dataDir: string, fileName: 'delivery.json' | 'workspa
   writeFileSync(path.join(dataDir, 'task-artifacts', TASK_ID, fileName), '{}\n', 'utf8');
 }
 
+/**
+ * @since task_1798585993122_3（mission_1798580513017_12）：夹具临时目录登记处。
+ * 此前 afterEach 删的是不带随机后缀的字面前缀（force:true 静默成功）⇒ 每跑一轮漏一棵
+ * （/tmp 实测积 2,522 棵）。现在删的就是建出来的那棵。
+ */
+const CREATED_TMP_DIRS: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const directory = mkdtempSync(path.join(tmpdir(), prefix));
+  CREATED_TMP_DIRS.push(directory);
+  return directory;
+}
+
 afterEach(() => {
-  rmSync(path.join(tmpdir(), 'stratix-rescue-fixture-'), { recursive: true, force: true });
+  for (const directory of CREATED_TMP_DIRS.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 describe('failed 交付的收割出路 · fixture 四态（SPEC mission_1797814575958_7）', () => {

@@ -109,7 +109,7 @@ function makeHost(patch: Partial<McpHost> = {}): McpHost {
       get: async () => null,
       list: async () => ({ tasks: [], nextCursor: null }),
     },
-    dataDir: mkdtempSync(path.join(tmpdir(), 'stratix-orchestration-test-')),
+    dataDir: makeTempDir('stratix-orchestration-test-'),
     defaultDriver: 'atlas-copilot',
     ...patch,
   } as McpHost;
@@ -127,8 +127,24 @@ async function callData(
   return result.structuredContent.data;
 }
 
+/**
+ * @since task_1798585993122_3（mission_1798580513017_12）：夹具临时目录登记处。
+ * 此前 afterEach 删的是**不带随机后缀的字面前缀**（stratix-orchestration-test-），而 mkdtemp 建出来的是
+ * `…-AbC123`；force:true 对不存在的路径静默成功 ⇒ 每跑一轮漏一棵（/tmp 实测积 7,260 棵，tmpfs inode 打满的
+ * 元凶之一）。现在删的就是建出来的那棵。
+ */
+const CREATED_TMP_DIRS: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const directory = mkdtempSync(path.join(tmpdir(), prefix));
+  CREATED_TMP_DIRS.push(directory);
+  return directory;
+}
+
 afterEach(() => {
-  rmSync(path.join(tmpdir(), 'stratix-orchestration-test-'), { recursive: true, force: true });
+  for (const directory of CREATED_TMP_DIRS.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 describe('stratix_task_events（§2.63 · 只读清单）', () => {

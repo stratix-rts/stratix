@@ -116,9 +116,14 @@ async function call<T>(tool: ToolSpec, host: McpHost, args: Record<string, unkno
   return envelope.data;
 }
 
-/** 造一个「feature 分支的补丁被 cherry-pick 进 master」的临时仓 —— 收编强证据的真样本。 */
+/** 造一个「feature 分支的补丁被 cherry-pick 进 master」的临时仓 —— 收编强证据的真样本。
+ *  @since task_1798585993122_3：建出来的仓根登记进 CHERRY_PICKED_REPO_ROOTS，afterEach 统一删 ——
+ *  此前每跑一轮就在 os.tmpdir() 留一棵 stratix-adoption-repo-*（tmpfs inode 只出不进）。 */
+const CHERRY_PICKED_REPO_ROOTS: string[] = [];
+
 function makeCherryPickedRepo(): { readonly repoRoot: string; readonly head: string; readonly base: string } {
   const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-adoption-repo-'));
+  CHERRY_PICKED_REPO_ROOTS.push(repoRoot);
   const git = (...args: string[]): string =>
     execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim();
   git('init', '-q', '-b', 'master');
@@ -148,6 +153,10 @@ describe('stratix_unmerged_deliveries · 收敛与收编辅助判定', () => {
 
   afterEach(() => {
     fs.rmSync(dataDir, { recursive: true, force: true });
+    // @since task_1798585993122_3：夹具仓用完即清（成功/失败路径都走 afterEach）。
+    for (const repoRoot of CHERRY_PICKED_REPO_ROOTS.splice(0)) {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
   });
 
   it('同 mission 链：R1 被 R2 接替 ⇒ verdict=superseded + superseded_by=R2，默认视图不列', async () => {
