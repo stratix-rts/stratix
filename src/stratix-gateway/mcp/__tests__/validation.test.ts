@@ -195,6 +195,8 @@ const MATRIX_TOOL: ToolSpec = {
       plain_number: { type: 'number' },
       flag: { type: 'boolean' },
       tags: { type: 'array', items: { type: 'string', minLength: 1 }, maxItems: 3 },
+      // pattern 形状门（task_1798504449100_56 · S8）：声明了就执行 —— 与广播出去的约束同一份。
+      shaped_string: { type: 'string', pattern: '^[a-z]+:[a-z]+$' },
       nested: {
         type: 'object',
         properties: { inner: { type: 'string' } },
@@ -308,6 +310,28 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
       expect(envelope.error.message).toContain(expectMessage);
     }
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('pattern 形状门：schema 声明了 pattern 就执行，形状不合拒收、形状合放行（task_1798504449100_56 · S8）', async () => {
+    // 形状不合 ⇒ invalid_arguments，文案点名参数与 pattern。
+    const rejected = failureEnvelope(
+      await callTool(server, 'stratix_test_matrix', { ...validBase(), shapedString: 'no-colon' })
+    );
+    expect(rejected.error.code).toBe('invalid_arguments');
+    expect(rejected.error.message).toContain('shapedString');
+    expect(rejected.error.message).toContain('pattern');
+    expect(spy).not.toHaveBeenCalled();
+
+    // 形状合 ⇒ 过门（handler 收到的是方言转译后的内部键 shaped_string）。
+    const passed = await callTool(server, 'stratix_test_matrix', {
+      ...validBase(),
+      shapedString: 'lang:ts',
+    });
+    expect(passed.isError).toBeUndefined();
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ shaped_string: 'lang:ts' }),
+      expect.anything(),
+    );
   });
 
   it('enum 含 null 才收 null：门对 null 与其它取值一视同仁（与客户端侧校验器同口径）', async () => {

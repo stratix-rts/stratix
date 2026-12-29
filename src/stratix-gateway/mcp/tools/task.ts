@@ -2718,6 +2718,7 @@ const taskAssignToolBase: ToolSpec = {
       },
       allowedPaths: {
         type: 'array',
+        minItems: 1,
         items: { type: 'string', minLength: 1 },
         description: '允许写入的 repo-relative 精确文件或目录前缀；dir/** 会展开为 dir，其它含 * 或 ? 的形态拒收；禁止绝对路径、..、反斜杠和 .git。',
       },
@@ -4559,6 +4560,8 @@ export const taskResultTool: ToolSpec = {
   name: 'stratix_task_result', domain: 'task', verb: 'result', order: 3.1, readOnly: true,
   description: [
     '读取结构化任务结果信封：状态/failureCode、workspace、changes、真实 verification、writeScope/g2 门状态与违规路径、artifacts 和编排依赖；G2 数据来自持久审计，服务重建后仍可读取。',
+    '空参调用（不带 task_id，缺省=列表）：按本端点副本列出结果信封（view=active 口径，与 stratix_task_list 同一读口）——',
+    '回执带 default_view、tasks[]、next_cursor 与读法提示；要读单条再带 task_id。',
     '排队中的任务（status=queued）额外带排队原因：queueReason（character_busy=角色执行位被占，上一条收尾就自动出队；dependency_not_ready=依赖没满足，要人管；instance_not_ready=这条任务属于本端点没服务的那本副本，要人管；unknown=归因不出来且从未出队、滞留超阈值，没人会来出队它；null=刚排上、暂无可归因的阻塞源），',
     '同时带 blockingTaskId（占着角色执行位的那条任务）、queueWaitMs（自入队起算的已等待毫秒）、missingDependencyIds（缺哪条依赖）、missingInstanceId（缺哪本副本）—— 不用再靠猜判断这条任务在等谁。',
     '失败任务另有 postMortem 段（对现场保存提交跑的验尸门禁，与 g2 同形；没跑则为 null）。',
@@ -4569,8 +4572,9 @@ export const taskResultTool: ToolSpec = {
     properties: {
       task_id: {
         type: 'string',
+        minLength: 1,
         description:
-          '任务 id；缺省 = 作用域令牌绑定的那一条（带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段）。',
+          '任务 id；缺省（不带 task_id）= 按本端点副本列出结果信封（缺省=列表）；带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段。',
       },
       scope_token: SCOPE_TOKEN_ARG_PROPERTY,
     },
@@ -4579,6 +4583,29 @@ export const taskResultTool: ToolSpec = {
   },
   errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
   handler: async (args, host) => {
+    // 空参缺省分支（task_1798504449100_56 · S8）：不带任务键 = 列出结果信封（按本端点副本收窄、
+    //   view=active 口径与 stratix_task_list 一致），不是报参数缺失 —— 「缺省=列表」。
+    //   显式给了任务键才走单条读口；带了任务键但值为空（trim 后空串）仍按入参不合法拒收。
+    if (args.task_id === undefined && args.taskId === undefined) {
+      const page: TaskResultListPage = await taskResults(host).list({
+        view: 'active',
+        limit: 20,
+        instanceId: scopeOf(host.getWorldState().activeInstanceId),
+      });
+      return toToolResult({
+        ok: true,
+        data: {
+          default_view: 'active',
+          tasks: page.tasks,
+          next_cursor: page.nextCursor,
+          poll: {
+            tool: 'stratix_task_result',
+            args: { task_id: page.tasks[0]?.taskId ?? null },
+          },
+          hint: '不带 task_id 的 stratix_task_result = 按本端点副本列出结果信封（view=active 口径）；要读单条就带 task_id。',
+        },
+      });
+    }
     const taskId = requireString(args, 'task_id');
     const result = await taskResults(host).get(taskId);
     if (!result) throw new McpToolError('task_not_found', `任务「${taskId}」不存在`);
@@ -4950,7 +4977,9 @@ export const taskStatusTool: ToolSpec = {
   order: 3,
   description: [
     '读取一条角色任务的当前状态与结果摘要。',
-    '何时用：派单后查进展；任务回报完成时取结果。',
+    '空参调用（不带 task_id，缺省=列表）：按本端点副本列出在办状态清单（view=active 口径，与 stratix_task_list 同一读口）——',
+    '回执带 default_view、tasks[]（task_id / character / status / failure_code / mission_id / title / 起止时刻）、next_cursor 与读法提示；要查单条再带 task_id。',
+    '何时用：派单后查进展；任务回报完成时取结果；不带 task_id 时 = 先看本副本还有哪些在办。',
     '何时不用：只想知道"还有谁在忙" —— 用 stratix_world_snapshot；要取消或停止一条角色任务 —— 用 stratix_task_cancel。',
     '边界：优先读世界态；在办残单沿用既有按需收编，终态或不可收编的 id 再回读 SQLite 的 character_tasks 同一行，库兜底本身不改写、不装载任务。库行命中返回 from_store=false，store 命中返回 true；两处都没有（含 GC 已删除）才回 task_not_found。',
     'include_output=false（缺省）时 output 是摘要（core 侧 CharacterTask.output 本就只存摘要，上限 2000 码点）；',
@@ -4973,8 +5002,9 @@ export const taskStatusTool: ToolSpec = {
     properties: {
       task_id: {
         type: 'string',
+        minLength: 1,
         description:
-          '任务 id；缺省 = 作用域令牌绑定的那一条（带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段）。',
+          '任务 id；缺省（不带 task_id）= 按本端点副本列出在办状态清单（缺省=列表）；带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段。',
       },
       include_output: {
         type: 'boolean',
@@ -4990,6 +5020,38 @@ export const taskStatusTool: ToolSpec = {
   errors: ['task_not_found', 'invalid_arguments', 'internal_error'],
   readOnly: true,
   handler: async (args, host) => {
+    // 空参缺省分支（task_1798504449100_56 · S8）：不带任务键 = 列出状态信封（按本端点副本收窄、
+    //   view=active 口径与 stratix_task_list 一致），不是报参数缺失 —— 「缺省=列表」。
+    //   显式给了任务键才走单条读法；带了任务键但值为空（trim 后空串）仍按入参不合法拒收。
+    if (args.task_id === undefined && args.taskId === undefined) {
+      const page: TaskResultListPage = await taskResults(host).list({
+        view: 'active',
+        limit: 20,
+        instanceId: scopeOf(host.getWorldState().activeInstanceId),
+      });
+      return toToolResult({
+        ok: true,
+        data: {
+          default_view: 'active',
+          tasks: page.tasks.map((item) => ({
+            task_id: item.taskId,
+            character: { id: item.characterId, name: null },
+            status: item.status,
+            failureCode: item.failureCode,
+            title: item.goalTitle ?? null,
+            created_at: item.createdAt ?? null,
+            started_at: item.startedAt ?? null,
+            ended_at: item.endedAt ?? null,
+          })),
+          next_cursor: page.nextCursor,
+          poll: {
+            tool: 'stratix_task_status',
+            args: { task_id: page.tasks[0]?.taskId ?? null },
+          },
+          hint: '不带 task_id 的 stratix_task_status = 按本端点副本列出状态信封（view=active 口径）；要查单条就带 task_id。',
+        },
+      });
+    }
     const taskId = requireString(args, 'task_id');
     const includeOutput = optionalBoolean(args, 'include_output', false);
 
@@ -5616,6 +5678,7 @@ export const taskSteerTool: ToolSpec = {
         type: 'string',
         minLength: 1,
         maxLength: MAX_TASK_DRIVER_LENGTH,
+        pattern: '^[^\\s\\u0000-\\u001f\\u007f]+$',
         description: '追加者标识（= 发起方 driver，会写进审计）；不含空白与控制字符，最长 100 字。',
       },
       timeout_ms: {
@@ -6351,6 +6414,11 @@ export const taskAttachLinkTool: ToolSpec = {
       },
       url: {
         type: 'string',
+        minLength: 1,
+        // 门事实回写（task_1798504449100_56 · S8）：normalizeTaskLinkUrl 只收 http/https ——
+        //   pattern 表达「协议必须为 http:/https:」这一既有限制；URL 的其余合法性（可被
+        //   new URL 解析）仍由 handler 的引擎纯函数裁决，广播面如实写不冒充全量。
+        pattern: '^https?://\\S+$',
         description: '外链 URL（必须 http/https；trim 后判定，空串拒收）。示例：https://github.com/stratix-rts/stratix/pull/233',
       },
       label: {

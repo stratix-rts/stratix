@@ -167,6 +167,7 @@ import {
 import {
   appendDualTrackAudit,
   checkDualTrackMissionId,
+  DUALTRACK_MISSION_ID_PATTERN,
   writeDualTrackSynthesis,
   type DualTrackSynthesisSection,
   type DualTrackSynthesisTrack,
@@ -719,6 +720,7 @@ export const missionDecomposeTool: ToolSpec = {
       },
       children: {
         type: 'array',
+        minItems: MIN_DECOMPOSE_CHILDREN,
         items: {
           type: 'object',
           properties: {
@@ -804,7 +806,7 @@ export const missionDecomposeTool: ToolSpec = {
         },
         maxItems: MAX_DECOMPOSITION_CHILDREN,
         description:
-          '子任务计划（2–6 条，按输入顺序落库与返回）。数量下限 2 由运行期校验把关（非法即 invalid_arguments，零副作用）。',
+          '子任务计划（2–6 条，按输入顺序落库与返回；schema 声明 minItems/maxItems 与运行期同一把尺 —— 非法即 invalid_arguments，零副作用）。',
       },
       token_budget_threshold: {
         type: ['integer', 'null'],
@@ -1173,6 +1175,7 @@ export const missionDualTrackTool: ToolSpec = {
         type: 'string',
         minLength: 1,
         maxLength: 128,
+        pattern: DUALTRACK_MISSION_ID_PATTERN.source,
         description: '要派生双轨的既有编组任务 id（见 stratix_mission_status）。',
       },
       tracks: {
@@ -1452,6 +1455,7 @@ export const dualTrackSynthesizeTool: ToolSpec = {
         type: 'string',
         minLength: 1,
         maxLength: 128,
+        pattern: DUALTRACK_MISSION_ID_PATTERN.source,
         description: '双轨派生过的那条编组任务 id（见 stratix_mission_status）。',
       },
       sections: {

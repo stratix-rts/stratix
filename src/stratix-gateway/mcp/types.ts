@@ -241,6 +241,13 @@ export interface JsonSchemaProperty {
   readonly minLength?: number;
   readonly maxLength?: number;
   readonly maxItems?: number;
+  /**
+   * 取值形状（正则正文，ECMAScript 语法；锚定与否照写 —— 校验器按 `new RegExp(pattern)` 执行）。
+   * 语义与 JSON Schema 相同：对整个字符串值做正则测试（等价 full-match 时自带 ^…$ 锚）。
+   * 广播出去后合规的客户端校验器也会执行它 —— 这里写的必须是**运行期门已存在的**约束
+   * （如实反映，不新增业务行为）。
+   */
+  readonly pattern?: string;
   /** 数组条数下限（v1.56 起：方案双轨的 tracks / sections 有条数下限；此前只有上限）。 */
   readonly minItems?: number;
   readonly default?: unknown;

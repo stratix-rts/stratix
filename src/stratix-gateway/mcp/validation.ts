@@ -221,7 +221,7 @@ export function validateAgainstSchema(
     return null;
   }
 
-  // ── 字符串节点：码点长度上下限 ──
+  // ── 字符串节点：码点长度上下限 → pattern 形状 ──
   // why 码点而不是 UTF-16 code unit：schema 的 maxLength 描述写的都是"码点上限"（如 prompt
   //   "上限 20000 码点"），handler 侧（args.ts 的 countCodePoints）按码点判 —— 校验器必须与
   //   handler 同一把尺子，否则两套长度语义本身就是一处漂移。
@@ -239,6 +239,20 @@ export function validateAgainstSchema(
       }
       if (schema.maxLength !== undefined && length > schema.maxLength) {
         return { path, message: `参数 ${path} 超过 ${schema.maxLength} 码点上限` };
+      }
+    }
+    // pattern 形状门（task_1798504449100_56 · S8）：schema 声明了 pattern 就执行 —— 广播出去的
+    //   约束与运行期门是同一份（tools/list 的 inputSchema 与这道门用同一对象）。正则坏形
+    //   （构造时抛错）按「不拦」处理：门不因声明错误扩大拒收面（与「缺省不加戏」同一口径）。
+    if (schema.pattern !== undefined) {
+      let shape: RegExp;
+      try {
+        shape = new RegExp(schema.pattern, 'u');
+      } catch {
+        return null;
+      }
+      if (!shape.test(value)) {
+        return { path, message: `参数 ${path} 的取值不符合 schema 声明的形状（pattern）` };
       }
     }
     return null;
