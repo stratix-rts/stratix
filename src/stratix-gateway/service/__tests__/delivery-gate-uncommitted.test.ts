@@ -42,6 +42,27 @@ import {
 const TASK = 'task_delivery_gate_probe';
 
 // ============================================================================
+// 夹具临时目录登记处：mkdtemp 出来的**真实路径**登记在这里，afterEach 统一删。
+// 不删「字面前缀」—— mkdtemp 带随机后缀，rmSync('<前缀>-') 对不存在的路径静默成功，
+// 每跑一轮漏一棵（/tmp inode 危机主力，见 reports/weak-model/task_1798585993122_3.md）。
+// ============================================================================
+
+const CREATED_TMP_DIRS: string[] = [];
+
+/** 建一棵临时目录并登记真实路径；用完由 afterEach 删。 */
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  CREATED_TMP_DIRS.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of CREATED_TMP_DIRS.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
 // 夹具：真 git 临时仓 + 真登记处
 // ============================================================================
 
@@ -56,7 +77,7 @@ interface RepoFixture {
 }
 
 function makeRepo(): RepoFixture {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-delivery-gate-'));
+  const dir = makeTempDir('stratix-delivery-gate-');
   git(dir, ['init', '-q', '-b', 'master']);
   git(dir, ['config', 'user.email', 'stratix@example.invalid']);
   git(dir, ['config', 'user.name', 'Stratix Test']);
@@ -220,7 +241,7 @@ describe('交付门禁前置：未提交改动清单的解析', () => {
 describe('交付门禁前置：生产探针（真 git + 真登记处）', () => {
   it('未提交工作区 ⇒ 探针判出拒付（改动清单来自真 git status）', async () => {
     const repo = makeRepo();
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-delivery-gate-data-'));
+    const dataDir = makeTempDir('stratix-delivery-gate-data-');
     writeRegistry(dataDir, {
       taskId: TASK,
       directory: repo.dir,
@@ -242,7 +263,7 @@ describe('交付门禁前置：生产探针（真 git + 真登记处）', () => 
 
   it('改动落成提交 ⇒ 放行（HEAD 离开基点）', async () => {
     const repo = makeRepo();
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-delivery-gate-data-'));
+    const dataDir = makeTempDir('stratix-delivery-gate-data-');
     writeRegistry(dataDir, {
       taskId: TASK,
       directory: repo.dir,
@@ -261,7 +282,7 @@ describe('交付门禁前置：生产探针（真 git + 真登记处）', () => 
 
   it('豁免旗标写在合同里 ⇒ 未提交工作区照常放行（零提交交付的合法路径不回退）', async () => {
     const repo = makeRepo();
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-delivery-gate-data-'));
+    const dataDir = makeTempDir('stratix-delivery-gate-data-');
     writeRegistry(dataDir, {
       taskId: TASK,
       directory: repo.dir,
@@ -278,7 +299,7 @@ describe('交付门禁前置：生产探针（真 git + 真登记处）', () => 
 
   it('零改动（工作区干净）⇒ 放行，理由是 clean_workspace', async () => {
     const repo = makeRepo();
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-delivery-gate-data-'));
+    const dataDir = makeTempDir('stratix-delivery-gate-data-');
     writeRegistry(dataDir, {
       taskId: TASK,
       directory: repo.dir,
@@ -292,7 +313,7 @@ describe('交付门禁前置：生产探针（真 git + 真登记处）', () => 
   });
 
   it('判不了（登记处没这条任务 / 目录不在）⇒ 放行并标 probe_unavailable（不猜、不打死链路）', async () => {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-delivery-gate-data-'));
+    const dataDir = makeTempDir('stratix-delivery-gate-data-');
     writeRegistry(dataDir, {
       taskId: TASK,
       directory: '/nonexistent/worktree',
@@ -307,7 +328,7 @@ describe('交付门禁前置：生产探针（真 git + 真登记处）', () => 
 
   it('豁免位读口（世界态的活合同）为真 ⇒ 放行（登记条目没带旗标也认）', async () => {
     const repo = makeRepo();
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-delivery-gate-data-'));
+    const dataDir = makeTempDir('stratix-delivery-gate-data-');
     writeRegistry(dataDir, {
       taskId: TASK,
       directory: repo.dir,

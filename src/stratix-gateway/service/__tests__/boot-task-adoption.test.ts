@@ -94,8 +94,14 @@ describe('残单收编：三口径一致性（task_1797086285215_18）', () => {
   });
 
   afterAll(() => {
-    destroyDatabase();
-    fs.rmSync(root, { recursive: true, force: true });
+    // 用完即清：删的是 mkdtemp 出来的**真实路径**（不是字面前缀 —— 前缀对不上随机后缀，
+    // rmSync 删不存在的路径静默成功，等于没删）。先销毁单例库再删目录；销毁抛错也
+    // 不能跳过删目录（try/finally），否则一棵 stratix-task-adoption-* 就留在 /tmp 里。
+    try {
+      destroyDatabase();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   const dbHandle = (): SqliteDatabaseLike =>
