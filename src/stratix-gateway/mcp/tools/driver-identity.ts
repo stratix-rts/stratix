@@ -58,10 +58,14 @@ export function resolveCallerDriver(
 /**
  * 可选 driver 入参的 schema 属性（各工具共用同一份形状与文案 —— 抄一份就多一处会漂移的地方）。
  * 形状：字符串、1..100 码点（MAX_TASK_DRIVER_LENGTH，与 core 的 normalizeTaskDriver 同一把尺）。
+ * pattern（task_1798504449100_56 · S8 回写）：core 门事实 = 不含空白与 C0/C1 控制字符 ——
+ *   `^[^\s\u0000-\u001f\u007f]+$` 与 normalizeTaskDriver 的两条拒收（/\s/u.test、C0/C1 逐码点查）
+ *   等价；广播出去后客户端校验器与运行期 schema 门执行同一形状（validation.ts 的 pattern 段）。
  */
 export const CALLER_DRIVER_ARG_PROPERTY: JsonSchemaProperty = {
   type: 'string',
   minLength: 1,
   maxLength: MAX_TASK_DRIVER_LENGTH,
+  pattern: '^[^\\s\\u0000-\\u001f\\u007f]+$',
   description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。',
 };

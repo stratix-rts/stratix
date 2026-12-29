@@ -452,6 +452,7 @@ export const taskEnqueueTool: ToolSpec = {
         type: 'string',
         minLength: 1,
         maxLength: MAX_LABEL_LENGTH,
+        pattern: BARE_NAME_SHAPE.source,
         description: '任务类型（必填），传裸名字，如 tests / feature / review；不带 kind: 前缀。',
       },
       family: {
@@ -476,25 +477,25 @@ export const taskEnqueueTool: ToolSpec = {
       },
       needs: {
         type: 'array',
-        items: { type: 'string', minLength: 1 },
+        items: { type: 'string', minLength: 1, pattern: BARE_NAME_SHAPE.source },
         maxItems: MAX_LABELS_PER_FIELD,
         description: '需要的模态能力（如 vision）；每项一个名字。',
       },
       requires: {
         type: 'array',
-        items: { type: 'string', minLength: 1 },
+        items: { type: 'string', minLength: 1, pattern: LABEL_SHAPE.source },
         maxItems: MAX_LABELS_PER_FIELD,
         description: 'worker 必须有的标签，<命名空间>:<名字>，如 ["lang:ts"]。',
       },
       excludes: {
         type: 'array',
-        items: { type: 'string', minLength: 1 },
+        items: { type: 'string', minLength: 1, pattern: LABEL_SHAPE.source },
         maxItems: MAX_LABELS_PER_FIELD,
         description: 'worker 不能有的标签，<命名空间>:<名字>。',
       },
       pool_hint: {
         type: 'array',
-        items: { type: 'string', minLength: 1 },
+        items: { type: 'string', minLength: 1, pattern: BARE_NAME_SHAPE.source },
         maxItems: MAX_LABELS_PER_FIELD,
         description: '池提示（副驾与人商量后的建议，如 ["local"]）；每项一个名字。',
       },
@@ -536,6 +537,7 @@ export const taskEnqueueTool: ToolSpec = {
         properties: {
           allowedPaths: {
             type: 'array',
+            minItems: 1,
             items: { type: 'string', minLength: 1 },
             description: '允许写入的 repo-relative 精确文件或目录前缀；每项一条、不含空白，多条路径写独立数组项；禁止绝对路径、..、反斜杠和 .git。',
           },
