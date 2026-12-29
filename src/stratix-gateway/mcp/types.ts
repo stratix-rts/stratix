@@ -1659,12 +1659,14 @@ export interface McpHost {
   readonly labelValidator?: (label: string) => boolean;
   /**
    * 拉取式结局三口（SAC B04）—— `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`
-   * 的唯一落点：只对调用方持有的在办 pull 任务生效，读-判-写在 app 层 task-service 的一个同步段里
-   * （core 零 IO），工具不另写一套持有校验。
+   * 的唯一落点：只对调用方持有的在办 pull 任务生效，读-判-写在 app 层 task-service 里，
+   * 工具不另写一套持有校验。
    * 权威实现 = app/services/task-service.ts 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`。
+   * @since task_1798510930750_72：`completePullTask` 改 async（交付复核先于终态，复核真跑验收命令）
+   *   ⇒ 宿主可回 Promise；工具侧必须 await。fake 宿主回普通对象仍兼容（联合类型两头都收）。
    * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这些键 ⇒ 工具如实报 internal_error，绝不假装收了。
    */
-  readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome;
+  readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome | Promise<PullCompleteOutcome>;
   readonly failPullTask?: (request: PullFailRequest) => PullFailOutcome;
   readonly askPullTaskQuestion?: (request: PullQuestionRequest) => PullQuestionOutcome;
   /**
