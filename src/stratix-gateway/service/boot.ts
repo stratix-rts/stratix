@@ -176,6 +176,8 @@ import {
   type SecretStoreProbe,
   type SecretStoreRegistrationOutcome,
 } from '../../app/services/secretref';
+import type { ShutdownIncident } from '../../app/services/shutdown-incident';
+import { readInFlightTaskSnapshot } from '../../app/services/shutdown-incident-tasks';
 import { createStratixContextProvider } from '../../app/services/stratix-context';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
@@ -249,6 +251,7 @@ import {
   isTerminalTaskStatus,
   type RetainedWorkspaceReclaimReport,
 } from './retained-workspace-reclaim';
+import { createShutdownIncidentNode } from './shutdown-incident';
 import type { ServiceStorage } from './storage';
 import { createStratixService, type StratixService } from './stratix-service';
 import { createNodeCliTransportFactory, laneProfileForKind } from './task-execution';
@@ -531,6 +534,27 @@ export interface ServiceBootOptions {
     };
   };
   /**
+   * 停机事故件（shutdown incident）的调度参数（@since task_1798511292814_76）。
+   *
+   * 服务存活期周期写心跳文件；下次启动若发现「心跳停了 + 没有正常停机记录」
+   *   ⇒ 判上次非正常退出，落一份停机事故件（时间窗 / 上次在办任务清单 / 信号未知）。
+   *
+   * why 是参数块而不是硬开关：心跳窗口与过期阈值是**运维口径**（拍多密、多久算停）⇒ 交给组合根；
+   *   判定语义钉死在 `app/services/shutdown-incident.ts`（纯判据）与
+   *   `service/shutdown-incident.ts`（运行时节点）里，这里只给阈值与开关。
+   *
+   * 缺省 = 装着（心跳 30 秒一拍、过期阈值 90 秒）；`enabled: false` ⇒ 显式关（嵌入式 / 单测用）。
+   * 装这个面要求 `options.dataDir` 已给：心跳 / 正常停机记录 / 事故件都落 `<dataDir>/` 下。
+   */
+  readonly shutdownIncident?: {
+    /** 完全不装这个面；缺省 = 装。 */
+    readonly enabled?: boolean;
+    /** 心跳窗口（毫秒）；缺省 30_000。 */
+    readonly heartbeatIntervalMs?: number;
+    /** 心跳过期阈值（毫秒）；缺省 90_000。 */
+    readonly staleAfterMs?: number;
+  };
+  /**
    * 运行中子 agent 失联探测与必达通知（probe-dispatch，@since task_1797645439789_15）。
    *
    * why 是参数块而不是硬开关：巡检周期 / 非活动阈值 / 无进展拍数 / 投递重试这些都是
@@ -671,6 +695,15 @@ export interface BootedStratixService {
   readonly lostContactProbe: {
     /** 单拍巡检：返回本拍新产出的失联事件数（boot 开机不自动跑第一拍 —— 运行态观测环）。 */
     readonly sweep: () => Promise<number>;
+  } | null;
+  /**
+   * 停机事故件节点句柄（@since task_1798511292814_76）；没给 dataDir 或显式关掉时为 null。
+   * `listIncidents()` 是**只读**查询口（列停机事故件，新 → 旧）；`lastIncident()` 是本次启动
+   * 检出的那一份（没有 ⇒ null）。
+   */
+  readonly shutdownIncident: {
+    readonly lastIncident: () => ShutdownIncident | null;
+    readonly listIncidents: () => ShutdownIncident[];
   } | null;
   /**
    * 泵侧输出活动**影子账**读口（@since task_1798450459820_7 · 判死留痕钉）；
@@ -896,6 +929,33 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   });
   // 一行结构化日志（**不含凭据值、不含探测输出**）。
   logger(`[service] ${formatSecretStoreRegistrationLine(secretStoreRegistration)}`);
+
+  // ===== ⓪-inc 停机事故件（心跳 + 开机对账；@since task_1798511292814_76）=====
+  // why 排在组合根**之前**：开机对账要在服务开跑（执行环随时可能派活）之前就把
+  //   「上次非正常退出」这件事落成事故件 —— 先记现场，再干活。
+  // 判据（纯函数）在 `app/services/shutdown-incident.ts`；运行时节点在 `./shutdown-incident.ts`；
+  //   落盘 IO 在 `app/services/shutdown-incident-node.ts`。
+  //
+  // 缺省 = 装着（心跳 30 秒一拍 / 过期阈值 90 秒）；没给 dataDir ⇒ 不装（没有落盘位置）；
+  //   `enabled: false` ⇒ 显式关（嵌入式 / 单测用）。
+  const shutdownIncidentNode =
+    options.dataDir && options.shutdownIncident?.enabled !== false
+      ? createShutdownIncidentNode({
+          dataDir: options.dataDir,
+          ...(options.shutdownIncident?.heartbeatIntervalMs !== undefined
+            ? { heartbeatIntervalMs: options.shutdownIncident.heartbeatIntervalMs }
+            : {}),
+          ...(options.shutdownIncident?.staleAfterMs !== undefined
+            ? { staleAfterMs: options.shutdownIncident.staleAfterMs }
+            : {}),
+          // 「上次在办任务清单」从**任务账本**读（`character_tasks` 的在办词表，
+          //   与 `stratix_task_list` 的 active 视图同源）；库没开 ⇒ 空清单（如实为空，不猜）。
+          readInFlightTasks: () => readInFlightTaskSnapshot(options.db ?? null),
+          logger,
+        })
+      : null;
+  // 开机对账 + 写本次心跳 + 起心跳拍（幂等）。
+  shutdownIncidentNode?.start();
 
   // ===== ⓪ 默认沙盒物化（M1-07）+ 副本装载 / 归档端口 =====
   // why 排在组合根之前：注册表与两个端口是**组合根的输入件**（runtime 起来就握在手里），
@@ -2138,6 +2198,9 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       if (loop.status === 'running' || loop.status === 'needs_driver') evalLoops.halt(loop.loopId);
     }
     service.stop();
+    // 停机事故件：逆序起停 ⇒ 它是最早起的那件 ⇒ **最后**收。
+    //   落「正常停机记录」⇒ 下次开机据此判定「上次不是被杀的」⇒ 不误报事故件。
+    shutdownIncidentNode?.stop();
   };
 
   return {
@@ -2178,6 +2241,17 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       return fromEnv.length > 0 ? fromEnv : null;
     },
     runToolPolicies,
+    /**
+     * 停机事故件句柄（@since task_1798511292814_76）：没给 dataDir 或显式关掉时为 null。
+     * `listIncidents()` 是只读查询口（列停机事故件，新 → 旧）。
+     */
+    shutdownIncident:
+      shutdownIncidentNode === null
+        ? null
+        : {
+            lastIncident: shutdownIncidentNode.lastIncident,
+            listIncidents: shutdownIncidentNode.listIncidents,
+          },
     orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, workspaceReclaim, secretStoreRegistration, stop,
   };
 }
