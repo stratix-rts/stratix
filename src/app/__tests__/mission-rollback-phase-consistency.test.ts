@@ -32,7 +32,7 @@ import type { MissionView, WorldState } from '../../core/types';
 import type { TaskRateLimitSnapshot } from '../services/task-service';
 import { createCoreMcpHost } from '../../stratix-gateway/mcp/context';
 import { McpToolError } from '../../stratix-gateway/mcp/envelope';
-import { missionConfirmTool, missionWithdrawTool } from '../../stratix-gateway/mcp/tools/mission';
+import { missionConfirmTool } from '../../stratix-gateway/mcp/tools/mission';
 import { taskAssignTool } from '../../stratix-gateway/mcp/tools/task';
 import type { McpHost } from '../../stratix-gateway/mcp/types';
 
@@ -207,10 +207,12 @@ describe('派单失败回退的相位一致性（task_1798373071742_3 · mission
     ).rejects.toThrow();
     expect(store.getState().missions?.find((item) => item.id === MISSION_ID)?.phase).toBe('pending');
 
-    // 再撤一次（pending 起点 ⇒ 撤单落终态）。工具层回读闸仍按旧口径抛 illegal_transition
-    //   （工具面分裂拍，task_1798216517166_31 §6.1 已登记、归网关工具面，不在本单写范围）——
+    // 再撤一次（pending 起点 ⇒ 撤单落终态）。驱动改走 core 直接命令（@since task_1798516859291_87）：
+    //   MCP 面 stratix_mission_withdraw 对 pending 在**派发前**拒绝（撤回 ≠ 撤单，指向
+    //   stratix_mission_cancel；真机事故 mission_1798509009035_108），这条 core 语义
+    //   （pending → cancelled 且账上留痕）改由相位机直接命令驱动 —— core 与断言逐字不动。
     //   本用例只钉**账与相位**：撤单那一笔必须在账上看得见。
-    await expect(missionWithdrawTool.handler({ mission_id: MISSION_ID }, host)).rejects.toThrow();
+    emitCommand({ type: 'mission.withdraw-confirm', missionId: MISSION_ID });
 
     const after = store.getState().missions?.find((item) => item.id === MISSION_ID);
     expect(after?.phase).toBe('cancelled');
