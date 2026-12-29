@@ -90,6 +90,10 @@ import {
   wrapMissionSettlementLedgerWithLazyReseed,
 } from '../../app/services/mission-settlement-ledger-reseed';
 import { createNodeMissionSettlementLedger } from '../../app/services/persistence/mission-settlement-ledger-node';
+import {
+  createNodeMissionArchive,
+  MISSION_ARCHIVE_FILE_NAME,
+} from '../../app/services/persistence/mission-archive-node';
 import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
 import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-limit-breaker-store-node';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
@@ -106,6 +110,7 @@ import { createNodeTaskWorkspaceLifecycle } from '../../app/services/task-worksp
 import type { CoreStore } from '../../core/store';
 import {
   createMissionExternalHomeReader,
+  setMissionArchive,
   setMissionExternalHomeReader,
 } from '../../core/mission';
 import type { TaskManager } from '../../core/task';
@@ -929,6 +934,28 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
           },
         });
       })();
+  /**
+   * 编组任务**归档条目**（@since task_1798562255951_13 · mission_1798562221891_15）——
+   *   写口：core 的终态迁移落地那一拍把名册条目追加归档（<dataDir>/mission-archive.jsonl，
+   *   只追加、一行一条）—— 补上被名册挤出后彻底丢掉的那半（title / brief 建单值 / unitIds /
+   *   dependsOn / parentId / createdAt）。
+   *
+   * why 在这里接线（与收尾台账**同一处组合根**）：落盘实现住在**服务侧**（带 fs 静态 import，
+   *   不能由 core / 渲染侧创建），而 mission manager 在组合根里构造 —— 两者不在同一条构造链上
+   *   ⇒ 走 core 的模块级登记处（core/mission/archive.ts），缺省问登记处、没登记 ⇒ 不写归档
+   *   （命令行为与此前逐字一致）。
+   *
+   * why 绝不进裁决路径：归档面是**纯只读旁路**（读回与关单不同源 —— 关单读的是收尾台账）。
+   */
+  setMissionArchive(
+    createNodeMissionArchive({
+      dataDir,
+    })
+  );
+  deps.logger?.(
+    `[task-execution] 名册归档已接线（${path.join(dataDir, MISSION_ARCHIVE_FILE_NAME)}）；` +
+      '终态迁移那一拍追加一行（补挤出后丢掉的那半）'
+  );
   /**
    * 外部归宿读口（@since task_1798116805342_53 · mission_1798093192502_34）——
    *   跨仓收割型交付（实物收割进外部仓、交付分支依法不并回本仓 master）的关单出口。

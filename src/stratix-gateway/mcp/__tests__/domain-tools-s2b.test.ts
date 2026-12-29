@@ -365,7 +365,8 @@ describe('S2b 域工具 · 可见面（tools/list）', () => {
     }
     const copilotNames = await listToolNames(createAtlasCopilotMcpServer(sharedHost));
     for (const name of S2B_NAMES) expect(copilotNames).toContain(name);
-    expect(copilotNames).toHaveLength(81);
+    // 81 → 82（@since task_1798562255951_13：副驾面新增名册归档查询面一件 —— 只读面，worker 白名单不变）。
+    expect(copilotNames).toHaveLength(82);
   });
 
   it('DEFAULT_MCP_TOOLS 含七域工具（S2b 与 S2c 并行批合并后注册 103 件 —— S3 T3 加 escalate get/wait 两件）；DOMAIN_MCP_TOOLS 与 DOMAIN_ROUTES_BY_TOOL 同名同序（S2a 四件在前）', () => {

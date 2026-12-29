@@ -15,6 +15,7 @@ import { createCoreMcpHost } from '../context';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES, createAtlasCopilotMcpServer } from '../copilot';
 import { createDefaultMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from '../server';
 import { ATLAS_MCP_TOOLS } from '../tools/atlas';
+import { MISSION_ARCHIVE_MCP_TOOLS } from '../tools/mission-archive';
 import { PIPELINE_MCP_TOOLS } from '../tools/pipeline';
 import type { JsonRpcSuccessResponse } from '../types';
 import { createWorkerMcpServer, WORKER_MCP_TOOL_NAMES } from '../worker';
@@ -92,13 +93,15 @@ describe('双视图广播：tools/list 按调用方身份分面', () => {
     const copilot = new Set(ATLAS_COPILOT_MCP_TOOL_NAMES);
     // worker 面全在主面里（主面是全集）。
     for (const name of WORKER_MCP_TOOL_NAMES) expect(main.has(name)).toBe(true);
-    // 副驾面 = 主面 ∪ atlas 面里挑出来的那一套 ∪ 管线三件（@since task_1798220727984_47
-    //   不在 DEFAULT 清单里 —— server.ts 不在那单合同内，注册在 gateway 组合根）。
+    // 副驾面 = 主面 ∪ atlas 面里挑出来的那一套 ∪ 管线三件 ∪ 名册归档查询面一件
+    //   （@since task_1798220727984_47 / @since task_1798562255951_13：后两者不在 DEFAULT 清单里
+    //   —— server.ts 不在那单合同内，注册在 gateway 组合根）。
     for (const name of copilot) {
       expect(
         main.has(name)
           || ATLAS_MCP_TOOLS.some((tool) => tool.name === name)
           || PIPELINE_MCP_TOOLS.some((tool) => tool.name === name)
+          || MISSION_ARCHIVE_MCP_TOOLS.some((tool) => tool.name === name)
       ).toBe(true);
     }
     // 结局三件 + 续租 + 认领 + 合同读取是 worker 的活 —— 副驾面不开放。

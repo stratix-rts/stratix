@@ -87,6 +87,15 @@ export type MissionSettlementLedgerWriter = (record: MissionSettlementRecord) =>
 export interface MissionSettlementLedgerPort {
   readonly read: MissionSettlementLedgerReader;
   readonly record: MissionSettlementLedgerWriter;
+  /**
+   * 全量读回（**可选**，@since task_1798562255951_13）：列式读面要的不只是「问一条」。
+   *
+   * why 是可选而不是必填：既有注入方（聚合关单门）只需要问一条；把全量读回做成必填会
+   *   把所有实现方（含单测里的窄桩）都逼成必须实现它 —— 那是**改既有契约**，不该由本单做。
+   *   缺省（没给）⇒ 列式读面走**同一份文件**的只读读口兜底（mission-settlement-ledger-node 的
+   *   Node 实现，格式与行逐字相同），**不静默返回空集**。
+   */
+  readonly readAll?: () => readonly MissionSettlementRecord[];
 }
 
 let registeredSettlementLedger: MissionSettlementLedgerPort | null = null;
