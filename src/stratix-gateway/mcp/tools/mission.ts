@@ -113,6 +113,9 @@ import {
   type MissionTokenHistorySample,
 } from '../../../app/services/worker-record';
 import { validateLabels } from '../../../core/labels';
+// 血统探针的基线引用单源（@since task_1798415991026_31）：origin/master 与 origin/docs/product-atlas
+//   （同仓分支线）—— 与 task-service 的 createGitDeliveryLineageProbe 同一张表，不另抄一份清单。
+import { DELIVERY_LINEAGE_BASELINE_REFS, DELIVERY_LINEAGE_MASTER_REF } from '../../../core/dispatch/target-repo';
 // ★ 从 core/mission 的**统一出口**取（core/mission/index.ts 的铁律：上层只认出口，不跨层 import 子文件）。
 //   reconcileAssignedUnits 是 core 建档时的**名单对账口径**（去重、剔未知单位、截断）——
 //   先验后建要用**同一份**口径判"有效名单是不是空的"，另写一份必然漂移。
@@ -127,6 +130,12 @@ import {
   evaluateParentMissionCompletionWithSettlementRuling,
   findMissingDependencies,
   getDualTrackRecord,
+  MISSION_SUPERSEDE_CHECKPOINT_PREFIX,
+  formatSupersedeCheckpointNote,
+  parseSupersedeCheckpointNote,
+  setMissionMergeCommitProbe,
+  setMissionPatchIdProbe,
+  setMissionWorldMissionsReader,
   isTerminalPhase,
   missionPriorityOf,
   reconcileAssignedUnits,
@@ -137,6 +146,14 @@ import {
   type MissionDualTrackRecord,
   type MissionLineageReevaluationResult,
 } from '../../../core/mission';
+// 血统门 SPEC 放行道的探针类型（core 只认结论，本文件只接探针供给 —— 分层见 lineage.ts 文件头）。
+import type { MissionLineageProbe, MissionPatchIdProbe } from '../../../core/mission';
+// ★ worldStore：本模块顶层的放行道登记读的是**本进程的世界态单例**（生产 gateway 与 service
+//   同进程 ⇒ 就是 service 那份；stdio 独立进程 ⇒ 它自己的单例）。与 context.ts 的缺省同源。
+import { worldStore } from '../../../core/store';
+// patch-id 等价探针的 git 口（@since task_1798540112980_117）：与 task.ts 的
+//   runGitForIgnoreCheck 同款 spawnSync 形态（同步 + 超时 + 判不了给 null，不猜）。
+import { spawnSync } from 'child_process';
 // 操作者身份常量（@since task_1797384993509_29 · stratix_mission_reopen）：与 dispatch-policy /
 //   orchestration / governance 同一出处 —— 端点缺省 driver，公共端点 external:mcp。
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
@@ -205,6 +222,113 @@ import { resolveUnitsArgument, type ResolvedUnits } from './unit-roster';
 // 在制事实源（@since task_1797942340730_12）：在制上限与在制占用投影 —— 与治理读口同一份实现，
 //   看板与闸读的是同一个集合 / 同一个上限（抄两份必然漂移）。
 import { missionWipOccupancy, readPolicyMissionWipLimit } from './wip-facts';
+
+/* ── 血统门 SPEC 放行道的 git 接线（@since task_1798540112980_117 · R4）────────────
+ *
+ * 判据（什么算「patch-id 等价」/「取代放行」）只有 core/mission/lineage.ts 一份；
+ *   本文件接的是**探针供给**：两条放行道都要真跑 git（patch-id 道的 `git cherry`、
+ *   supersede 道的合并提交图可达复核）。生产 gateway 里 mission 工具面与 service 同进程
+ *   （worldStore 单例 —— boot.ts `options.store ?? worldStore`，context.ts 缺省同源），
+ *   stdio 独立进程（mcp/bin/stratix-mcp.ts）不 boot service，但同样加载本模块，
+ *   同一份数据源（它自己的 worldStore 单例）⇒ 在此登记两条道都成立。
+ *
+ * fail-closed 纪律：git 判不了（引用缺失 / git 不可用 / 超时）⇒ 探针回 null / 'unknown'
+ *   ⇒ 放行道不生效，照旧拒 —— 绝不因「查不了」开门。
+ */
+/** 一次同步 git 调用的超时上限（毫秒）—— 与 task.ts 的 gitignore 预检同一量级。 */
+const LINEAGE_RELEASE_GIT_TIMEOUT_MS = 10_000;
+
+/**
+ * 跑一次只读 git（spawnSync 同步形态，先例 = task.ts 的 runGitForIgnoreCheck）：
+ *   error / 超时 / spawn 失败 ⇒ null（判不了）；stdout / status 原样带出。
+ */
+function runGitForLineageRelease(
+  args: readonly string[],
+  cwd: string
+): { status: number | null; stdout: string } | null {
+  try {
+    const result = spawnSync('git', [...args], {
+      cwd,
+      timeout: LINEAGE_RELEASE_GIT_TIMEOUT_MS,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      encoding: 'utf8',
+    });
+    if (result.error) return null;
+    return { status: result.status ?? null, stdout: result.stdout ?? '' };
+  } catch {
+    return null;
+  }
+}
+
+/** 探针仓库根的模块级缓存（每进程解析一次；探不到 ⇒ 放行道整路缺席，判定照旧）。 */
+let lineageProbeRepoRoot: string | null | undefined;
+
+/** 解析探针的仓库根：git 可用且本进程 cwd 在一个仓里 ⇒ cwd；否则 null（判不了，不猜）。 */
+function resolveLineageProbeRepoRoot(): string | null {
+  const cwd = process.cwd();
+  const probe = runGitForLineageRelease(['rev-parse', '--show-toplevel'], cwd);
+  if (!probe || probe.status !== 0) return null;
+  return cwd;
+}
+
+/** 取探针仓库根（懒解析 + 缓存；null 也缓存 —— 每次 complete 都去 spawn git 没必要）。 */
+function lineageRepoRoot(): string | null {
+  if (lineageProbeRepoRoot === undefined) lineageProbeRepoRoot = resolveLineageProbeRepoRoot();
+  return lineageProbeRepoRoot;
+}
+
+/**
+ * patch-id 等价探针：`git cherry <基线> <commit>` 输出里没有以 `+` 开头的行 ⇒ 等价（true）；
+ *   有 `+` 行 = 基线上确实没有这笔补丁的内容 ⇒ false；git 判不了 ⇒ null（fail closed）。
+ *   基线引用与守门探针同一份常量表（DELIVERY_LINEAGE_BASELINE_REFS）。
+ */
+const gitPatchIdProbe: MissionPatchIdProbe = (commit) => {
+  const key = commit.trim();
+  if (key.length === 0) return null;
+  const cwd = lineageRepoRoot();
+  if (!cwd) return null;
+  for (const baseRef of DELIVERY_LINEAGE_BASELINE_REFS) {
+    const cherry = runGitForLineageRelease(['cherry', baseRef, key], cwd);
+    if (!cherry) return null;
+    if (cherry.status !== 0) continue; // 这条基线引用解不出来（本机没这条线）⇒ 问下一条。
+    // 基线成功的那一条已给出结论（首条成功基线定裁决），不需要问更多基线。
+    const hasUnmerged = cherry.stdout.split('\n').some((line) => line.startsWith('+'));
+    return hasUnmerged ? false : true;
+  }
+  return null;
+};
+
+/**
+ * 合并提交复核探针（supersede 道的 git 事实锚）：三态与 task-service 的
+ *   createGitDeliveryLineageProbe 同宽（ancestor / ancestor-docs-line / off-master / unknown），
+ *   基线表同源（core/dispatch/target-repo.ts 的 DELIVERY_LINEAGE_BASELINE_REFS）。
+ */
+const gitMergeCommitProbe: MissionLineageProbe = (commit) => {
+  const key = commit.trim();
+  if (key.length === 0) return 'unknown';
+  const cwd = lineageRepoRoot();
+  if (!cwd) return 'unknown';
+  for (const ref of DELIVERY_LINEAGE_BASELINE_REFS) {
+    if (runGitForLineageRelease(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd)?.status !== 0) {
+      continue; // 本机没有这条基线 ⇒ 不参与（没有这条线 ≠ 判不了）。
+    }
+    const mergeBase = runGitForLineageRelease(['merge-base', '--is-ancestor', key, ref], cwd);
+    if (!mergeBase) return 'unknown';
+    if (mergeBase.status === 0) {
+      return ref === DELIVERY_LINEAGE_MASTER_REF ? 'ancestor' : 'ancestor-docs-line';
+    }
+    if (mergeBase.status === 1) return 'off-master';
+    return 'unknown';
+  }
+  return 'unknown';
+};
+
+// 三台登记在模块加载时执行一次（import 副作用）：生产 gateway 进程（HTTP /mcp 端点）
+//   与 stdio 独立进程（mcp/bin/stratix-mcp.ts）都加载本模块 ⇒ 两形态都接上。
+setMissionPatchIdProbe(gitPatchIdProbe);
+setMissionWorldMissionsReader(() => worldStore.getState().missions ?? []);
+setMissionMergeCommitProbe(gitMergeCommitProbe);
 
 /**
  * 任务标题的码点上限（MCP 侧自设）。
@@ -2655,6 +2779,9 @@ export const missionCheckpointTool: ToolSpec = {
     '回 mission_terminal（终态不改写历史，与 core 的终态铁律同口径）。note 上限 500 码点（MCP 侧自设，',
     '防超长文本进状态广播）；每条任务最多留 64 条（core 的 MAX_MISSION_CHECKPOINTS，超限丢最旧）。',
     '记账是**静默**的（成功与否都不发通知 —— 记账是高频后台动作，逐条通知会冲垮通知队列）。',
+    '取代证据（@since task_1798540112980_117 · R4）：以「交付取代证据：」开头的检查行是血统门 supersede',
+    '放行道的证据行 —— 格式：交付取代证据：本单交付被返修编组任务 <替代单id> 取代，返修交付并回基线的合并提交为 <merge-commit>',
+    '（工具会把字段改写成 canonical 句式再记账；字段残缺当场拒 invalid_arguments，不让证据静默失效）。',
     '错误：mission_not_found（任务不存在）/ mission_terminal（任务已收尾）/ invalid_arguments（note 为空或超长）。',
   ].join('\n'),
   inputSchema: {
@@ -2680,6 +2807,8 @@ export const missionCheckpointTool: ToolSpec = {
   handler: (args, host) => {
     const missionId = requireString(args, 'mission_id');
     const note = requireString(args, 'note');
+    // canonical 文案槽（取代证据行会被改写成 formatSupersedeCheckpointNote 的句式；其余照原样）。
+    let canonicalNote = note;
     if (countCodePoints(note) > MAX_CHECKPOINT_NOTE_LEN) {
       throw new McpToolError(
         'invalid_arguments',
@@ -2687,6 +2816,27 @@ export const missionCheckpointTool: ToolSpec = {
         { hint: '把这次记账写短一点（只写这一刻发生了什么）' }
       );
     }
+    // 取代证据行的写侧校验（@since task_1798540112980_117 · R4）：以「交付取代证据：」开头的
+    //   检查点是**血统门 supersede 放行道的证据行**（关单守门按它裁决，格式契约见
+    //   core/mission/lineage.ts 的 formatSupersedeCheckpointNote / parseSupersedeCheckpointNote）。
+    //   写歪了（字段残缺）守门读不出来 ⇒ 放行道静默失效 —— 当场拒掉比事后救强；
+    //   结构合法 ⇒ 改写成 canonical 文案再记账。非证据行（绝大多数记账）零影响。
+    if (note.trimStart().startsWith(MISSION_SUPERSEDE_CHECKPOINT_PREFIX)) {
+      const evidence = parseSupersedeCheckpointNote(note);
+      if (!evidence) {
+        throw new McpToolError(
+          'invalid_arguments',
+          '取代证据行格式不合法（本单交付被返修编组任务 <替代单id> 取代，返修交付并回基线的合并提交为 <merge-commit>）',
+          {
+            hint:
+              '按「交付取代证据：本单交付被返修编组任务 <替代单id> 取代，' +
+              '返修交付并回基线的合并提交为 <merge-commit>」句式重写；两个字段都不可缺',
+          }
+        );
+      }
+      canonicalNote = formatSupersedeCheckpointNote(evidence);
+    }
+    const noteToRecord = canonicalNote;
 
     const state = host.getWorldState();
     const mission = (state.missions ?? []).find((item) => item.id === missionId);
@@ -2706,7 +2856,7 @@ export const missionCheckpointTool: ToolSpec = {
     }
 
     // 记账 —— 只发命令，落库由 core 裁决（append-only，超限丢最旧）。
-    host.dispatchCommand({ type: 'mission.checkpoint', missionId, note });
+    host.dispatchCommand({ type: 'mission.checkpoint', missionId, note: noteToRecord });
 
     // 回读核对：core 的记账是**静默**的（成功与否都不发通知），所以回执必须自己核实 ——
     // 没记上就如实报错，绝不假装成功。
@@ -2718,7 +2868,7 @@ export const missionCheckpointTool: ToolSpec = {
     }
     const checkpoints = after.checkpoints ?? [];
     const last = checkpoints[checkpoints.length - 1];
-    if (!last || last.note !== note) {
+    if (!last || last.note !== noteToRecord) {
       throw new McpToolError('internal_error', '检查点没有记上（core 未落地这条记账）', {
         hint: '确认 Stratix 运行时在本进程已启动后再记',
       });

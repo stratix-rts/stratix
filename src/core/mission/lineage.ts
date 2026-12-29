@@ -54,6 +54,43 @@ export interface MissionDeliveryEvidence {
   readonly allowEmptyDelivery?: boolean;
 }
 
+/* ── 血统门的 SPEC 放行道（@since task_1798540112980_117 · R4）────────────────
+ *
+ * 背景（SPEC · mission_1798540105219_170 的现场实证）：
+ *   a) **supersede**：mission_26 实证 db9e8d47 → d77bab40 —— 旧交付被返修合并取代后，
+ *      旧单 `stratix_mission_complete` 被血统门拒、只能 cancel 留墓碑；
+ *   b) **rebase**：2026-12-29 mission_66 / 63 / 69 实证 —— 交付经 rebase 后 git merge 进
+ *      master（内容同 patch），关单探针 `merge-base --is-ancestor` 对着 rebase 前的旧 sha
+ *      恒判「不在 master 血统」。
+ *
+ * 两条道都是**显式关单专用**：血统重评的自动关单判据（reevaluation.ts 的
+ *   decideLineageProbeOutcome）只认图可达正结论（onMaster）与登记落点，
+ *   本节新增的放行记录不进那些桶 ⇒ 自动关单准入一字不放。
+ */
+
+/** 一条走 SPEC 放行道的交付的审计记录（判别联合：kind 点名走的是哪条道）。 */
+export type MissionLineageRelease =
+  | {
+      /** 放行道：patch-id 等价（交付经 rebase 后内容同 patch 并进 master）。 */
+      readonly kind: 'patch-id';
+      /** 交付这条的角色任务 id（审计要能追到单）。 */
+      readonly taskId: string;
+      /** 交付自己的末端提交（不在血统链上，但内容补丁与 master 等价）。 */
+      readonly commit: string;
+    }
+  | {
+      /** 放行道：supersede（交付被返修合并取代，SPEC a 实证形态）。 */
+      readonly kind: 'supersede';
+      /** 交付这条的角色任务 id（审计要能追到单）。 */
+      readonly taskId: string;
+      /** 被取代的那笔交付末端提交。 */
+      readonly commit: string;
+      /** 取代它的返修编组任务 id（SPEC：audit 记替代 mission id）。 */
+      readonly supersededByMissionId: string;
+      /** 返修交付并回基线的**合并提交**（SPEC：audit 记合并 commit）。 */
+      readonly mergeCommit: string;
+    };
+
 /** 血统探针的结论。 */
 export type MissionLineageProbeResult =
   /** 该 commit 已是 origin/master 的祖先（在 master 血统上）。 */
@@ -75,6 +112,18 @@ export type MissionLineageProbeResult =
  *   同步探针 = 一次 `git merge-base --is-ancestor`（毫秒级），由服务侧实现并自己控超时。
  */
 export type MissionLineageProbe = (commit: string) => MissionLineageProbeResult;
+
+/**
+ * patch-id 等价探针（@since task_1798540112980_117 · R4）：给定交付末端提交，
+ *   答「它的内容补丁与基线（origin/master）上的是否等价」（生产实现 =
+ *   `git cherry origin/master <commit>` 输出无 `+` 行 ⇒ 等价）。
+ *
+ * 三态（与血统探针同一纪律）：true = 等价 ⇒ 放行；false = 查过、不等价 ⇒ 不放行；
+ *   null = 判不了（git 跑不通 / 提交不可达）⇒ **不放行**（fail closed ——
+ *   放行道绝不因为「查不了」就开门）。
+ * why 同步：与血统探针同款 —— 关单走同步命令总线，探针由服务侧实现并自己控超时。
+ */
+export type MissionPatchIdProbe = (commit: string) => boolean | null;
 
 /** 越线的一条交付（关单被拒时逐条点名）。 */
 export interface MissionLineageViolation {
@@ -129,9 +178,21 @@ export interface MissionLineageVerdict {
    *   onMaster 是「**已经在 master 上**」的落地凭据，而这一份是「**已经在别处**」的落地凭据 ——
    *   三者互斥（一条交付只可能落在一处），合在一起就没法说清「这条到底在哪」。
    *
-   * 缺省字段（undefined）= 没有外部归宿 —— 读侧按空集处理（兼容既有构造点，零删零弱化）。
-   */
+  * 缺省字段（undefined）= 没有外部归宿 —— 读侧按空集处理（兼容既有构造点，零删零弱化）。
+  */
   readonly onExternalHome?: readonly MissionExternalHomeEvidence[];
+  /**
+   * 走 SPEC 放行道的交付清单（@since task_1798540112980_117 · R4）——
+   *   「这条交付不在基线血统上，但按哪条放行道放的、凭的是什么」的审计证据源。
+   *
+   * why 不并进 onMaster：onMaster 是**图可达正结论**（探针 `--is-ancestor` 成立），
+   *   是血统重评兜底证据门（decideLineageProbeOutcome）的放行依据；把内容级等价 /
+   *   取代放行混进它 ⇒ 自动关单准入被放宽（治理口径明文「内容级等价不得单独作为
+   *   通过依据」）。放行记录走独立通道：显式关单路径放行，自动重评路径照旧。
+   *
+   * 缺省字段（undefined）= 没有走放行道的交付 —— 既有构造点零改动。
+   */
+  readonly releases?: readonly MissionLineageRelease[];
 }
 
 /**
@@ -196,6 +257,10 @@ export function evaluateMissionDeliveryLineage(
   // 外部归宿的交付（@since task_1798116805342_53）：跨仓收割型交付的落点证据 ——
   //   不判越线，但落点（外部仓 + 外部提交）要能进留痕、可审计。
   const onExternalHome: MissionExternalHomeEvidence[] = [];
+  // 走 SPEC 放行道的交付（@since task_1798540112980_117）：patch-id 道的审计记录 ——
+  //   supersede 道的证据住在编组检查点通道里，守门闭包看不见它，
+  //   由 manager 在拿到守门结论后补判（与素材落点 decideAssetLandingRelease 同款后置装配）。
+  const releases: MissionLineageRelease[] = [];
 
   for (const item of evidence) {
     const commit = item.headCommit.trim();
@@ -243,10 +308,52 @@ export function evaluateMissionDeliveryLineage(
       continue;
     }
     const codeFiles = item.changedFiles.filter((file) => !isReportOnlyPath(file));
+    // 放行道一（patch-id 等价）：commit 不在血统链上，但内容补丁与基线上的等价
+    //   （rebase 后合并的典型形态：旧 head 不在祖先链上，内容已经落地）⇒ 放行。
+    //   探针缺席 / 判不了（null）/ 判否 / 抛错 ⇒ 照旧越线（fail closed）。
+    const patchIdProbe = getMissionPatchIdProbe();
+    if (patchIdProbe && askMissionPatchIdEquivalenceSafe(patchIdProbe, commit) === true) {
+      releases.push({ kind: 'patch-id', taskId: item.taskId, commit });
+      continue;
+    }
     violations.push({ taskId: item.taskId, commit, changedFiles: codeFiles });
   }
 
-  return { ok: violations.length === 0, violations, skipped, onMaster, onExternalHome };
+  return {
+    ok: violations.length === 0,
+    violations,
+    skipped,
+    onMaster,
+    onExternalHome,
+    ...(releases.length > 0 ? { releases } : {}),
+  };
+}
+
+/** patch-id 探针的安全问值：探针抛错按「判不了」处理（⇒ 不放行，fail closed）。 */
+function askMissionPatchIdEquivalenceSafe(probe: MissionPatchIdProbe, commit: string): boolean | null {
+  try {
+    return probe(commit);
+  } catch {
+    return null;
+  }
+}
+
+/* ── patch-id 等价探针的登记处（@since task_1798540112980_117 · R4）────────────
+ *
+ * why 登记处而不是参数：evaluateMissionDeliveryLineage 的签名既有调用方
+ *   （task-service.ts 的守门闭包）不能为放行道改形 —— 探针由服务侧（gateway 工具层）
+ *   经登记处注入，没登记 ⇒ 放行道整路缺席，判定行为与此前逐字一致（fail closed）。
+ */
+let registeredPatchIdProbe: MissionPatchIdProbe | null = null;
+
+/** 登记默认 patch-id 等价探针（gateway 工具层接线；传 null = 撤下）。 */
+export function setMissionPatchIdProbe(probe: MissionPatchIdProbe | null): void {
+  registeredPatchIdProbe = probe;
+}
+
+/** 取默认 patch-id 等价探针（没登记 = null = patch-id 放行道缺席，照旧越线）。 */
+export function getMissionPatchIdProbe(): MissionPatchIdProbe | null {
+  return registeredPatchIdProbe;
 }
 
 /** 空结论（没有要判的交付 ⇒ 放行）。 */
@@ -400,4 +507,197 @@ export function setMissionDeliveryLineageGuard(guard: MissionDeliveryLineageGuar
 /** 取默认守门（没登记 = null = 不设守门）。 */
 export function getMissionDeliveryLineageGuard(): MissionDeliveryLineageGuard | null {
   return registeredLineageGuard;
+}
+
+/* ── supersede 证据的检查点通道（@since task_1798540112980_117 · R4）──────────
+ *
+ * why 走检查点通道而不是新账本 / 新命令面：supersede 证据（返修单 id + 合并提交）是
+ *   **复核轨迹里的一句话事实**，而编组检查点本就是「事后可查的轨迹」
+ *   （`stratix_mission_checkpoint` 是既有公开写口，父会话零新命令就能登记证据）。
+ *   检查点形状只有 `{ at, note }`（core 契约不扩字段）⇒ 只能靠**行首标记**认
+ *   「哪一条记的是取代证据」。标记写与读共用一份（本文件）—— 改了写侧忘了改读侧
+ *   ⇒ 静默失效（本文件头警告的那一类 bug）。
+ */
+
+/** supersede 证据（「这份交付被哪条返修单取代、返修并回基线的合并提交是哪笔」）。 */
+export interface MissionSupersedeEvidence {
+  /** 取代旧交付的返修编组任务 id。 */
+  readonly supersededByMissionId: string;
+  /** 返修交付并回基线的合并提交（旧交付的实物由此进入基线血统）。 */
+  readonly mergeCommit: string;
+}
+
+/** supersede 证据检查点的行首标记（写侧与读侧共用一份）。 */
+export const MISSION_SUPERSEDE_CHECKPOINT_PREFIX = '交付取代证据：';
+
+/**
+ * 把一份 supersede 证据序列化成检查点行（**写侧**；文案即格式 ——
+ *   读侧 parseSupersedeCheckpointNote 按同一份文案反解，改文案两边一起改）。
+ */
+export function formatSupersedeCheckpointNote(evidence: MissionSupersedeEvidence): string {
+  return (
+    `${MISSION_SUPERSEDE_CHECKPOINT_PREFIX}本单交付被返修编组任务 ${evidence.supersededByMissionId} ` +
+    `取代，返修交付并回基线的合并提交为 ${evidence.mergeCommit}` +
+    '（旧交付按 supersede 口径放行，旧单落正常终态）'
+  );
+}
+
+/** 解析检查点行 → supersede 证据；不是取代证据行 / 字段残缺 ⇒ null（宽容，不抛）。 */
+export function parseSupersedeCheckpointNote(note: string): MissionSupersedeEvidence | null {
+  const value = note.trim();
+  if (!value.startsWith(MISSION_SUPERSEDE_CHECKPOINT_PREFIX)) return null;
+  const missionMatch = /被返修编组任务\s+(\S+)\s+取代/.exec(value);
+  // 合并提交后常跟尾注「（…）」（canonical 文案自带）⇒ 字段在第一个空白或全角左括号处结束。
+  const commitMatch = /合并提交为\s+([^\s（(]+)/.exec(value);
+  const supersededByMissionId = missionMatch?.[1]?.trim() ?? '';
+  const mergeCommit = commitMatch?.[1]?.trim() ?? '';
+  if (supersededByMissionId.length === 0 || mergeCommit.length === 0) return null;
+  return { supersededByMissionId, mergeCommit };
+}
+
+/**
+ * 从一批编组的检查点收集 supersede 证据（纯函数，IO 由调用方注入轨迹）——
+ *   生产读口的装配体：遍历各编组的检查点，按**检查点所属编组 id**（= 被取代的旧单）
+ *   归一 —— 取代证据记在旧单自己的轨迹上（复核那次点名「本单被谁取代、合并提交是哪笔」），
+ *   关单守门对旧单查自己的 id 即得。同键多条取最后一条 = 最新声明赢。
+ */
+export function collectSupersedeEvidence(
+  missions: readonly {
+    readonly id?: string;
+    readonly checkpoints?: readonly MissionCheckpoint[];
+  }[] | null
+): Map<string, MissionSupersedeEvidence> {
+  const collected = new Map<string, MissionSupersedeEvidence>();
+  if (!missions) return collected; // 世界态读口没登记 / 读挂了 ⇒ 没有证据（fail closed）。
+  for (const mission of missions) {
+    if (!mission.id || mission.id.length === 0) continue;
+    for (const checkpoint of mission.checkpoints ?? []) {
+      const evidence = parseSupersedeCheckpointNote(checkpoint.note);
+      if (evidence) collected.set(mission.id, evidence);
+    }
+  }
+  return collected;
+}
+
+/**
+ * supersede 放行道裁决（@since task_1798540112980_117 · R4，纯函数）——
+ *   对守门点名的越线交付问取代证据：证据在案（替代单 id + 合并提交）且合并提交
+ *   经复核探针判「在基线血统上」⇒ 摘出越线、记放行审计；其余照旧越线。
+ *
+ * why 放在 verdict 之后的**后置装配**（与素材落点 decideAssetLandingRelease 同款）：
+ *   证据住在检查点通道里，守门闭包（evidence + probe）看不见它。判据只有一份：
+ *   谁调它都同口径（manager 关单路 / 读面预检路同源）。
+ *
+ * why 双证：检查点声明（人写的）+ 合并提交图可达复核（git 事实）。声明可能编、
+ *   提交可能错，只有锚定可复算事实的声明才够格把一条越线交付放成 done
+ *   （SPEC 的「有…证据 ⇒ 放行」读作「证据在案**且经复核**」）。
+ *
+ * @param input.verdict 守门的血统判定（越线清单是待裁决的候选）。
+ * @param input.missionId 正在关单的编组任务 id（= 被取代的旧单）—— 证据按它查。
+ * @param input.evidence 被取代编组 id → 取代证据的台账；null/缺省 = 问模块级登记处的世界态读口。
+ * @param input.mergeCommitProbe 合并提交复核探针；缺省问登记处；缺席 / 判不了 ⇒ 不放行
+ *   （fail closed —— supersede 道整路缺席时判定行为与此前逐字一致）。
+ */
+export function decideSupersedeRelease(input: {
+  readonly verdict: MissionLineageVerdict;
+  readonly missionId: string;
+  readonly evidence?: ReadonlyMap<string, MissionSupersedeEvidence> | null;
+  readonly mergeCommitProbe?: MissionLineageProbe | null;
+}): { readonly verdict: MissionLineageVerdict; readonly releases: readonly MissionLineageRelease[] } {
+  const { verdict, missionId } = input;
+  const table = input.evidence ?? collectSupersedeEvidence(readRegisteredMissionViews());
+  const probe = input.mergeCommitProbe ?? getMissionMergeCommitProbe();
+  // 证据缺席 / 探针缺席 / 该单不在证据表 ⇒ 放行道不生效（结论原样返回 = 照旧拒）。
+  const items = table ?? [];
+  if (items.size === 0 || !probe) return { verdict, releases: [] };
+  const item = items.get(missionId) ?? null;
+  if (!item) return { verdict, releases: [] };
+  let result: MissionLineageProbeResult;
+  try {
+    result = probe(item.mergeCommit);
+  } catch {
+    result = 'unknown';
+  }
+  // 合并提交复核不过（off-master / unknown / 探针炸了）⇒ 不放行：声明的锚点锚不住
+  //   可复算事实，证据不成立（绝不凭一句检查点放行越线交付）。
+  if (result !== 'ancestor') return { verdict, releases: [] };
+  const releases: MissionLineageRelease[] = verdict.violations.map((violation) => ({
+    kind: 'supersede' as const,
+    taskId: violation.taskId,
+    commit: violation.commit,
+    supersededByMissionId: item.supersededByMissionId,
+    mergeCommit: item.mergeCommit,
+  }));
+  return {
+    verdict: {
+      ...verdict,
+      ok: true,
+      violations: [],
+      releases: [...(verdict.releases ?? []), ...releases],
+    },
+    releases,
+  };
+}
+
+/** 放行记录的审计串（关单留痕用：「哪条道、凭的是什么」逐条点名）。 */
+export function describeMissionLineageReleases(releases: readonly MissionLineageRelease[]): string {
+  if (releases.length === 0) return '';
+  return releases
+    .map((item) =>
+      item.kind === 'patch-id'
+        ? `任务 ${item.taskId} 的交付 commit ${item.commit} 不在基线血统上，但内容补丁与基线等价（patch-id 判据，rebase 后内容同）`
+        : `任务 ${item.taskId} 的交付 commit ${item.commit} 已被返修编组任务 ${item.supersededByMissionId} 取代` +
+          `（返修并回基线的合并提交 ${item.mergeCommit}，图可达复核成立）`
+    )
+    .join('；');
+}
+
+/* ── supersede 供给口的登记处（@since task_1798540112980_117 · R4）────────────
+ *
+ * 两台登记处各管一半：世界态编组视图读口（core 自己就能给：store.getState().missions，
+ *   由 gateway 工具层接线）+ 合并提交复核探针（git IO，同层接线）——
+ *   判据（decideSupersedeRelease）只有 core 这一份。都没登记 ⇒ 放行道整路缺席，
+ *   判定行为与此前逐字一致（「非取代场景照旧红」的回归钉子钉的就是缺省路径）。
+ */
+
+/** 世界态编组视图读口（supersede 证据收集的输入源）。 */
+export type MissionWorldMissionsReader = () => readonly {
+  readonly id?: string;
+  readonly checkpoints?: readonly MissionCheckpoint[];
+}[];
+
+let registeredWorldMissionsReader: MissionWorldMissionsReader | null = null;
+let registeredMergeCommitProbe: MissionLineageProbe | null = null;
+
+/** 登记世界态编组视图读口（gateway 工具层接线；传 null = 撤下）。 */
+export function setMissionWorldMissionsReader(reader: MissionWorldMissionsReader | null): void {
+  registeredWorldMissionsReader = reader;
+}
+
+/** 取世界态编组视图读口（没登记 = null = supersede 证据读不到 ⇒ 照旧拒）。 */
+export function getMissionWorldMissionsReader(): MissionWorldMissionsReader | null {
+  return registeredWorldMissionsReader;
+}
+
+/** 登记默认合并提交复核探针（gateway 工具层接线；传 null = 撤下）。 */
+export function setMissionMergeCommitProbe(probe: MissionLineageProbe | null): void {
+  registeredMergeCommitProbe = probe;
+}
+
+/** 取默认合并提交复核探针（没登记 = null = supersede 放行道缺席，判定照旧拒）。 */
+export function getMissionMergeCommitProbe(): MissionLineageProbe | null {
+  return registeredMergeCommitProbe;
+}
+
+/** 世界态读口的**安全取值**：没登记 / 抛错按「没有轨迹」处理（⇒ 放行道缺席，fail closed）。 */
+function readRegisteredMissionViews():
+  | readonly { readonly id?: string; readonly checkpoints?: readonly MissionCheckpoint[] }[]
+  | null {
+  const reader = registeredWorldMissionsReader;
+  if (!reader) return null;
+  try {
+    return reader();
+  } catch {
+    return null;
+  }
 }
