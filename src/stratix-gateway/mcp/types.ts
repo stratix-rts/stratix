@@ -1822,6 +1822,14 @@ export interface McpHost {
      *   判定逻辑只在落盘侧一份，工具层只透传（不复制判定）。
      */
     readonly headCommit?: string | null;
+    /**
+     * **supersede 快速放行道**（可选；@since task_1798560169407_3）—— 调用方显式裁决
+     *   「这份交付不做真合并，直接记 superseded 终态」时传 true；落盘侧零 git 动作直接回
+     *   `outcome:'superseded'` 的回执（排除事实由工具层落废弃账本，不在这里）。
+     *   缺省（undefined / null / false）⇒ 既有合并行为逐字不变。判定只在落盘侧一份，
+     *   工具层只透传（不复制判定）。
+     */
+    readonly supersede?: boolean | null;
   }) => Promise<DeliveryMergeReceipt>;
   /**
    * 发版部署口（@since task_1797327504494_37，v1.64）—— `stratix_release_deploy` 的唯一落点：

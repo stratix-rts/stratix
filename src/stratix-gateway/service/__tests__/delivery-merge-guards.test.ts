@@ -421,4 +421,32 @@ describe('delivery_merge 两处守卫 + 同树幂等（task_1797523891956_9）',
     expect(okReceipt.outcome).toBe('merged');
     expect(okReceipt.scene).toBe(fx.dev);
   });
+
+  test('⑮ supersede 快速放行道（@since task_1798560169407_3）：supersede=true ⇒ 零 git 动作，直接回 outcome=superseded 的结构化回执', async () => {
+    const fx = makeFallbackFixture(dirs);
+    // runner 被碰即炸：证明放行道**一次 git 都不跑**（连读探针都不跑 —— 放行只认调用方裁决）。
+    const node = createDeliveryMergeNode({
+      cwd: fx.main,
+      timeoutMs: 15_000,
+      runner: () => { throw new Error('supersede 放行道不许碰 git（零 git 动作红线）'); },
+    });
+    const receipt = await node.merge({
+      branch: 'autopilot/task_1',
+      baseCommit: fx.base,
+      headCommit: fx.deliveryHead,
+      supersede: true,
+    });
+    expect(receipt.outcome).toBe('superseded');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.scene).toBeNull();
+    expect(receipt.detail).toContain('supersede');
+    // 缺省（不给 supersede）⇒ 既有合并行为逐字不变（runner 正常时真跑合并 ——
+    //   fixture 主根有意 detached，照 ⑭ 反向钉同款配回落根走正门）。
+    const normal = createDeliveryMergeNode({ cwd: fx.main, fallbackCwd: fx.dev, timeoutMs: 15_000 });
+    expect((await normal.merge({
+      branch: 'autopilot/task_1',
+      baseCommit: fx.base,
+      headCommit: fx.deliveryHead,
+    })).outcome).toBe('merged');
+  });
 });

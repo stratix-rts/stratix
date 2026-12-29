@@ -20,7 +20,7 @@
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
-  stratix-dispatch.py merge --task-id task_xxx [--driver DRIVER] [--instance ID] [--rescue] [--merge-failed]
+  stratix-dispatch.py merge --task-id task_xxx [--driver DRIVER] [--instance ID] [--rescue] [--merge-failed] [--supersede]
 
 收割（仅 merge 生效；@since task_1798427409286_5）：
   merge 子命令以**父会话身份**（--driver，缺省 external:xunji —— 与 assign 的 driver_claim
@@ -35,6 +35,11 @@
   --rescue / --merge-failed 是 failed 交付的两条窄门（语义与 MCP 侧同名入参逐字一致，
   互斥）：补录已发生的并回走 --rescue；要本产品直接并回走 --merge-failed；同给
   退出码 2（零副作用，对齐 MCP 侧 invalid_arguments）。
+  --supersede 是 supersede 快速放行道（@since task_1798560169407_3；语义与 MCP 侧
+  同名入参逐字一致，三窄门互斥）：交付内容已随其它交付落库（adoption 判定
+  partially_adopted）或调用方显式裁决时，不做真合并 —— 直接把该交付记成 superseded
+  终态（排除事实落废弃账本，未并回清单不再列它），回执 merge_status=superseded
+  ⇒ 退出码 0。
 
 角色参数（仅 assign 生效）：
   --character      须传 stratix_registry characters 里的角色 **id**（形如 character_<id>）；
@@ -4153,6 +4158,8 @@ def run_merge(base: str, args) -> int:
         payload["rescue"] = True
     if args.merge_failed:
         payload["merge_failed"] = True
+    if args.supersede:
+        payload["supersede"] = True
     try:
         # 合并是真实 git 动作（no-ff 合并可能碰大 diff），超时给足 300s（不吃 call 缺省 90s）。
         receipt = checked_receipt(
@@ -4169,7 +4176,7 @@ def run_merge(base: str, args) -> int:
         for key in ("merge_commit", "detail", "scene"):
             if receipt.get(key) is not None:
                 print(f"{key}: {summary_value(receipt.get(key))}", file=sys.stderr)
-    return 0 if status in ("merged", "already_merged") else 1
+    return 0 if status in ("merged", "already_merged", "superseded") else 1
 
 
 def parser() -> argparse.ArgumentParser:
@@ -4454,6 +4461,13 @@ def parser() -> argparse.ArgumentParser:
                          "布尔）—— 这次失败留下了交付快照、要本产品直接并回时用；"
                          "与 --rescue 互斥（同给退出码 2，零副作用）；"
                          "不给 ⇒ 请求体不出现 merge_failed 键")
+    ap.add_argument("--supersede", action="store_true", default=False,
+                    help="merge 专用：supersede 快速放行道（透传 MCP 的 supersede，布尔）"
+                         "—— 交付内容已随其它交付落库（adoption 判定 partially_adopted）"
+                         "或调用方显式裁决不再重放 diff 时用：不做真合并，直接把该交付"
+                         "记成 superseded 终态（未并回清单不再列它），回执 "
+                         "merge_status=superseded；与 --rescue / --merge-failed 互斥"
+                         "（同给退出码 2，零副作用）；不给 ⇒ 请求体不出现 supersede 键")
     ap.add_argument("--wait", action="store_true",
                     help="循环等待到终态，再调用 result（assign 与 result 均适用）")
     ap.add_argument("--wait-timeout", type=float,
@@ -4506,8 +4520,13 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "merge" and a.rescue and a.merge_failed:
         ap.error("--rescue 与 --merge-failed 不能同时给（补录与原生并回是两套证据口径）"
                  "—— 对齐 MCP 侧 invalid_arguments")
+    if a.cmd == "merge" and a.supersede and (a.rescue or a.merge_failed):
+        ap.error("--supersede 与 --rescue / --merge-failed 不能同时给（supersede 快速放行"
+                 "与真并回两路是互斥的处置裁决）—— 对齐 MCP 侧 invalid_arguments")
     if a.cmd != "merge" and (a.rescue or a.merge_failed):
         ap.error("--rescue / --merge-failed 只适用于 merge")
+    if a.cmd != "merge" and a.supersede:
+        ap.error("--supersede 只适用于 merge")
     # 预算参数门禁：必须在 discover / driver_claim 之前拒收，保证零副作用
     # （不建单、不派活、不占 driver）。0 是合法值 —— 由 MCP 展开成推荐默认，
     # 脚本不自行展开（权威门禁留在 MCP 侧）。

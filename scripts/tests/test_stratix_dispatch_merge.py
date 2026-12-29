@@ -9,7 +9,7 @@
   a) 流程级（进程内 mock discover/call，绝不真连）：
      ① merge --task-id ⇒ stratix_delivery_merge 请求体恰含 {task_id, driver}（缺省
         driver=external:xunji —— 与 assign 的 driver_claim 同一身份），不含
-        instance / rescue / merge_failed 键（缺省请求形状最小）；
+        instance / rescue / merge_failed / supersede 键（缺省请求形状最小）；
      ② 显式 --instance / --merge-failed ⇒ 对应键原样透传（线上键名 snake_case
         零映射：instance / rescue / merge_failed）；
      ③ merged / already_merged ⇒ 退出码 0；dirty_tree ⇒ 退出码 1 + stdout 纯 JSON
@@ -22,7 +22,7 @@
      ⑨ --rescue / --merge-failed 用在别的子命令上 ⇒ 只适用于 merge；
      ⑩ assign 专用旗标（--target-repo）用在 merge 上 ⇒ 只适用于 assign（既有门禁覆盖 merge）；
   c) 合同文本：模块 docstring 与 --help 写明收割身份通道（external:xunji 缺省身份、
-     external:mcp 直调被拒的 why、两条窄门互斥）。
+     external:mcp 直调被拒的 why、三条窄门互斥）。
 
 跑法（零第三方依赖，python3 直接跑）：
     python3 scripts/tests/test_stratix_dispatch_merge.py
@@ -93,6 +93,7 @@ class MergeSubcommandTest(unittest.TestCase):
         self.assertNotIn("instance", recorded["args"])
         self.assertNotIn("rescue", recorded["args"])
         self.assertNotIn("merge_failed", recorded["args"])
+        self.assertNotIn("supersede", recorded["args"])
         # ⑤ 合并是真实 git 动作：超时给足 300s。
         self.assertEqual(recorded["timeout"], 300)
         # stdout 是纯 JSON 回执；摘要行只在 stderr。
@@ -126,6 +127,22 @@ class MergeSubcommandTest(unittest.TestCase):
         self.assertTrue(recorded["args"]["rescue"])
         self.assertNotIn("merge_failed", recorded["args"])
         self.assertNotIn("instance", recorded["args"])
+
+    def test_merge_supersede_key_maps_snake_case_and_exits_zero(self):
+        """②c --supersede ⇒ 请求体 supersede:true；回执 status=superseded ⇒ 退出码 0
+        （supersede 快速放行道 @since task_1798560169407_3：不做真合并的终态放行）。"""
+        receipt = {
+            "task_id": "task_2c", "status": "superseded", "source": "superseded",
+            "detail": "supersede 快速放行：不做真合并，直接记 superseded 终态",
+        }
+        code, stdout, stderr, recorded = self._run(
+            ["merge", "--task-id", "task_2c", "--supersede"], receipt=receipt)
+        self.assertEqual(code, 0)
+        self.assertTrue(recorded["args"]["supersede"])
+        self.assertNotIn("rescue", recorded["args"])
+        self.assertNotIn("merge_failed", recorded["args"])
+        self.assertEqual(json.loads(stdout), receipt)
+        self.assertIn("merge_status: superseded", stderr)
 
     def test_merge_dirty_tree_receipt_exits_one_with_honest_json(self):
         """③ dirty_tree：非成功终态 ⇒ 退出码 1，回执照实输出不粉饰。"""
@@ -162,6 +179,16 @@ class MergeSubcommandTest(unittest.TestCase):
         self.assertNotIn("discovered", recorded)
         self.assertIn("不能同时给", stderr)
 
+    def test_merge_rejects_supersede_with_rescue_or_merge_failed(self):
+        """⑦b --supersede 与 --rescue / --merge-failed 同给 ⇒ 入口拒收（三窄门互斥，
+        对齐 MCP invalid_arguments），零 MCP 调用。"""
+        for other in ("--rescue", "--merge-failed"):
+            code, stderr, recorded = self._run_expects_system_exit(
+                ["merge", "--task-id", "task_5b", "--supersede", other])
+            self.assertEqual(code, 2, other)
+            self.assertNotIn("discovered", recorded)
+            self.assertIn("不能同时给", stderr)
+
     def test_wait_is_rejected_for_merge(self):
         """⑧ merge 同步返回：--wait 与 merge 同给 ⇒ 入口拒收。"""
         code, stderr, recorded = self._run_expects_system_exit(
@@ -173,6 +200,13 @@ class MergeSubcommandTest(unittest.TestCase):
     def test_rescue_merge_failed_flags_are_merge_only(self):
         """⑨ --rescue 用在 status 上 ⇒ 只适用于 merge，零 MCP 调用。"""
         code, stderr, recorded = self._run_expects_system_exit(["status", "--rescue"])
+        self.assertEqual(code, 2)
+        self.assertNotIn("discovered", recorded)
+        self.assertIn("只适用于 merge", stderr)
+
+    def test_supersede_flag_is_merge_only(self):
+        """⑨b --supersede 用在 status 上 ⇒ 只适用于 merge，零 MCP 调用。"""
+        code, stderr, recorded = self._run_expects_system_exit(["status", "--supersede"])
         self.assertEqual(code, 2)
         self.assertNotIn("discovered", recorded)
         self.assertIn("只适用于 merge", stderr)
@@ -190,6 +224,7 @@ class MergeSubcommandTest(unittest.TestCase):
         help_text = dispatch.parser().format_help()
         self.assertIn("--rescue", help_text)
         self.assertIn("--merge-failed", help_text)
+        self.assertIn("--supersede", help_text)
         doc = dispatch.__doc__ or ""
         self.assertIn("merge --task-id", doc)
         self.assertIn("external:xunji", doc)
