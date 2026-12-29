@@ -573,7 +573,7 @@ def test_exemplar_false_positive_no_longer_rejects_dispatch():
         if tool == "stratix_mission_status":
             return mission_status
         if tool in ("stratix_driver_claim", "stratix_task_assign"):
-            return {}
+            return {"received": True}
         raise RuntimeError(f"UNEXPECTED_CALL:{tool}")
 
     spec_file = prompt_file("合同正文。\n")
@@ -686,7 +686,7 @@ def run_assign_capturing(argv: list[str]) -> tuple[int, str, str, list[tuple[str
 
     def fake_call(base, tool, args, timeout=90):
         calls.append((tool, args))
-        return {}
+        return {"received": True}
 
     stdout, stderr = io.StringIO(), io.StringIO()
     with mock.patch.object(dispatch, "discover", lambda: "local://mcp"):
@@ -933,7 +933,7 @@ def test_placeholder_deliverable_passes_dispatch_when_prefix_covered():
         if tool == "stratix_mission_status":
             return mission_status
         if tool in ("stratix_driver_claim", "stratix_task_assign"):
-            return {}
+            return {"received": True}
         raise RuntimeError(f"UNEXPECTED_CALL:{tool}")
 
     spec_file = prompt_file("合同正文。\n")
