@@ -22,3 +22,15 @@
 1. SPEC 落点与派单合同 allowed_paths 必须逐字一致（差一条路径 = 一轮白干 + 编组墓碑）。
 2. 增量提交纪律（git add -A）与工作区环境产物天然打架，在产品侧预排除前，派单合同应显式收编已知噪声路径。
 3. worker gitdir 自迁（.git-local）后，收割侧 fetch 走不通：pack-objects + unpack-objects + update-ref 是可用的人工通道（对象经 alternates 反向不可达）。
+
+## 【tick 03:32 追加】僵尸清账 + 双车道派单（父会话）
+
+**未合并清单 5→0 全清账**（各有 git 证据）：
+- task_1798495653766_22（qwen 探针报告）：**reviewOverride 通道首次真机使用**——交付树上复跑验收 n=5≥5 达标、纯报告零代码，override 并回 merge 13c61a9f；随 autopilot-master 与 origin/master 汇合推回（master→862d772f），台账↔git 血统保持一致。
+- task_1798567595020_35 / task_1798531496104_111 / task_1798497691619_35：门禁判死不给 supersede（「判死不许记已收编」语义正确），走 discard 除名——R2（1acd5d38）/ mission_3（7e84527d）/ task_52（d77bab40，master S4 测试实测全绿）各自收编，理由落 delivery-discards-audit。
+- task_1798370188483_4：supersede 放行（G2 非判死），revive WIP 快照已由 mission_9（2eb1bab6）交付。
+- 遗留墓碑如实记录：mission_30 cancelled 不随 override 合并转正——**产品缺口已立单 mission_1798573296762_4**（血统重评补 override 桶，照野在跑）。
+
+**派单 x2**：mission_45（prepWorkspace 预排除环境产物→试锋，task_1798573079346_1；合同补 agent/**+网关 __tests__——brief 原写 service/ 指错位置，凭据预置真实写口在 agent/AgentOrchestrationService.ts）+ mission_A（→照野，task_1798573317412_3；delivery-merge-ledger.ts 漏列经 steer 补授权，未重蹈 task_35 假拒）。mission_48 压后：与 45 文件域重叠（prepWorkspace 同面），45 合并后再接续。
+
+**发版**：master 本轮仅新增报告，7724 运行码（1acd5d3）与 master 无行为差，不动运行实例；下次代码性合并后按既定序 fetch+reset --hard origin/master（autopilot-master 已同步）+restart+tools/list 核对。
