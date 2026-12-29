@@ -1608,6 +1608,7 @@ export const taskQuestionTool: ToolSpec = {
           at: Date.now(),
           task_id: outcome.task_id,
           escalate_id: escalateId,
+          question,
           blocking: outcome.blocking,
           by: outcome.identity === 'wake_ticket' ? 'wake_ticket' : (identity.workerId ?? resolveDriver(args, host)),
         });

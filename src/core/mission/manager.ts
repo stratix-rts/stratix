@@ -541,6 +541,7 @@ export interface MissionManager {
   /**
    * awaiting_review → running：返修回路（@since task_1797009318241_10）——
    * 同一条编组任务继续派返修任务时拉回在办，**不取消不重建**。
+   * cancelled → pending：手动受控复活（S3a · C 方案），原检查点保留；done 仍拒绝。
    * `taskId` 有值时顺带记一条检查点（内容含新任务 id），供父会话复核时回看返修链。
    * `automatic=true` 走独立计数与上限；缺省手动返修不计数、不受自动上限限制。
    */
@@ -1869,6 +1870,7 @@ class Manager implements MissionManager {
 
   /**
    * awaiting_review → running（@since task_1797009318241_10）：返修回路。
+   * cancelled → pending（S3a · C 方案）：手动受控复活，自动派单路径不开这条边。
    *
    * why 不取消不重建：取消会留墓碑（父会话复核时看到的是一条被放弃的任务），
    * 重建会断掉检查点 / 子任务链 —— 同一条编组任务继续干才对。
@@ -1883,6 +1885,15 @@ class Manager implements MissionManager {
   ): MissionView | null {
     const current = this.store.getState().missions.find((item) => item.id === missionId);
     const automatic = options.automatic === true;
+    if (current?.phase === 'cancelled') {
+      if (automatic) return null;
+      return this.finish(
+        this.commit(missionId, [{ type: 'revive' }]),
+        undefined,
+        'mission.reopen',
+        missionId
+      );
+    }
     const awaitingManualReview = current?.manualReviewReason === 'automatic-reassign-limit';
     if (awaitingManualReview && automatic) return null;
     // 非待复核相位：**不是错误**，只是「没有返修要拉回」—— 静默返回 null（不改相位、不发 Notice）。

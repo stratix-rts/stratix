@@ -36,6 +36,8 @@ import { isTerminalTaskStatus, pendingBlockingQuestionOfTask } from '@stratix-rt
 import { optionalInteger, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
+import { readLedgerRecords } from './append-only-ledger';
+import { ESCALATE_QUESTION_LINKS_LEDGER_FILE_NAME } from './pull';
 import { findTaskForRead } from './task';
 import { taskVerifyTool, taskDispatchTool } from './task-s3-t3';
 
@@ -53,6 +55,16 @@ interface EscalationLedgerLine {
   readonly by: string;
   readonly escalate_id?: string;
   readonly delivered_to?: string | null;
+}
+
+interface EscalateQuestionLinkLedgerLine {
+  readonly kind: 'escalate_question_link';
+  readonly at: number;
+  readonly task_id: string;
+  readonly escalate_id: string;
+  readonly question?: string;
+  readonly blocking: boolean;
+  readonly by: string;
 }
 
 /** 台账行 → 对外读回（snake_case 数据面，逐键镜像落盘行）。 */
@@ -98,14 +110,31 @@ async function readEscalations(host: McpHost, fileName: string): Promise<Escalat
   return lines;
 }
 
+async function findQuestionLink(
+  host: McpHost,
+  escalateId: string,
+): Promise<EscalateQuestionLinkLedgerLine | undefined> {
+  const links = await readLedgerRecords<EscalateQuestionLinkLedgerLine>(
+    host.dataDir as string,
+    ESCALATE_QUESTION_LINKS_LEDGER_FILE_NAME,
+    'escalate_question_link',
+    (record) => record.escalate_id === escalateId,
+  );
+  return links[links.length - 1];
+}
+
 /** 裁决事实：关联任务的实况 → open / answered（没有关联任务 / 任务找不到 ⇒ null —— open 恒成立但证据不足，逐键如实 null）。 */
-function escalationStateOf(host: McpHost, line: EscalationLedgerLine): {
+function escalationStateOf(
+  host: McpHost,
+  line: EscalationLedgerLine,
+  questionLink?: EscalateQuestionLinkLedgerLine,
+): {
   readonly state: 'open' | 'answered';
   readonly basis: 'task_settled' | 'question_cleared' | null;
   readonly task_status: string | null;
   readonly question_pending: boolean | null;
 } | null {
-  const taskId = line.task_id;
+  const taskId = line.task_id ?? questionLink?.task_id ?? null;
   if (taskId === null) return null;
   const task = findTaskForRead(host, taskId);
   if (task === undefined) return null;
@@ -136,8 +165,27 @@ async function findEscalationOrThrow(
   return line;
 }
 
-/** 读回一段（escalate_id + state + 裁决事实 + 台账行本身）。 */
-function readReceipt(line: EscalationLedgerLine, verdict: ReturnType<typeof escalationStateOf>): Record<string, unknown> {
+function questionView(host: McpHost, link: EscalateQuestionLinkLedgerLine): Record<string, unknown> {
+  const task = findTaskForRead(host, link.task_id);
+  const pending = task ? pendingBlockingQuestionOfTask(task) : null;
+  return {
+    task_id: link.task_id,
+    escalate_id: link.escalate_id,
+    question: link.question ?? pending?.text ?? null,
+    blocking: link.blocking,
+    asked_at: link.at,
+    by: link.by,
+    pending: task ? pending !== null : null,
+  };
+}
+
+/** 读回一段（escalate_id + state + 裁决事实 + 台账行本身 + 可选的问题关联）。 */
+function readReceipt(
+  host: McpHost,
+  line: EscalationLedgerLine,
+  verdict: ReturnType<typeof escalationStateOf>,
+  questionLink?: EscalateQuestionLinkLedgerLine,
+): Record<string, unknown> {
   const basis = verdict?.basis ?? null;
   return {
     escalate_id: line.escalate_id ?? null,
@@ -147,6 +195,7 @@ function readReceipt(line: EscalationLedgerLine, verdict: ReturnType<typeof esca
     task_status: verdict?.task_status ?? null,
     question_pending: verdict?.question_pending ?? null,
     escalation: lineView(line),
+    ...(questionLink ? { question: questionView(host, questionLink) } : {}),
   };
 }
 
@@ -165,7 +214,8 @@ export const escalateGetTool: ToolSpec = {
   readOnly: true,
   errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
   description: [
-    '读一条升级上报的裁决现状：escalate_get{escalateId} → {state: open|answered, basis, task_status, question_pending, escalation}。',
+    '读一条升级上报的裁决现状：escalate_get{escalateId} → {state: open|answered, basis, task_status, question_pending, escalation, question?}。',
+    'question 是 task.question 经 escalate_id 挂到本升级的最新关联：任务号、问题原文、提问时刻与当前 pending 位同帧读回；没有关联时不出这个键。',
     'state 的判据（裁决事实只从关联任务反推 —— 台账 append-only，不存在可写的 acknowledged 态）：',
     '关联任务已终态 ⇒ answered（basis=task_settled）；任务不终态但不再挂阻塞提问（needs_copilot 清了）⇒ answered（basis=question_cleared）；否则 open。',
     '没有关联任务（上报时没带 task_id）的升级恒 open —— 没有可反推的裁决事实，如实说 open，不猜。',
@@ -183,8 +233,9 @@ export const escalateGetTool: ToolSpec = {
     const escalateId = requireString(args, 'escalate_id');
     const { ESCALATIONS_LEDGER_FILE_NAME } = await import('./orchestration');
     const line = await findEscalationOrThrow(host, ESCALATIONS_LEDGER_FILE_NAME, escalateId);
-    const verdict = escalationStateOf(host, line);
-    return toToolResult({ ok: true, data: readReceipt(line, verdict) });
+    const questionLink = await findQuestionLink(host, escalateId);
+    const verdict = escalationStateOf(host, line, questionLink);
+    return toToolResult({ ok: true, data: readReceipt(host, line, verdict, questionLink) });
   },
 };
 
@@ -197,6 +248,7 @@ export const escalateWaitTool: ToolSpec = {
   errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
   description: [
     '等一条升级到 answered：escalate_wait{escalateId, timeoutSec} → answered 立即返回；到时（timeoutSec，缺省 30，上限 60）仍 open ⇒ 回执 timed_out=true 带当时实况（open 就是 open，不谎报 answered）。',
+    '回执与 escalate_get 同形：有 task.question 关联时带 question 块（含 escalate_id、原文与 pending 位），哪条提问挂着哪条升级不必另查台账。',
     '轮询步长 500ms；每拍用 escalate_get 同一条判据重算（任务终态 / 提问位清了 ⇒ answered）。escalate_id 不存在 ⇒ 立即 task_not_found（不空等）。',
     '何时用：编排循环里「升了级就要等裁决」的那一步（设计 §7 盲测 Q5 口径）；只想查一次现状用 escalate_get。',
     '错误：task_not_found（escalate_id 不存在）/ invalid_arguments（timeoutSec 越界）/ internal_error（台账读不了）。',
@@ -223,12 +275,13 @@ export const escalateWaitTool: ToolSpec = {
     const deadline = Date.now() + timeoutSec * 1000;
     for (;;) {
       const line = await findEscalationOrThrow(host, ESCALATIONS_LEDGER_FILE_NAME, escalateId);
-      const verdict = escalationStateOf(host, line);
+      const questionLink = await findQuestionLink(host, escalateId);
+      const verdict = escalationStateOf(host, line, questionLink);
       if (verdict?.state === 'answered') {
-        return toToolResult({ ok: true, data: { ...readReceipt(line, verdict), timed_out: false } });
+        return toToolResult({ ok: true, data: { ...readReceipt(host, line, verdict, questionLink), timed_out: false } });
       }
       if (Date.now() >= deadline) {
-        return toToolResult({ ok: true, data: { ...readReceipt(line, verdict), timed_out: true } });
+        return toToolResult({ ok: true, data: { ...readReceipt(host, line, verdict, questionLink), timed_out: true } });
       }
       await new Promise((resolve) => setTimeout(resolve, WAIT_STEP_MS));
     }

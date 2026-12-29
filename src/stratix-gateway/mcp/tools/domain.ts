@@ -915,7 +915,7 @@ export const stratixGovernanceTool: ToolSpec = createDomainTool({
     'review_submit 按 S2c 派单点名收编，是 S2a worker 动词排除规则的例外；claim / heartbeat / complete 仍不进域工具。',
     // S3 T3（task_1798470703170_16 · 组 8）：escalate_get / wait 落地成 escalate 域的独立小工具
     //   （DEFAULT 面直调，不进本域枚举 —— 治理枚举保持三动词）；上报回执带 escalate_id 可关联。
-    'escalate_get / escalate_wait 是 escalate 域的独立小工具（DEFAULT 面直调），不进本域枚举；escalate_report 回执带 escalate_id（台账行同键），question 可带它关联，get / wait 按任务实况读回裁决（open / answered）。',
+    'escalate_get / escalate_wait 是 escalate 域的独立小工具（DEFAULT 面直调），不进本域枚举；escalate_report 回执带 escalate_id（台账行同键），question 可带它关联，get / wait 读回裁决（open / answered）与 question 关联块。',
 
   ],
 });
