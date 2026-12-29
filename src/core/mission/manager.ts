@@ -133,7 +133,9 @@ import {
   operationalFailureKeptRunningNote,
 } from './failed-delivery-disposition';
 import {
+  decideSupersedeRelease,
   describeLineageViolation,
+  describeMissionLineageReleases,
   findBlockingCheckpointNote,
   getMissionDeliveryLineageGuard,
   isMissionLineageCheckpointNote,
@@ -141,6 +143,7 @@ import {
   MISSION_LINEAGE_UNDECIDED_CHECKPOINT_PREFIX,
   type MissionDeliveryLineageGuard,
   type MissionLineageOnMaster,
+  type MissionLineageRelease,
   type MissionLineageVerdict,
 } from './lineage';
 import {
@@ -1338,17 +1341,39 @@ class Manager implements MissionManager {
     //     素材侧按登记放行（主仓侧仍按既有口径判）⇒ 战报入主仓 + 素材入登记仓，双落点成立。
     let lineageVerdict: MissionLineageVerdict | null = null;
     let assetLandings: readonly MissionAssetLandingEvidence[] = [];
+    // 走 SPEC 放行道的交付（@since task_1798540112980_117 · R4）：
+    //   patch-id 道的审计记录在守门结论里带出，supersede 道的记录在下面补判时追加。
+    let lineageReleases: readonly MissionLineageRelease[] = [];
     if (target && target.phase === 'awaiting_review') {
       const judged = this.evaluateDeliveryLineageWithAssetLanding(target);
       lineageVerdict = judged.verdict;
       assetLandings = judged.landings;
       const verdict = judged.verdict;
+      lineageReleases = verdict?.releases ?? [];
       if (verdict && !verdict.ok) {
         const escaped = options?.allowOffMaster === true;
-        this.noteDeliveryLineage(missionId, target, verdict, escaped);
+        // supersede 放行道（@since task_1798540112980_117 · R4 SPEC）：旧交付被返修合并取代 ——
+        //   取代证据（替代单 id + 合并提交）在案且合并提交经复核探针判「在基线血统上」
+        //   ⇒ 放行（旧单落正常终态 done，非 cancelled）。证据读口与复核探针都走
+        //   lineage.ts 的模块级登记处：没登记 ⇒ 结论原样返回 ⇒ 照旧拒（fail closed，
+        //   「非取代场景照旧红」的回归钉子钉的就是这条缺省路径）。
+        //   why 放行道在 noteDeliveryLineage 之前问：放成了就不写「关单被拒」的检查点
+        //   （旧单已按取代口径落正常终态，拒单留痕反而污染轨迹）。
+        let releasedOk = false;
         if (!escaped) {
-          this.reportRejection('mission.complete', 'delivery-off-master', missionId);
-          return null;
+          const released = decideSupersedeRelease({ verdict, missionId });
+          if (released.verdict.ok) {
+            lineageVerdict = released.verdict;
+            lineageReleases = [...lineageReleases, ...released.releases];
+            releasedOk = true;
+          }
+        }
+        if (!releasedOk) {
+          this.noteDeliveryLineage(missionId, target, verdict, escaped);
+          if (!escaped) {
+            this.reportRejection('mission.complete', 'delivery-off-master', missionId);
+            return null;
+          }
         }
       }
     }
@@ -1360,6 +1385,18 @@ class Manager implements MissionManager {
     //   不依赖血统台账（它在服务进程里活着、有界）⇒ 落点不会因为台账有界而丢。
     if (target && target.phase === 'awaiting_review') {
       this.noteExternalHomeOnClose(missionId);
+    }
+    // 放行道留痕（@since task_1798540112980_117 · R4）：走放行道关的单，把「哪条道、凭的是什么」
+    //   写进检查点 —— supersede 逐条点名「任务 id ↔ 被哪条返修单取代 ↔ 合并提交」
+    //   （SPEC 口径：audit 记替代 mission id 与合并 commit）；patch-id 记「内容补丁与基线等价」。
+    //   why 写在关单之前：终态拒追加检查点。零噪声纪律照旧：没走放行道 ⇒ 一条不写。
+    if (lineageReleases.length > 0) {
+      this.checkpointMission(
+        missionId,
+        `交付血统放行留痕：${describeMissionLineageReleases(lineageReleases)}` +
+          '（按 SPEC 补的放行道放行：supersede = 被返修单取代且合并提交复核成立；' +
+          'patch-id = 内容补丁与基线等价。显式关单道专用 —— 血统重评自动关单不适用本道）'
+      );
     }
     // 双落点留痕（@since mission_1798260743354_41）：素材侧落点 + 主仓侧事实，
     //   why 写在**关单之前**：终态（done / cancelled）拒追加检查点 —— 倒过来就写不上了。
