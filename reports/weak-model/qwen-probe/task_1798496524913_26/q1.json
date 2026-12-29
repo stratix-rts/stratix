@@ -1,0 +1,151 @@
+{
+  "question": "列出当前所有任务及其状态",
+  "kind": "readonly",
+  "steps": [
+    {
+      "step": 0,
+      "content": "我来查询当前任务清单。为了给出完整视图，我同时读取在办、已完成、已失败三类任务。",
+      "hasToolCalls": true,
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt": 89440,
+        "completion": 773,
+        "total": 90213
+      },
+      "elapsedMs": 1582385
+    },
+    {
+      "step": 1,
+      "content": "列表返回的内容比较稀疏，我再用聚合视图确认一下全局情况。",
+      "hasToolCalls": true,
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt": 89713,
+        "completion": 96,
+        "total": 89809
+      },
+      "elapsedMs": 974570
+    },
+    {
+      "step": 2,
+      "content": "当前副本没有任务，但聚合视图显示共有 2 本副本、2 条终态任务。我看看另一本副本的情况。",
+      "hasToolCalls": true,
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt": 89829,
+        "completion": 138,
+        "total": 89967
+      },
+      "elapsedMs": 854359
+    },
+    {
+      "step": 3,
+      "content": "列表投影比较精简，我再用战场快照拉一下带 id 的明细。",
+      "hasToolCalls": true,
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt": 90076,
+        "completion": 72,
+        "total": 90148
+      },
+      "elapsedMs": 51563
+    }
+  ],
+  "toolCalls": [
+    {
+      "tool": "stratix_task",
+      "args": {
+        "action": "list",
+        "view": "active"
+      },
+      "rawArguments": "{\"action\":\"list\",\"view\":\"active\"}",
+      "parseError": null,
+      "execOk": true,
+      "resultBrief": "ok=true tasks[0] extraKeys=envelope_at,read_scope",
+      "code": null
+    },
+    {
+      "tool": "stratix_task",
+      "args": {
+        "action": "list",
+        "view": "done"
+      },
+      "rawArguments": "{\"action\":\"list\",\"view\":\"done\"}",
+      "parseError": null,
+      "execOk": true,
+      "resultBrief": "ok=true tasks[0] extraKeys=envelope_at,read_scope",
+      "code": null
+    },
+    {
+      "tool": "stratix_task",
+      "args": {
+        "action": "list",
+        "view": "failed"
+      },
+      "rawArguments": "{\"action\":\"list\",\"view\":\"failed\"}",
+      "parseError": null,
+      "execOk": true,
+      "resultBrief": "ok=true tasks[2] extraKeys=envelope_at,read_scope",
+      "code": null
+    },
+    {
+      "tool": "stratix_task",
+      "args": {
+        "action": "list",
+        "view": "aggregate"
+      },
+      "rawArguments": "{\"action\":\"list\",\"view\":\"aggregate\"}",
+      "parseError": null,
+      "execOk": true,
+      "resultBrief": "ok=true extraKeys=envelope_at,view,projects,project_totals,instances,totals,read_scope",
+      "code": null
+    },
+    {
+      "tool": "stratix_task",
+      "args": {
+        "action": "list",
+        "instance": "wsp_sandbox",
+        "view": "aggregate"
+      },
+      "rawArguments": "{\"action\":\"list\",\"instance\":\"wsp_sandbox\",\"view\":\"aggregate\"}",
+      "parseError": null,
+      "execOk": true,
+      "resultBrief": "ok=true extraKeys=envelope_at,view,projects,project_totals,instances,totals,read_scope",
+      "code": null
+    },
+    {
+      "tool": "stratix_task",
+      "args": {
+        "action": "list",
+        "instance": "wsp_sandbox",
+        "view": "failed"
+      },
+      "rawArguments": "{\"action\":\"list\",\"instance\":\"wsp_sandbox\",\"view\":\"failed\"}",
+      "parseError": null,
+      "execOk": true,
+      "resultBrief": "ok=true tasks[2] extraKeys=envelope_at,read_scope",
+      "code": null
+    },
+    {
+      "tool": "stratix_field",
+      "args": {
+        "action": "battlefield_snapshot",
+        "filters": {
+          "domains": [
+            "tasks"
+          ],
+          "limit": 50
+        }
+      },
+      "rawArguments": "{\"action\":\"battlefield_snapshot\",\"filters\":{\"domains\":[\"tasks\"],\"limit\":50}}",
+      "parseError": null,
+      "execOk": true,
+      "resultBrief": "ok=true extraKeys=envelope_at,taken_at,server,totals",
+      "code": null
+    }
+  ],
+  "finalText": null,
+  "error": "步数上限 4 轮未收敛（最后一步仍在调用工具）",
+  "llmElapsedMs": 3462877,
+  "wallMs": 3817774
+}

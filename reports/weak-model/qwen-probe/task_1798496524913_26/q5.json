@@ -1,0 +1,10 @@
+{
+  "question": "汇总本实例 token 用量与最近任务成败",
+  "kind": "readonly",
+  "steps": [],
+  "toolCalls": [],
+  "finalText": null,
+  "error": "LLM 调用失败：qwen http 500: {\"error\":{\"message\":\"worker lost: the execution owner closed the request's stream\",\"type\":\"api_error\",\"param\":\"\",\"code\":null}}",
+  "llmElapsedMs": 0,
+  "wallMs": 214643
+}
