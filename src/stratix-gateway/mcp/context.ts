@@ -40,6 +40,10 @@ import {
 } from '../../app/services/persistence/task-record-dao';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { ProjectRegistryService } from '../../app/services/project-registry';
+import type {
+  ProjectCharacterRegistration,
+  ProjectCharacterSpec,
+} from '../../app/services/project-role-materializer';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
@@ -438,6 +442,22 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不回一份空清单冒充「真没有项目」。
    */
   readonly projectRegistry?: ProjectRegistryService;
+  /**
+   * 「把角色登记到指定副本」口（@since task_1798585902517_1 · R2 返修），透传到
+   * `host.registerCharacterInInstance`：`stratix_character_create` 的可选 `instance_id` 的唯一落点。
+   *
+   * why 挂在这里：这个口由**组合根注入**（index.ts 的 `createProjectCharacterMaterializer`
+   * —— 走既有 roster 物化通道：幂等 + 容量守门齐备）。上轮实测的缺陷就是：组合根把口
+   * 传进了 options，而 `createCoreMcpHost` 的返回对象是**显式键清单**构造 ⇒ options 里的新键
+   * 不会自动透传 ⇒ 运行时 `host.registerCharacterInInstance` 是 undefined ⇒ 工具如实报
+   * internal_error「本进程没有『登记到指定副本』这条通道」。
+   *
+   * 缺省 = 不挂这个键（stdio 等宿主没有任务库与项目注册表）⇒ 工具那份 internal_error
+   * 的口径**逐字不变**（不回一份假登记结果冒充成功）。
+   */
+  readonly registerCharacterInInstance?: (
+    spec: ProjectCharacterSpec,
+  ) => ProjectCharacterRegistration;
   /**
    * 服务端版本发现口（@since task_1797448002857_5 · Agent 兼容 P0-5）—— 接到
    * `host.serverIdentity`：world_snapshot 据此投影 server 段（build / started_at / tool_count）。
@@ -930,6 +950,15 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 项目注册表（@since task_1797345040499_19）：项目域四件工具的唯一落点。
     //   缺省不挂这个键 ⇒ 工具如实报 internal_error（绝不回空清单冒充「真没有项目」）。
     ...(options.projectRegistry ? { projectRegistry: options.projectRegistry } : {}),
+    // 「把角色登记到指定副本」口（@since task_1798585902517_1 · R2 返修）：
+    //   `stratix_character_create` 的 `instance_id` 分支的唯一落点。
+    //   why 必须在这里条件展开：本文件的返回对象是**显式键清单**构造 —— options 里多出的键
+    //   **不会**自动透传（上轮实证：组合根把口传进了 options，运行时 host 上却查不到该口，
+    //   工具于是报 internal_error「本进程没有『登记到指定副本』这条通道」）。
+    //   缺省不挂这个键 ⇒ 缺省宿主（stdio 等）那份 internal_error 的口径**逐字不变**。
+    ...(options.registerCharacterInInstance
+      ? { registerCharacterInInstance: options.registerCharacterInInstance }
+      : {}),
     // 服务端版本发现口（@since task_1797448002857_5）：没给就不挂这个键 ⇒ world_snapshot
     //   不发 server 段（缺端口 = 回执形状逐字不变，与既有可选端口同一纪律）。
     ...(options.serverIdentity ? { serverIdentity: options.serverIdentity } : {}),
