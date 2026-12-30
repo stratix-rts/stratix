@@ -1,112 +1,108 @@
-# TypeScript 原生编译器（tsgo）性能核查
+# TypeScript 原生编译器（tsgo）性能优化
 
 日期：2026-12-30
 
-## 结论
+## 最终结论
 
-- 已将 Microsoft 官方 `@typescript/native-preview` 以精确版本 `7.0.0-dev.20260707.2` 锁定为 `devDependency`；安装时的 npm 最新版本即此版本。
-- 原项目的三个 tsconfig 均不能直接被当前 `tsgo` 接受，因此 **默认 `typecheck` / `typecheck:app` / `typecheck:tests` 没有切换**，仍由 TypeScript `5.9.3` 的 `tsc` 执行；它们本身就是明确的 tsc 回退入口。
-- `build` / `build:backend` / `build:frontend` 均未改，构建继续使用原来的 `tsc` 与 Vite 流程。
-- 没有删除或放宽任何类型诊断、ESLint 规则、架构规则，也没有加入排除文件或抑制注释。
-- 因三项均不兼容，没有添加看似可用、实则固定报错的 native 默认或可选 script。安装依赖后可直接运行本文列出的 `npx tsgo ...` 命令复测。
+主仓三套真实类型检查均已迁移到 Microsoft 官方 `@typescript/native-preview`，最终 tsc / tsgo 六次测量全部 exit 0、零诊断，且 tsgo 三项都更快：
 
-## 环境与前准备
+- `npm run typecheck` → `tsgo -p tsconfig.native.typecheck.json --noEmit`
+- `npm run typecheck:app` → `tsgo -p tsconfig.native.app.json --noEmit`
+- `npm run typecheck:tests` → `tsgo -p tsconfig.native.test.json --noEmit`
+- `typecheck:tsc`、`typecheck:app:tsc`、`typecheck:tests:tsc` 保留原 tsc 配置和完整回退能力；默认及回退入口都保留 dev-fallback 同步和 task-engine 构建前置。
+- backend / Electron / frontend 构建脚本及原 tsconfig 未改，继续由 tsc、tsc-alias、Vite 使用。
+- 没有排除额外源码、跳过诊断、降低严格级别或删除 Lint / 架构规则。
 
-- 基线：`6210a2618be8b91893b54d2c768130a002923e80`（与当时 `origin/master` 一致）。
-- Node：`v23.11.1`（`.mise.toml` / `.nvmrc`）；npm：`10.9.2`。
-- TypeScript：`5.9.3`；tsgo：`7.0.0-dev.20260707.2`。
-- World 检出：`/home/hotjp/Work/stratix-world`，同步时提交为 `93326783`。
-- 已真实执行 dev-fallback 同步和 task-engine 双模块构建，生成的 dist manifest 含 36 个文件；性能数据不来自缺依赖的运行。
+依赖精确锁定为 `@typescript/native-preview@7.0.0-dev.20260707.2`（安装时 npm `latest`）。运行时为 Node `v23.11.1`、npm `10.9.2`、TypeScript `5.9.3`，OS 为 Linux x86_64。
 
-所有 Node/npm/npx 命令均使用以下 PATH 钉法定运行时，并先打印了 `node -v`：
+## 最终有效性能数据
+
+先执行 dev-fallback 同步和 task-engine 构建。六次检查单独串行执行，均包含 `npx` 启动开销；incremental 配置保留已有缓存，因此这是 warmed-cache 下的单次门禁选型测量，不宣称跨机器统计结论。
+
+等价命令为：
 
 ```bash
-env PATH="$(mise where node@23.11.1)/bin:$PATH" node -v
 env PATH="$(mise where node@23.11.1)/bin:$PATH" STRATIX_WORLD_PATH=/home/hotjp/Work/stratix-world npm run sync:dev-fallback
 env PATH="$(mise where node@23.11.1)/bin:$PATH" npm run build:task-engine
+
+/tmp/tsgo-opt/time-root/usr/bin/time -v env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsc  -p tsconfig.typecheck.json        --noEmit
+/tmp/tsgo-opt/time-root/usr/bin/time -v env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsc  -p tsconfig.app.json              --noEmit
+/tmp/tsgo-opt/time-root/usr/bin/time -v env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsc  -p tsconfig.test.json             --noEmit
+/tmp/tsgo-opt/time-root/usr/bin/time -v env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsgo -p tsconfig.native.typecheck.json --noEmit
+/tmp/tsgo-opt/time-root/usr/bin/time -v env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsgo -p tsconfig.native.app.json       --noEmit
+/tmp/tsgo-opt/time-root/usr/bin/time -v env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsgo -p tsconfig.native.test.json      --noEmit
 ```
 
-### GNU time 路径偏差
+| 检查面 | tsc wall / max RSS | tsgo wall / max RSS | Wall 加速 | RSS 变化 |
+| --- | --- | --- | ---: | ---: |
+| typecheck | 2.78 s / 817,588 KiB | 0.52 s / 547,592 KiB | **5.35×** | **-33.0%** |
+| app | 13.42 s / 1,680,952 KiB | 2.00 s / 1,705,164 KiB | **6.71×** | **+1.4%** |
+| tests | 4.10 s / 1,260,392 KiB | 0.68 s / 870,452 KiB | **6.03×** | **-30.9%** |
 
-主机没有 `/usr/bin/time`，第一次三条计时命令均为 exit 127，未计入性能结果。`pkexec pacman -S --needed --noconfirm time` 等待授权 300 秒后超时，未安装系统包。随后从 Omarchy 官方 `extra/time 1.10-1` 包解出同版 GNU time，实际计时器为：
+六项均完成真实检查，exit 0、诊断数为 0。App 的 maximum RSS 略升 1.4%，未将其写成内存下降；wall time 仍明显改善。
 
-```text
-/tmp/tsgo-opt/time-root/usr/bin/time -v
-```
+### GNU time 路径
 
-它输出了 GNU time 的 wall time、maximum RSS 与 exit status；没有修改系统目录。后续复测若主机已有 `/usr/bin/time`，可直接替换该路径。
+主机没有 `/usr/bin/time`，系统包授权安装未获完成。计时使用从 Omarchy 官方 `extra/time 1.10-1` 包解出的 GNU time 1.10，路径为 `/tmp/tsgo-opt/time-root/usr/bin/time`，未修改系统目录。初次缺少计时器产生的 exit 127 不计入任何结果。
 
-## 原配置实测
+## 独立 native 配置与原配置分工
 
-以下每条均单独运行，不在后台并行。通用形式为：
+原 `tsconfig.json`、`tsconfig.typecheck.json`、`tsconfig.app.json`、`tsconfig.test.json` 保留原样，继续服务 tsc 回退、backend/Electron 构建、tsc-alias、Jest 与架构守卫。特别是架构测试钉住根 paths 原值，没有修改守卫来迁就 tsgo。
 
-```bash
-/tmp/tsgo-opt/time-root/usr/bin/time -v env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsc -p <tsconfig> --noEmit
-/tmp/tsgo-opt/time-root/usr/bin/time -v env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsgo -p <tsconfig> --noEmit
-```
+新增：
 
-三个 `<tsconfig>` 依次为 `tsconfig.typecheck.json`、`tsconfig.app.json`、`tsconfig.test.json`。这是准备好的 worktree 上的单次测量，保留项目已有 incremental 状态，不是冷缓存或多次采样中位数。RSS 保留 GNU time 原始 kbytes 单位。
+- `tsconfig.native.base.json`：复制原根配置的 target、lib、strict 系列及诊断选项；改为 `ESNext + bundler`，移除 TS7 已删除的 `baseUrl`，paths 目标改为指向相同文件的 `./...` 相对路径，并显式提供 Jest/Node ambient types。
+- `tsconfig.native.typecheck.json`：复制 typecheck 的 include/exclude、rootDir 与 incremental 语义。
+- `tsconfig.native.app.json`：复制 app 的 include/exclude 和 rootDir。
+- `tsconfig.native.test.json`：复制 test 的完整 include/exclude、allowJs、rootDir 与 incremental 语义。
 
-| tsconfig | tsc wall | tsc max RSS | tsc exit | tsgo wall | tsgo max RSS | tsgo exit |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `tsconfig.typecheck.json` | 2.99 s | 820532 KiB | 0 | 0.51 s | 525172 KiB | 1 |
-| `tsconfig.app.json` | 15.11 s | 1671180 KiB | 0 | 0.76 s | 970692 KiB | 1 |
-| `tsconfig.test.json` | 26.48 s | 2106376 KiB | 0 | 0.70 s | 837600 KiB | 1 |
+native 配置不能直接 extends 原配置，因为原配置必须保留 tsc 所需的 `baseUrl`，而 TS7 会将继承来的该选项判为错误。采用显式独立配置后，用 `--listFiles` 对 tsc / tsgo 的实际仓内程序文件集做了差分（排除 node_modules 与编译器自带 lib）：
 
-**这些 tsgo wall time 不是成功门禁的提速**：三次都在配置解析阶段退出，不能用来宣称完成类型检查。
-
-原始诊断：
-
-- typecheck：`TS5090`（非相对 paths 目标）、`TS5102`（`baseUrl` 已移除）、`TS5108`（`moduleResolution=node10` 已移除）。
-- app：`TS5090`、`TS5102`。
-- test：`TS5108`、`TS5102`、四条 `TS5090`。
-
-## 探索性兼容迁移（未交付）
-
-为区分“配置过旧”和“源码不兼容”，曾临时做双编译器兼容迁移：去掉 typecheck 面的 `baseUrl`，paths 改为 `./...`，typecheck/test 使用 `module=ESNext` + `moduleResolution=bundler`，并显式声明 Jest/Node ambient types。迁移后 tsc 三项仍为 exit 0；tsgo 能进入真实源码检查，但三项均剩下同一诊断：
-
-```text
-src/hud/screens/main-screen-controls.ts(586,34): error TS2345:
-Argument of type 'string | boolean' is not assignable to parameter of type 'boolean'.
-```
-
-对应代码从 `overflowMenu?.hidden ?? true` 得到 `nextOpen`，再传给 boolean 参数。当前 native DOM lib 将 `hidden` 暴露为 `string | boolean`，与 tsc 5.9 的 DOM 类型不同。该文件来自 World 的 dev-fallback，不属于主仓可提交源码；没有修改 World、隐瞒诊断或缩小覆盖。
-
-迁移后单次测量如下，仍全部 exit 1：
-
-| tsconfig | tsgo wall | tsgo max RSS | exit | 诊断数 |
+| 检查面 | tsc 文件数 | tsgo 文件数 | 仅 tsc | 仅 tsgo |
 | --- | ---: | ---: | ---: | ---: |
-| `tsconfig.typecheck.json` | 1.59 s | 1063980 KiB | 1 | 1 |
-| `tsconfig.app.json` | 2.13 s | 1679992 KiB | 1 | 1 |
-| `tsconfig.test.json` | 2.70 s | 1665944 KiB | 1 | 1 |
+| typecheck | 1186 | 1186 | 0 | 0 |
+| app | 1649 | 1649 | 0 | 0 |
+| tests | 2130 | 2130 | 0 | 0 |
 
-探索改动最终全部撤回，另一个独立原因是既有架构守卫明确钉住根 `paths` 的原值；没有通过修改守卫来绕过。若后续要启用 tsgo，应先在 World 源仓修复该 DOM 类型差异，再单独评审兼容迁移及诊断差分，最后重跑本表；只有对应配置 exit 0 且确实更快才可切换默认 script。
+别名目标与 Vite/Jest 使用的源码口径一致；没有借排除文件获得假绿。typecheck/test 的 native 增量缓存分别写入 `.tsbuildinfo/native-typecheck.tsbuildinfo` 和 `.tsbuildinfo/native-test.tsbuildinfo`，不与 tsc 缓存互写。
 
-## ESLint / tsgolint 核查
+## HTMLElement.hidden 兼容修复
 
-保留现有 ESLint，不安装来源不明的包：
+World 已在 `b5d5623` 完成 TS7 DOM 兼容，本仓通过既有 `sync:dev-fallback` 同步该提交，不直接提交生成副本：
 
-- npm 上查询 `@typescript-eslint/tsgolint` 返回 404，未安装任何同名或替代包。
-- 官方仓库 <https://github.com/typescript-eslint/tsgolint> 的 README 将项目定义为早期、非生产就绪、未积极开发的 prototype。
-- 官方列出的覆盖仅为 40 条类型感知 typescript-eslint 规则；尚未实现非类型感知规则、配置文件和插件系统，JS 插件不受支持。
-- 因而它不能证明覆盖当前 `plugin:@typescript-eslint/recommended` 全量行为，也不能覆盖 `eslint-plugin-import` 的 `import/order` / `import/newline-after-import`、resolver/core-modules 设置、目录 overrides，更不能替代 `npm run test:arch` 的架构守卫。
+- `main-screen-controls.ts` 将菜单下一状态改为 `overflowMenu?.hidden !== false`；`undefined`、boolean 及 `"until-found"` 都按语义归一为 boolean。
+- agent-panel 测试 helper 先显式判断 `hidden === undefined`，缺失元素仍返回 `undefined`，其余值通过 `hidden !== false` 归一。
 
-本次没有改动 `.eslintrc.cjs` 或任何 lint 规则。
+World 的 `main-screen.test.ts` 与 `agent-panel.test.ts` 共 138 个测试通过，现有 tsc 三项回退也全部通过。
 
-## 最终交付面的验证
+## 初次失败不计入加速
 
-以下命令均在 Node `v23.11.1` 下执行；需要 World 的命令带同一 `STRATIX_WORLD_PATH`：
+迁移前 tsgo 对原三配置分别报 `TS5090`（非相对 paths）、`TS5102`（baseUrl 已移除）、`TS5108`（node10 已移除）并 exit 1。当时 0.51–0.76 秒的结果是配置阶段提前退出，不作为加速证据。
 
-| 命令 | 结果 |
+中间探索曾把原配置迁移到相对 paths，但架构守卫明确钉住根 paths，且 tsc 5.9 在删除 baseUrl 后也要求相对 paths。最终选择上述独立 native 配置，没有改坏原 tsc/build/架构面。
+
+## ESLint / 架构规则
+
+保留现有 ESLint。官方 `typescript-eslint/tsgolint` 仓库将其定义为未积极开发、非生产就绪的 prototype，只实现 40 条类型感知规则，尚无配置文件及 JS 插件系统，不能覆盖当前 `import/order`、`import/newline-after-import`、resolver、overrides 或架构测试。未安装来源不明的 tsgolint，也未删除任何规则。
+
+## 最终验证
+
+所有 Node/npm/npx 命令均通过 `env PATH="$(mise where node@23.11.1)/bin:$PATH"` 固定 Node `v23.11.1`；需要 World 的命令使用 `STRATIX_WORLD_PATH=/home/hotjp/Work/stratix-world`。
+
+| 验证 | 结果 |
 | --- | --- |
 | `npm ci --dry-run --ignore-scripts` | exit 0 |
-| `npm run check:lockfile` | exit 0，lockfile 使用公共 npm registry |
-| `npm run typecheck` | exit 0（tsc） |
-| `npm run typecheck:app` | exit 0（tsc） |
-| `npm run typecheck:tests` | exit 0（tsc） |
-| `npm run build` | exit 0；backend 与 frontend 均完成，Vite 509 modules |
-| `npm run test:arch -- --runInBand` | exit 0；7 suites / 55 tests 全通过 |
-| `npm run lint` | exit 1；既有源码共 259 errors / 74 warnings，未扩散修复 |
-| `git diff --check` | 提交前执行 |
+| `npm run check:lockfile` | exit 0 |
+| `npm run typecheck` | exit 0（tsgo） |
+| `npm run typecheck:app` | exit 0（tsgo） |
+| `npm run typecheck:tests` | exit 0（tsgo） |
+| `npm run typecheck:tsc` | exit 0 |
+| `npm run typecheck:app:tsc` | exit 0 |
+| `npm run typecheck:tests:tsc` | exit 0 |
+| `npm run build` | exit 0；backend 与 frontend 均完成 |
+| `npm run test:arch -- --runInBand` | exit 0；7 suites / 55 tests |
+| World hidden 相关两套测试 | exit 0；2 suites / 138 tests |
+| `npm test -- --runInBand` | exit 0；943 suites 通过、1 skipped；13,277 tests 通过、16 skipped；1 snapshot 通过 |
+| `git diff --check` | exit 0 |
 
-未运行全量 Jest。本次交付只改依赖锁与本文档；类型、构建和架构门禁按上表实测，Lint 的存量红不冒充通过。
+全量 Jest 已运行，没有以部分套件代替全量。最终验证没有未运行的要求项。

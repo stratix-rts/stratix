@@ -1,0 +1,11 @@
+{
+  // 与 tsconfig.typecheck.json 相同的源码集合和增量语义；缓存独立，避免编译器互写。
+  "extends": "./tsconfig.native.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "incremental": true,
+    "tsBuildInfoFile": ".tsbuildinfo/native-typecheck.tsbuildinfo"
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.spec.ts"]
+}

@@ -1,0 +1,39 @@
+{
+  // tsgo 类型门禁公共底座。原 tsconfig.json 继续服务 tsc build、tsc-alias 与架构守卫。
+  // 这里只现代化模块解析；严格诊断、lib、target 与别名目标均与原配置一致。
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2020", "DOM"],
+    "declaration": true,
+    "declarationMap": false,
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "noImplicitThis": true,
+    "alwaysStrict": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": false,
+    "inlineSourceMap": false,
+    "inlineSources": false,
+    "experimentalDecorators": true,
+    "strictPropertyInitialization": false,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "types": ["jest", "node"],
+    "paths": {
+      "@/*": ["./src/*"],
+      "@stratix-core/*": ["./src/stratix-core/*"],
+      "@stratix/contracts": ["./packages/contracts/src/index.ts"],
+      "@stratix-rts/task-engine": ["./packages/task-engine/src/index.ts"]
+    },
+    "resolveJsonModule": true,
+    "noEmit": true
+  }
+}

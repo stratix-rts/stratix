@@ -1,0 +1,32 @@
+{
+  // 与 tsconfig.test.json 相同的测试、源码、脚本和 JS 检查面，不排除任何额外文件。
+  "extends": "./tsconfig.native.base.json",
+  "compilerOptions": {
+    "rootDir": "/",
+    "incremental": true,
+    "tsBuildInfoFile": ".tsbuildinfo/native-test.tsbuildinfo",
+    "allowJs": true
+  },
+  "include": [
+    "tests/**/*",
+    "src/**/*",
+    "scripts/lib/lpc-assets.ts",
+    "scripts/lib/lpc-node-canvas.ts",
+    "scripts/lib/png-decode.ts",
+    "scripts/lib/png-encode.ts",
+    "scripts/lib/jest-changed-since-args.ts",
+    "scripts/lib/jest-child-env.ts",
+    "scripts/lib/backend-face-classify.ts",
+    "scripts/lib/pixelfx-root.ts",
+    "scripts/generate-metadata.ts",
+    "scripts/generate-lpc-attribution.ts",
+    "scripts/probe-lpc-composition.ts",
+    "scripts/dsh-endpoint-smoke.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "tests/e2e",
+    "tests/utils"
+  ]
+}
