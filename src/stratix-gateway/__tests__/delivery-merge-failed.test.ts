@@ -38,6 +38,18 @@ import type { McpHost } from '../mcp/types';
 import { McpToolError } from '../mcp/envelope';
 import { DELIVERY_MERGES_AUDIT_FILE_NAME, deliveryMergeTool } from '../mcp/tools/orchestration';
 
+// 夹具临时目录登记处：mkdtemp 出来的**真实路径**登记在这里，afterEach 统一删。
+// 不删「字面前缀」—— mkdtemp 带随机后缀，rmSync('<前缀>-') 对不存在的路径静默成功，
+// 每跑一轮漏一棵（/tmp inode 危机主力，见 reports/weak-model/task_1798585993122_3.md）。
+const CREATED_TMP_DIRS: string[] = [];
+
+/** 建一棵临时目录并登记真实路径；用完由 afterEach 删。 */
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  CREATED_TMP_DIRS.push(dir);
+  return dir;
+}
+
 const INSTANCE = DEFAULT_INSTANCE_ID;
 const DRIVER = 'xunji';
 const BASE_COMMIT = 'a'.repeat(40);
@@ -189,7 +201,7 @@ function setup(options: HostOptions): Setup {
   const commandLog: string[] = [];
   const drivers = createTaskDriverService({ store: createMemoryTaskDriverStateStore() });
   drivers.claim(INSTANCE, DRIVER);
-  const dataDir = mkdtempSync(path.join(tmpdir(), 'stratix-merge-failed-'));
+  const dataDir = makeTempDir('stratix-merge-failed-');
   const mergeCalls = options.mergeCalls ?? [];
   const host: McpHost = {
     getWorldState: () => store.getState(),
@@ -257,7 +269,9 @@ function checkpointNotes(store: CoreStore, missionId: string): readonly string[]
 }
 
 afterEach(() => {
-  rmSync(path.join(tmpdir(), 'stratix-merge-failed-'), { recursive: true, force: true });
+  for (const dir of CREATED_TMP_DIRS.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('failed 留交付的正门默认档（直调、不带窄门入参）', () => {
