@@ -5841,6 +5841,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     SpawnOptions,
     | 'timeoutMs'
     | 'idleTimeoutMs'
+    | 'provisionTimeoutMs'
     | 'thinkingGraceMs'
     | 'maxOutputEvents'
     | 'budgetOverflowGraceMs'
@@ -5882,6 +5883,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
       ...(deadlineAt !== undefined ? { timeoutDeadlineAt: deadlineAt } : {}),
       ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+      // —— 受理段窗口（@since task_1798591680085_7）——
+      //   任务合同的 provision_timeout_ms（task.provisionTimeoutMs，core 原样带过）⇒
+      //   per-task 展开；provision-timeout 包装层在逐轮 spawn 时优先取它（工厂级包装
+      //   拿不到任务，per-task 值只有 spawn options 带得进来）。缺省（任务没点名）=
+      //   这个键不存在 ⇒ 包装层回落服务级缺省 120000ms，判死口径逐字不变。
+      //   不做车道画像 / 服务级 deps 通道：本单合同只要求 per-task 显式值（最小面）。
+      ...(task.provisionTimeoutMs !== undefined
+        ? { provisionTimeoutMs: task.provisionTimeoutMs }
+        : {}),
       ...(thinkingGraceMs !== undefined ? { thinkingGraceMs } : {}),
       ...(maxOutputEvents !== undefined ? { maxOutputEvents } : {}),
       ...(budgetOverflowGraceMs !== undefined ? { budgetOverflowGraceMs } : {}),

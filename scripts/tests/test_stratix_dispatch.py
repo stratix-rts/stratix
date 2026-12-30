@@ -525,6 +525,83 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("180000ms", help_text)  # 旧推荐档已上调（task_1798219418614_44 R2）
         self.assertIn("缺省不发送", help_text)
 
+    # ── task_1798591680085_7：assign 透传 provision_timeout_ms（受理段快速失败窗口）──
+
+    def test_assign_passes_provision_timeout_verbatim_and_echoes(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {
+            "task_id": "task_prov_1",
+            "provision_timeout_ms": 300000,
+        })
+
+        code, stdout, _ = self.run_main(self.assign_argv(
+            "--provision-timeout-ms", "300000",
+        ), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 原样透传（snake_case 键，与 idle 同款）。
+        self.assertEqual(args["provision_timeout_ms"], 300000)
+        # 回显循环把实际生效值打到 stdout。
+        self.assertIn("provision_timeout_ms: 300000", stdout)
+
+    def test_assign_omits_provision_timeout_by_default(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_prov_2"})
+
+        code, _, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 缺省不发送 → 请求体不出现 provision_timeout_ms 键（运行时按缺省 120000ms 判）。
+        self.assertNotIn("provision_timeout_ms", args)
+
+    def test_invalid_provision_timeout_values_exit_before_any_mcp_call(self):
+        cases = [
+            ("0", "0 无意义"),
+            ("-1", None),
+            ("3600001", None),
+            ("abc", None),
+        ]
+        for value, _needle in cases:
+            with self.subTest(value=value):
+                server = self.server()
+                discover = mock.Mock(return_value=server.url)
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover", discover):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main(self.assign_argv("--provision-timeout-ms", value))
+                self.assertEqual(raised.exception.code, 2)
+                # 零副作用：既没 discover，也没 driver_claim / assign。
+                discover.assert_not_called()
+                self.assertEqual(server.calls, [])
+                self.assertEqual(stdout.getvalue(), "")
+
+    def test_provision_timeout_flag_is_rejected_for_non_assign_commands(self):
+        for cmd_args in (["status"], ["result", "--task-id", "task_1"]):
+            with self.subTest(cmd=cmd_args[0]):
+                server = self.server()
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover", mock.Mock(return_value=server.url)):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main([*cmd_args, "--provision-timeout-ms", "300000"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(server.calls, [])
+
+    def test_provision_timeout_help_documents_window_semantics(self):
+        help_text = dispatch.parser().format_help()
+        self.assertIn("--provision-timeout-ms", help_text)
+        self.assertIn("受理段", help_text)
+        self.assertIn("首个非 accepted", help_text)
+
     # ── task_1797616350988_28：assign 超时缺省带足（缺省发送 timeout_ms=1800000）──
 
     def test_assign_sends_default_timeout_1800000_when_flag_omitted(self):

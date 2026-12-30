@@ -129,6 +129,8 @@ interface AssignData {
   origin: string;
   timeout_ms: number;
   idle_timeout_ms: number | null;
+  /** 受理段窗口回显（@since task_1798591680085_7）：恒带键；没点名 ⇒ null。 */
+  provision_timeout_ms: number | null;
   max_output_events: number | null;
   workspace: {
     base_ref: string; branch: string; retain: boolean;
@@ -405,6 +407,49 @@ describe('stratix_task_assign / stratix_task_status', () => {
     });
     expect(custom.idle_timeout_ms).toBe(240000);
     expect(custom.max_output_events).toBe(10000);
+  });
+
+  it('provision_timeout_ms 随派单落地（core 快照带 provisionTimeoutMs、回执恒带回显）；缺省无键零变化', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '受理段窗口放宽的长任务',
+      provision_timeout_ms: 300000,
+    });
+
+    // 回执恒带（与 idle_timeout_ms 同款）：显式值原样回显。
+    expect(data.provision_timeout_ms).toBe(300000);
+    // core 快照真的带上了（这是接线的实质：per-task 值要进任务快照，才有后续执行链）。
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
+      provisionTimeoutMs: 300000,
+    });
+
+    // 缺省（不给键）⇒ 回执 null（恒带键）、core 快照无键 —— 缺省语义零变化钉子。
+    const defaulted = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '缺省不带受理段窗口',
+    });
+    expect(defaulted.provision_timeout_ms).toBeNull();
+    expect(
+      store.getState().tasks?.find((task) => task.id === defaulted.task_id)
+    ).not.toHaveProperty('provisionTimeoutMs');
+  });
+
+  it('provision_timeout_ms 越界 → invalid_arguments，零派单副作用', async () => {
+    const host = makeHost();
+    for (const args of [
+      { provision_timeout_ms: 0 },
+      { provision_timeout_ms: -1 },
+      { provision_timeout_ms: 3_600_001 },
+    ]) {
+      try {
+        await callAssign(host, { character: 'ch_kimi', prompt: '受理段窗口越界护栏', ...args });
+        throw new Error('应当抛错');
+      } catch (error) {
+        expect((error as McpToolError).code).toBe('invalid_arguments');
+      }
+    }
+    expect(store.getState().tasks ?? []).toHaveLength(0);
   });
 
   it('workspace 经 MCP → runtime → core 落地，缺省 branch/base_ref/retain 可回读', async () => {

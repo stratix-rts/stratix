@@ -188,6 +188,19 @@ export function wrapProvisionTimeoutTransport<T extends TaskTransportPort>(
        *  预热 ping 的 spawn 不带工作区（lane-warmup.ts 的合同口径）⇒ 天然不在武装范围。 */
       const workspace = options0.workspace ?? null;
       const guarded = workspace !== null;
+      // —— per-task 受理段窗口（@since task_1798591680085_7）——
+      //   任务合同 provision_timeout_ms 经 executionOptionsFor 展开进本轮 spawn options
+      //   （SpawnOptions.provisionTimeoutMs）；显式给了正整数就优先于包装级 options.timeoutMs
+      //   （服务级缺省 120000ms）—— 包装是**工厂级**的（每 kind 包一次），包装点拿不到任务，
+      //   per-task 值只有逐轮的 spawn options 带得进来（mrt 车道画像经 options0 取窗口同款风格）。
+      //   why 正整数门槛：0 / 负数 / 非有限没有「窗口」语义（0 会把计时器变成全速空转），
+      //   按缺省口径回落 —— 不抛错、不打断派单链（可选整数的既有守门风格）。
+      const roundWindowMs =
+        typeof options0.provisionTimeoutMs === 'number' &&
+        Number.isFinite(options0.provisionTimeoutMs) &&
+        options0.provisionTimeoutMs > 0
+          ? options0.provisionTimeoutMs
+          : windowMs;
       const startedAt = now();
 
       const controller = new AbortController();
@@ -244,7 +257,7 @@ export function wrapProvisionTimeoutTransport<T extends TaskTransportPort>(
           launchSessionIdReported,
           sinceMs: startedAt,
           nowMs: now(),
-          freshnessWindowMs: windowMs,
+          freshnessWindowMs: roundWindowMs,
           gitProbe,
           dirtyProbe,
           sessionProbe,
@@ -261,13 +274,13 @@ export function wrapProvisionTimeoutTransport<T extends TaskTransportPort>(
           deadlineTimer = undefined;
         }
         log(
-          `${PROVISION_TIMEOUT_LOG_PREFIX} timeout kind=${agentKind} window=${windowMs}ms ` +
+          `${PROVISION_TIMEOUT_LOG_PREFIX} timeout kind=${agentKind} window=${roundWindowMs}ms ` +
             `—— 受理后零产出（${evidence.details.join('；')}）⇒ 中止本轮进程树`
         );
         controller.abort();
       };
 
-      deadlineTimer = guarded ? setInterval(onDeadline, windowMs) : undefined;
+      deadlineTimer = guarded ? setInterval(onDeadline, roundWindowMs) : undefined;
 
       try {
         for await (const event of transport.spawn(prompt, {
@@ -310,7 +323,7 @@ export function wrapProvisionTimeoutTransport<T extends TaskTransportPort>(
       // —— 到点：这一轮被本护栏判成「受理段挂起」⇒ 主动 fail-fast（不重试：重试的是
       //    同一条 prompt，受理段挂起大概率是端点 / 执行体病了，重派改道比原地重试对）——
       yield buildTimeoutFailure({
-        windowMs,
+        windowMs: roundWindowMs,
         reason: '受理段零产出（输出事件 / 工作区变更 / 会话事件推进 三信号皆无）⇒ 判 provision 挂起',
         at: now(),
         evidenceUnreadable,

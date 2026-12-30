@@ -492,6 +492,12 @@ export function createNodeCliTransportFactory(
     //   任一信号命中 ⇒ 解除计时，流逐条透传。预热 ping 不带工作区 ⇒ 天然豁免。
     //   分工：本单先动手（120s < mrt 180s），abort 会终结 mrt 进行中的尝试 ⇒ 不双杀；
     //   mrt 保留请求级重试兜底；m19 是分钟级兜底，两者判死口径同源（首句 空闲超时：）。
+    //   per-task 窗口（@since task_1798591680085_7）：任务合同 provision_timeout_ms ⇒
+    //   executionOptionsFor ⇒ SpawnOptions.provisionTimeoutMs ⇒ 包装层**逐轮 spawn** 时优先取它
+    //   （包装是工厂级的 —— 每 kind 一次，per-task 值只有 spawn options 带得进来；
+    //   事故 task_1798588978752_15 / _20 / _23：qwen 本地 35B 冷启动 120s 三连死，
+    //   派单端 idle_timeout_ms=300000 与受理段窗口根本不是同一个东西）。
+    //   缺省（任务没点名）= 120000ms 口径、日志、死因文案逐字不变。
     const provisionGuarded = provisionTimeoutAppliesTo(kind)
       ? wrapProvisionTimeoutTransport(guarded, { logger: options.logger })
       : guarded;

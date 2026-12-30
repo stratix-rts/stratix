@@ -429,6 +429,14 @@ export interface CharacterTask {
   readonly instanceId?: ProjectInstanceId | null;
   readonly timeoutMs?: number;
   readonly idleTimeoutMs?: number;
+  /**
+   * openclaw 型执行体的**受理段（provision）快速失败窗口**（ms，可选，
+   * @since task_1798591680085_7）：派单合同 provision_timeout_ms 随任务快照带过
+   * （core 只原样带过），app 层执行时展开成 spawn options 的 per-task 受理段窗口；
+   * 缺省（无键）= 服务级缺省 120000ms，行为与引入前逐字不变。持久化随 task_meta JSON
+   * 既有车（不新增列）；历史行无此键按缺省归一。
+   */
+  readonly provisionTimeoutMs?: number;
   readonly maxOutputEvents?: number;
   readonly idempotencyKey?: string;
   readonly driver?: string;

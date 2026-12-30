@@ -168,6 +168,9 @@ describe('派单前通道凭据预检', () => {
       'mission_id',
       'origin',
       'poll',
+      // task_1798591680085_7：受理回执恒带受理段窗口回显（provision_timeout_ms，没点名 ⇒ null）。
+      //   键入列本身是这条特性的合法同步点 —— 断言机制（精确清单）不动。
+      'provision_timeout_ms',
       'queue_reason',
       'queue_wait_ms',
       'queued_at',
@@ -188,6 +191,7 @@ describe('派单前通道凭据预检', () => {
       missionId: null,
       timeoutMs: undefined,
       idleTimeoutMs: undefined,
+      provisionTimeoutMs: undefined,
       maxOutputEvents: undefined,
       idempotencyKey: undefined,
       driver: 'external:mcp',
