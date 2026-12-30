@@ -66,6 +66,9 @@
                    （exit 非 0，列出候选 id），不做静默猜测 —— 解析失败发生在
                    driver_claim 之前，不占 driver、不建单不派活。
 character_ 前缀的值一律视为 id 直传，原样透传，不做二次查询。
+World 副本角色 id 同样直传（@since task_1798636931591_6）：mcp_role_<tail> 前缀、
+或带 _wsp_ 副本后缀的完整角色 id（如 照野_wsp_world）—— 这两类是完整 id 不是角色名，
+默认沙盒名册里查不到，按名字解析必然失败。形状不认的值仍走名字解析（未知 id 由 MCP 拒绝）。
 
 超时（仅 assign 生效）：
   --timeout-ms      任务每轮 CLI 执行的超时（毫秒），透传 MCP 的 timeout_ms。
@@ -4571,6 +4574,24 @@ def discover(candidate_urls: list[str] | None = None) -> str:
 # 与 MCP 侧 character id 生成器（character_<时间戳>_<序号>）同一前缀形状。
 CHARACTER_ID_PREFIX = "character_"
 
+# World 副本角色 id 的两种可判定形状（@since task_1798636931591_6 · mission_1798591732491_12）：
+#   ① `mcp_role_<tail>` —— MCP 侧在 World 副本里登记的角色 role id 前缀
+#      （实证：mcp_role_360f0017_wsp_world = 验帆 / claude-code，已由 Stratix MCP 正常完成 World 任务）；
+#   ② `<roleId>_wsp_<instanceId>` —— 副本派生的**完整角色 id**（deriveCharacterId 的形状，
+#      见 src/app/services/persistence/character-id-rewrite.ts；实证：照野_wsp_world）。
+# 这两类值是完整角色 id 而非角色名 ⇒ 原样透传，不再走名字解析（默认沙盒名册里没有它们）。
+WORLD_ROLE_ID_PREFIX = "mcp_role_"
+# 副本派生 id 里的副本标记段（`<roleId>` 与 `<instanceId>` 之间那道 `_wsp_`）。
+WORLD_COPY_ID_MARKER = "_wsp_"
+
+# 角色 id 必须是**单个 token**：不含空白 / 换行 / 控制字符。
+# why：不把任意垃圾串当 id 直传（那是权限旁路）—— 形状判定必须可判定。
+_ID_TOKEN_CLASS = r"[^\s\x00-\x1f\x7f]"
+_ID_TOKEN_PATTERN = re.compile(rf"^{_ID_TOKEN_CLASS}+$")
+# `<roleId>_wsp_<instanceId>`：roleId 段与副本段都不能空。
+_WORLD_COPY_ID_PATTERN = re.compile(
+    rf"^{_ID_TOKEN_CLASS}+{re.escape(WORLD_COPY_ID_MARKER)}{_ID_TOKEN_CLASS}+$")
+
 
 class CharacterResolutionError(Exception):
     """--character 传了角色名且解析失败（不存在 / 重名）——拒绝派单，列出候选。"""
@@ -4581,12 +4602,38 @@ class CharacterResolutionError(Exception):
         self.candidates = candidates
 
 
+def world_character_id_of(value: str) -> str | None:
+    """值是 World 副本角色 id 形态就原样返回（直传口径），否则 None。
+
+    认两种形状（@since task_1798636931591_6）：
+      1. `mcp_role_<tail>` —— MCP 侧登记的 World 角色 role id 前缀；
+      2. `<roleId>_wsp_<instanceId>` —— 副本派生的完整角色 id（两段都不能空）。
+
+    刻意**不**做「不是名字就当 id」的兜底：只认上面两种可判定形状，其余值照旧走
+    名字解析（未知 id 最终由 MCP 归属与角色门拒绝，脚本不另造权限旁路）。
+    空白 / 换行 / 控制字符一律不算 id（token 校验）—— 垃圾串不当 id 直传。
+    """
+    text = str(value).strip()
+    if not text or not _ID_TOKEN_PATTERN.match(text):
+        return None
+    if text.startswith(WORLD_ROLE_ID_PREFIX) and len(text) > len(WORLD_ROLE_ID_PREFIX):
+        return text
+    if _WORLD_COPY_ID_PATTERN.match(text):
+        return text
+    return None
+
+
 def character_id_of(value: str) -> str | None:
-    """值是角色 id 形态（character_ 前缀）就原样返回（直传口径），否则 None。"""
+    """值是角色 id 形态就原样返回（直传口径），否则 None。
+
+    两类直传口径（@since task_1798636931591_6 扩 World 副本 id）：
+      1. `character_` 前缀 —— **既有路径，逐字不变**（下面的判定分支一字未改）；
+      2. World 副本角色 id 形态（`mcp_role_` 前缀 / `<roleId>_wsp_<instanceId>`）。
+    """
     text = str(value).strip()
     if text.startswith(CHARACTER_ID_PREFIX) and len(text) > len(CHARACTER_ID_PREFIX):
         return text
-    return None
+    return world_character_id_of(text)
 
 
 def fetch_registry_characters(base: str) -> list[dict]:
@@ -4614,6 +4661,8 @@ def resolve_character(base: str, value: str) -> str:
     两段口径（帮助文本与实际行为一致）：
       1. **id 直传优先**：character_ 前缀的值视为 id，逐字透传，不做二次查询 ——
          `--character character_xxx` 的既有行为零改动；
+         World 副本角色 id 同样直传（`mcp_role_<tail>` / `<roleId>_wsp_<instanceId>`，
+         @since task_1798636931591_6）—— 它们不在默认沙盒名册里，按名字查必然查不到；
       2. 其余值按**角色名**在 stratix_registry characters 里精确匹配（strip 后全等）：
          唯一命中 ⇒ 返回该角色的 id；没有命中或同名多个 ⇒ 抛 CharacterResolutionError
          （调用方拒绝派单、exit 非 0、列出同名候选），不静默猜测。
@@ -4888,7 +4937,8 @@ def parser() -> argparse.ArgumentParser:
                     help="角色 id（stratix_registry characters 里的 id，形如 character_<id>）；"
                          "角色名不接受，给了名字会先调 stratix_registry 确定性解析："
                          "唯一命中自动换 id，不存在/重名拒绝派单（exit 非 0，列出候选）；"
-                         "character_ 前缀视为 id 直传，原样透传")
+                         "character_ 前缀视为 id 直传，原样透传；"
+                         "World 副本角色 id（mcp_role_<tail> 或 <roleId>_wsp_<instanceId>）同样直传")
     ap.add_argument("--prompt-file")
     ap.add_argument("--idempotency-key")
     ap.add_argument("--base-ref", default=None,
@@ -5676,7 +5726,8 @@ def main(argv: list[str] | None = None) -> int:
     # --character 解析：名字 → id 的确定性换算发生在 driver_claim **之前** ——
     # 解析失败（不存在 / 重名）保持零副作用拒绝形态：不 discover 之后的所有写侧
     # 调用（不 driver_claim、不建单不派活），exit 非 0 如实报错。
-    # id 直传（character_ 前缀）在这里零查询、逐字透传 —— 既有行为不变。
+    # id 直传（character_ 前缀 / World 副本角色 id）在这里零查询、逐字透传 ——
+    # 既有行为不变。
     try:
         character = resolve_character(base, a.character)
     except CharacterResolutionError as error:
