@@ -6,7 +6,8 @@ export type TaskDeliveryFailureCode =
   | 'write_scope_violation'
   | 'node_modules_real_directory'
   | 'delivery_evidence_incomplete'
-  | 'size_limit_exceeded';
+  | 'size_limit_exceeded'
+  | 'untracked_not_committed';
 
 /**
  * **验收环境不可用**的分类码（@since task_1798239073346_14 · 单 A · mission_1798238390079_5）。
@@ -57,6 +58,34 @@ export const MISSION_REPORT_MISSING_FAILURE_PREFIX = '缺战报';
 
 /** 战报路径的**目录前缀**（本单只钉这一前缀；其他前缀的报告类声明不动）。 */
 export const MISSION_REPORT_DIRECTORY_PREFIX = 'reports/weak-model';
+
+/**
+ * **未提交实现**的失败分类码（@since task_1798636931699_8 · 事故 task_1798591671078_5）。
+ *
+ * what：交付工作区里还**没进任何提交**的实现文件（git 未跟踪）—— 且它们**落在合同写范围内**
+ *   ⇒ 判交付失败，不许 completed 空壳。
+ *
+ * why 单列一码（不并进 write_scope_violation）：合同内的未提交文件**不是越界**（写范围没破），
+ *   它破的是另一条红线 —— 「交付必须真的把货带进提交」。事故 task_1798591671078_5：
+ *   completed 登记的 head 只含文档，15 个 spike 实现仍躺在工作区没进提交（被单列成
+ *   outOfScopeUntracked 且不判死）⇒ writeScope/G2 全绿、unmerged=0 ⇒ 父会话看不到任何
+ *   「货没进来」的信号 ⇒ 一条**空壳交付**被当成完成合并。
+ *
+ * why 与越界 untracked 分两码：越界 untracked 的处置是「别提交这些 / 改合同」，
+ *   合同内 untracked 的处置是「把这些提交进来 / 改合同」—— 指引不同，归因也不同。
+ *   判罚优先级：越界在前（write_scope_violation），合同内未提交在后（本码）。
+ */
+export const UNTRACKED_NOT_COMMITTED_FAILURE_CODE = 'untracked_not_committed';
+
+/**
+ * {@link UNTRACKED_NOT_COMMITTED_FAILURE_CODE} 的人话前缀（契约：首句前缀 ⇒ `taskFailureCode`
+ *   反推出上面的码）。
+ *
+ * 前缀互扰自证（startsWith 串首锚定）：既有前缀里**没有**以「交付存在」开头的
+ *   （「交付体积超限」/「交付验证失败」/「交付证据不完整」第四个字即分岔：存/体/验/证），
+ *   本前缀也不是它们中任何一个的前缀 ⇒ 表内次序不影响判定。
+ */
+export const UNTRACKED_NOT_COMMITTED_FAILURE_PREFIX = '交付存在未提交实现';
 
 export interface TaskDeliveryVerificationRecord {
   readonly command: string;
@@ -159,6 +188,14 @@ export interface TaskDeliveryAudit {
    *   未命中 ⇒ 键不出现，此时 `changes` 就是原始清单（消费侧按 `preExemptionChanges ?? changes` 读）。
    */
   readonly preExemptionChanges?: readonly string[];
+  /**
+   * **合同内但未提交**的文件清单（@since task_1798636931699_8 · 事故 task_1798591671078_5）。
+   *
+   * 仅在**确有一批**时写出（形状不变纪律：空则不写键，同 observed_untracked / sizeGuard）。
+   * 这些文件落在合同写范围内、却没进任何提交 ⇒ 实现没进交付 ⇒ 判
+   * {@link UNTRACKED_NOT_COMMITTED_FAILURE_CODE}，不许 completed 空壳。
+   */
+  readonly untrackedNotCommitted?: readonly string[];
   readonly auditPath: string;
   readonly startedAt: string;
   readonly endedAt: string;
@@ -495,6 +532,59 @@ export function auditTaskWriteScope(
   };
 }
 
+/**
+ * **未提交文件**的交付审计（纯函数 · @since task_1798636931699_8 · 事故 task_1798591671078_5）。
+ *
+ * what：把交付工作区里**还没进任何提交**的文件（`git ls-files --others` 腿）按合同分成两堆：
+ *   - `inScope`：落在合同写范围内、也不在 forbidden 内 ⇒ **实现未入提交**（本单新判的一档）；
+ *   - `outOfScope`：合同外（或命中 forbidden）⇒ **越界未提交**（判写范围违规）。
+ *
+ * why 要在交付面把「未跟踪」重新分堆（此前只有「合同外单列留痕、不判死」一档）：
+ *   事故 task_1798591671078_5 —— completed 登记的 head 只含文档，实现仍躺在工作区未进提交；
+ *   写范围审计（G2）全绿 ⇒ 父会话拿到的信号是「干净完成」，实际交付是**空壳**。
+ *   本函数是那道判红的**判据单源**：两堆都非空 ⇒ 交付判失败。
+ *
+ * 口径要点：
+ *   - 只吃**已剔除豁免产物之后**的未跟踪清单（scratch / 预置目录 / 已知副产物豁免 /
+ *     通道工具产物目录在枚举点已剔除，本函数不重复判它们）；
+ *   - 「合同内」按**生效写范围**判（含 import 贯通面派生路径）—— 派生出来的路径是
+ *     合同认可的落点，它同样必须进提交才算交付；
+ *   - 路径匹配用 `matchesPathPrefix`（段前缀包含或精确相等）—— 与写范围审计同一把尺。
+ */
+export interface TaskDeliveryUntrackedAudit {
+  readonly status: 'passed' | 'failed';
+  /** 合同内但未提交的路径（已排序、去重）。 */
+  readonly inScope: readonly string[];
+  /** 合同外（或命中 forbidden）的未提交路径（已排序、去重）。 */
+  readonly outOfScope: readonly string[];
+}
+
+export function auditUntrackedDeliveryFiles(
+  untrackedPaths: readonly string[],
+  contract: Pick<TaskDeliveryContract, 'allowedPaths' | 'forbiddenPaths'>,
+): TaskDeliveryUntrackedAudit {
+  const normalized = normalizeTaskDeliveryContract({
+    ...contract,
+    verificationCommands: ['true'],
+  });
+  const candidates = [...new Set(
+    untrackedPaths.map((path) => path.trim()).filter((path) => path.length > 0),
+  )].sort();
+  const inScope: string[] = [];
+  const outOfScope: string[] = [];
+  for (const candidate of candidates) {
+    const forbidden = normalized.forbiddenPaths.some((prefix) => matchesPathPrefix(candidate, prefix));
+    const allowed = normalized.allowedPaths.some((prefix) => matchesPathPrefix(candidate, prefix));
+    if (forbidden || !allowed) outOfScope.push(candidate);
+    else inScope.push(candidate);
+  }
+  return {
+    status: candidates.length === 0 ? 'passed' : 'failed',
+    inScope,
+    outOfScope,
+  };
+}
+
 export function taskDeliveryFailureText(review: TaskDeliveryReview): string {
   const suffix = `审计：${review.auditPath}`;
   if (review.failureCode === 'write_scope_violation') {
@@ -514,6 +604,15 @@ export function taskDeliveryFailureText(review: TaskDeliveryReview): string {
       .filter((record) => record.exitCode !== 0 || record.timedOut)
       .map((record) => `${record.command} (exit=${record.exitCode}, timedOut=${record.timedOut})`);
     return `交付验证失败：${failed.join('；') || '验证记录不完整'}；${suffix}`;
+  }
+  if (review.failureCode === UNTRACKED_NOT_COMMITTED_FAILURE_CODE) {
+    // 未提交实现：逐文件点名（父会话要能一眼看出「货没进提交的是哪几个」）+
+    //   给两条出路（提交进来 / 改合同），不留「请自行排查」的空话。
+    const untracked = review.audit.untrackedNotCommitted ?? [];
+    const listed = untracked.length > 0 ? untracked.join('、') : '见审计';
+    return `${UNTRACKED_NOT_COMMITTED_FAILURE_PREFIX}：交付工作区里还有 ${untracked.length} 个文件没进任何提交`
+      + `（${listed}）—— 提交这些文件（或把它们登记进合同的豁免/写范围）后重派；`
+      + `未进提交的实现不算交付，completed 空壳一律拒收；${suffix}`;
   }
   if (review.failureCode === 'size_limit_exceeded') {
     // 回执必须逐文件带字节数与阈值（SPEC：回执写明超限文件清单）；总量超限同样点名。

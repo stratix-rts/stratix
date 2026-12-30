@@ -1046,30 +1046,25 @@ type JudgedDelivery =
  *   （工作区分支长出过提交）同样是悬空交付（真机 m35），与 completed 交付同一把尺。
  *   资格门与血统判定各自一份（core/needs-you/delivery-lineage.ts 的
  *   hasFailedDeliveryLineageSubject / probeFailedDeliveryLineage）。
+ *
+ * @since task_1798636931699_8 · 事故 task_1798591671078_5：**悬空实现**不得被漏掉。
+ *   信封的 `outOfScopeUntracked` = 收尾时**没进任何提交**的合同外文件（它们只躺在
+ *   工作区里，交付头里没有）⇒ 那部分实现**从未并回基线**。此前这一路只看「交付头
+ *   在不在血统上」：头在血统上就判 merged ⇒ 整条交付**不列** ⇒ 实证「unmerged=0」，
+ *   而实现全在工作区没进提交 —— 父会话拿到的盘点结论是「没有悬空交付」，实际是空壳。
+ *   现行口径：**探针判 merged 但仍有悬空实现 ⇒ 判 unmerged**（交付整体没并回）；
+ *   failed/cancelled 且**没有交付快照**、但工作区里躺着悬空实现 ⇒ 同样判 unmerged
+ *   （此前判 no_delivery 不列 ⇒ 一样是漏）。
+ *   why 不放宽：判 merged 的唯一改动是「多一份悬空实现事实时不许整条抹掉」——
+ *   没有悬空实现的交付（绝大多数）判定逐字不变；unknown 档**不**改（判不了 ≠ 判未并回）。
  */
-function judgeDeliveryEnvelope(result: TaskResultEnvelope, probe: DeliveryLineageProbe): JudgedDelivery {
+export function judgeDeliveryEnvelope(result: TaskResultEnvelope, probe: DeliveryLineageProbe): JudgedDelivery {
   const head = result.workspace?.headCommit ?? null;
   const base = result.workspace?.baseCommit ?? null;
   const subject: DeliveryLineageSubject = { status: result.status, headCommit: head, baseCommit: base };
-  if (result.status === 'failed' || result.status === 'cancelled') {
-    if (!hasFailedDeliveryLineageSubject(subject)) return { verdict: 'no_delivery' };
-    const failedVerdict = probeFailedDeliveryLineage(subject, probe);
-    if (failedVerdict !== 'unmerged') return { verdict: failedVerdict };
-    return {
-      verdict: 'unmerged',
-      entry: {
-        id: result.taskId,
-        title: result.goalTitle ?? null,
-        branch: result.workspace?.branch ?? null,
-        baseCommit: base,
-        since: result.timing?.completedAt ?? result.endedAt ?? null,
-      },
-    };
-  }
-  if (!hasDeliveryLineageSubject(subject)) return { verdict: 'unknown' };
-  const verdict = probeDeliveryLineage(subject, probe);
-  if (verdict !== 'unmerged') return { verdict };
-  return {
+  // 悬空实现：收尾时没进任何提交的合同外文件（老信封没这个键 ⇒ 空数组 ⇒ 行为不变）。
+  const stranded = result.outOfScopeUntracked ?? [];
+  const unmergedEntry = (): Extract<JudgedDelivery, { readonly verdict: 'unmerged' }> => ({
     verdict: 'unmerged',
     entry: {
       id: result.taskId,
@@ -1079,7 +1074,28 @@ function judgeDeliveryEnvelope(result: TaskResultEnvelope, probe: DeliveryLineag
       baseCommit: base,
       since: result.timing?.completedAt ?? result.endedAt ?? null,
     },
-  };
+  });
+  if (result.status === 'failed' || result.status === 'cancelled') {
+    if (!hasFailedDeliveryLineageSubject(subject)) {
+      // 没有交付快照：压根没有「可并回的交付」⇒ no_delivery（既有口径）。
+      // 但工作区里还躺着**没进任何提交**的实现时，那部分实现确实从未并回 ⇒ 照列
+      //   （事故形态：worker 什么都没提交，实现全在工作区 —— 此前整条不列 = 漏）。
+      return stranded.length > 0 ? unmergedEntry() : { verdict: 'no_delivery' };
+    }
+    const failedVerdict = probeFailedDeliveryLineage(subject, probe);
+    if (failedVerdict === 'merged' && stranded.length > 0) return unmergedEntry();
+    if (failedVerdict !== 'unmerged') return { verdict: failedVerdict };
+    return unmergedEntry();
+  }
+  if (!hasDeliveryLineageSubject(subject)) {
+    // 无资格（提交指称不可用 / head === base）：血统判不了 ⇒ unknown（不猜）。
+    // 但悬空实现是**事实**（不是猜）⇒ 照列（不把「实际未并回」的东西判成 unknown 混过去）。
+    return stranded.length > 0 ? unmergedEntry() : { verdict: 'unknown' };
+  }
+  const verdict = probeDeliveryLineage(subject, probe);
+  if (verdict === 'merged' && stranded.length > 0) return unmergedEntry();
+  if (verdict !== 'unmerged') return { verdict };
+  return unmergedEntry();
 }
 
 /** 未并回交付一路的装配：窗口扫描 → 逐条判定 → 入参与账目。 */
@@ -1529,6 +1545,14 @@ interface UnmergedDeliveryEntry {
    */
   readonly superseded_by?: string;
   /**
+   * **悬空实现**明细（@since task_1798636931699_8 · 事故 task_1798591671078_5）：
+   *   收尾时**没进任何提交**的合同外文件（只躺在工作区里 ⇒ 交付头里没有 ⇒ 从未并回）。
+   *   仅在确有一批时写出（形状不变纪律：没有则键不出现）。
+   *   why 要点名：这批文件是「交付看着干净、实际货没进来」的物证 —— 父会话据此知道
+   *   并回这个分支**不会**把它们带进基线（它们压根不在任何提交里）。
+   */
+  readonly stranded_untracked?: readonly string[];
+  /**
    * 跨链收编的**辅助判定**（@since task_1797970009553_8）：证据面，不改血统判定
    *   （verdict=unmerged 的条目也可能带 adopted 之外的证据）。
    *   收编强证据（adopted）会把条目挪出默认视图；部分证据 / 链级证据只作附注。
@@ -1754,6 +1778,11 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
       age_unknown: completedAt === null,
       discarded: false,
       ...(superseding ? { superseded_by: superseding } : {}),
+      // 悬空实现明细（@since task_1798636931699_8）：没进任何提交的文件 ——
+      //   并回这个分支不会把它们带进基线（它们不在任何提交里）。
+      ...(result.outOfScopeUntracked && result.outOfScopeUntracked.length > 0
+        ? { stranded_untracked: result.outOfScopeUntracked }
+        : {}),
       adoption,
     });
   }
@@ -1783,6 +1812,7 @@ export const unmergedDeliveriesTool: ToolSpec = {
   description: [
     '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；docs 线交付（@since task_1798415991026_31）改按基线表判：是 origin/docs/product-atlas 的祖先同样算已并回，不列；**例外**：stratix_delivery_merge 的合并台账（@since mission_1797805713196_13）记了该任务已并回、且台账里的并回提交自己就在当前基线血统上 ⇒ 判「已并回」不列 —— cherry-pick 并回的交付信封 head 永远不在血统上，只有台账记得它真落了基线；只读判定，不合并、不推送）。',
     'failed 交付也进清单（@since task_1797854573942_16）：failed 任务若**留下了交付快照**（工作区分支长出过提交 —— 典型形态：门禁全绿后死在「写交付报告」步，真机 m35），那笔交付同样悬空 ⇒ 照列（判据与 completed 交付同一把尺，只是资格门的 status 不同）；failed 任务**没留快照**的压根没有交付，不列、也不混进 unknown_count。并回这批交付用 stratix_delivery_merge 的 merge_failed=true（原生并回通道）；宣告作废用 stratix_task_discard_delivery。',
+    '**悬空实现**也进清单（@since task_1798636931699_8 · 事故 task_1798591671078_5）：收尾时**没进任何提交**的文件（只躺在任务工作区里 ⇒ 交付头里根本没有它们 ⇒ 那部分实现**从未并回基线**）⇒ 这份交付即便「交付头已在血统上」也照列（此前按「只看交付头」判已并回就整条不列 ⇒ 实证 unmerged=0，而实现全在工作区没进提交 = 空壳交付被当成完成）；这类条目带 stranded_untracked（没进提交的文件清单）—— 并回该分支**不会**把它们带进基线（它们不在任何提交里），要么让 worker 补提交，要么改合同把它们登记进写范围。',
     '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
     '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；**已被宣告废弃的交付不列**（@since mission_1797525504779_18：discard 账本是第一类排除事实 —— task_id 在 discards 里即判已废弃，无论 reason；本轮排除条数见 discarded_excluded_count，账本状态见 discard_ledger_state）；**合并台账记了已并回的也不列**（@since mission_1797805713196_13：delivery-merges-audit 台账是第二类排除事实 —— 台账 outcome=merged/already_merged 且台账并回提交经同一探针判「在当前基线血统上」才排除；台账没记录、或台账提交判不了 / 不在血统上 ⇒ 照列不假绿；本轮排除条数见 merged_excluded_count，台账状态见 merge_ledger_state，读不动时降级照旧按分支实况报）——两类排除事实都只收窄清单：排除的事实留在账本与审计里，不丢。',
     '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 且未被两类排除事实排除的总数见 unmerged_count（本轮废弃排除条数见 discarded_excluded_count，本轮合并台账排除条数见 merged_excluded_count）。',

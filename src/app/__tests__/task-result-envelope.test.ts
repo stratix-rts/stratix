@@ -136,7 +136,13 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
   await mkdir(path.join(lease.cwd, 'new-dir'));
   await writeFile(path.join(lease.cwd, 'new-dir', 'untracked.txt'), 'new file\n', 'utf8');
   const review = await lease.reviewDelivery();
-  expect(review?.status).toBe('passed');
+  // 未提交实现（@since task_1798636931699_8 · 事故 task_1798591671078_5）：
+  //   合同内的 new-dir/untracked.txt 没进任何提交 ⇒ 交付是空壳 ⇒ 门禁判失败
+  //   （分类码 untracked_not_committed；不是越界 —— 写范围没破）。
+  expect(review?.status).toBe('failed');
+  expect(review?.failureCode).toBe('untracked_not_committed');
+  expect(review?.audit.untrackedNotCommitted).toEqual(['new-dir/untracked.txt']);
+  expect(review?.audit.writeScope).toMatchObject({ status: 'passed', violations: [] });
   expect(review?.audit.headCommit).toBe(lease.baseCommit);
   await writeFile(path.join(lease.cwd, 'handoff-only.md'), 'not part of the WIP snapshot\n', 'utf8');
   const settlement = await lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
@@ -149,7 +155,12 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
   const db = new Database(path.join(dataDir, 'tasks.sqlite'));
   await db.initialize();
   ensureCharacterTasksTable(db);
-  upsertTask(db, task({ id: 'task_g2', status: 'completed', output: 'worker 自称全部通过', endedAt: 2 }));
+  // 前缀即判据：失败原因首句前缀 ⇒ 分类码自动对（'交付存在未提交实现：…'）。
+  upsertTask(db, task({
+    id: 'task_g2', status: 'failed',
+    output: '交付存在未提交实现：交付工作区里还有 1 个文件没进任何提交（new-dir/untracked.txt）',
+    endedAt: 2,
+  }));
   const first = createNodeTaskResultService({ db, dataDir, store: createStore() });
   const beforeRestart = await first.get('task_g2');
   const reconstructed = createNodeTaskResultService({ db, dataDir, store: createStore() });
@@ -157,14 +168,15 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
   const persistedStdout =
     'persisted verification\nTest Suites: 59 passed, 59 total\nTests:       833 passed, 833 total\n';
   expect(afterRestart).toMatchObject({
-    status: 'completed', failureCode: null,
+    status: 'failed', failureCode: 'untracked_not_committed',
     outOfScopeUntracked: ['handoff-only.md'],
     writeScope: {
       status: 'passed', allowedPaths: ['tracked.txt', 'new-dir'],
       forbiddenPaths: ['new-dir/blocked.txt'], violations: [], auditPath: review!.auditPath,
     },
     g2: {
-      status: 'passed', failureCode: null, baseCommit: lease.baseCommit, headCommit: settlement.headCommit,
+      status: 'failed', failureCode: 'untracked_not_committed',
+      baseCommit: lease.baseCommit, headCommit: settlement.headCommit,
       changes: ['new-dir/untracked.txt', 'tracked.txt'], auditPath: review!.auditPath,
       verification: [
         { cwd: lease.cwd, exitCode: 0, timedOut: false, stdout: persistedStdout, stderr: '' },

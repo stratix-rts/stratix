@@ -2,6 +2,8 @@ import {
   DELIVERY_SIZE_FAILURE_PREFIX,
   MISSION_REPORT_MISSING_FAILURE_CODE,
   MISSION_REPORT_MISSING_FAILURE_PREFIX,
+  UNTRACKED_NOT_COMMITTED_FAILURE_CODE,
+  UNTRACKED_NOT_COMMITTED_FAILURE_PREFIX,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_PREFIX,
 } from './delivery-gates';
@@ -162,6 +164,21 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
    */
   readonly links?: TaskResultLinks | null;
   readonly artifacts: TaskResultArtifacts;
+  /**
+   * 写域外**未跟踪**文件单列（@since task_1797829760952_20；@since task_1798636931699_8
+   *   升级为「悬空实现」事实面）。
+   *
+   * 语义：收尾那一刻**没进任何提交**的合同外文件（只躺在任务工作区里 ⇒ 交付头里没有
+   *   它们 ⇒ 那部分实现**从未并回基线**）。
+   *
+   * why 提到**信封基型**（此前只在 app 侧的扩展型上）：未并回交付清单（gateway 侧）
+   *   也要读它 —— 只看「交付头在不在血统上」会把这类交付整条判成「已并回」⇒ 清单漏掉
+   *   实际未并回的实现（真机实证 unmerged=0，而实现全在工作区没进提交）。
+   *
+   * 形状不变纪律：**仅非空时**带这个键（老信封 / 无悬空实现的交付都不带 ⇒ 消费方逐字段
+   *   兼容断言零回归）。
+   */
+  readonly outOfScopeUntracked?: readonly string[];
   readonly dependsOn: readonly string[];
   readonly blockedBy: TaskBlockedBy | null;
   readonly segments: readonly TaskResultSegment[];
@@ -313,6 +330,13 @@ export function taskFailureCode(record: {
     //   本前缀与表内其余前缀**互不为前缀**（既有没有以「缺」开头的前缀，本前缀也不是
     //   任何既有前缀的前缀）⇒ 表内次序不影响判定。
     [MISSION_REPORT_MISSING_FAILURE_PREFIX, MISSION_REPORT_MISSING_FAILURE_CODE],
+    // 「交付存在未提交实现」= 交付工作区里还有没进任何提交的**合同内**文件
+    //   （@since task_1798636931699_8 · 事故 task_1798591671078_5）：写范围没破，
+    //   破的是「交付必须真把货带进提交」—— 不带 ⇒ completed 空壳（登记的 head 里没有实现）。
+    //   前缀由 delivery-gates.ts 的 UNTRACKED_NOT_COMMITTED_FAILURE_PREFIX 统一给出。
+    //   顺序安全：匹配锚定在串首且带「：」，本前缀与表内其余前缀**互不为前缀**
+    //   （既有没有以「交付存在」开头的前缀，本前缀也不是任何既有前缀的前缀）⇒ 次序不影响判定。
+    [UNTRACKED_NOT_COMMITTED_FAILURE_PREFIX, UNTRACKED_NOT_COMMITTED_FAILURE_CODE],
     ['交付证据不完整', 'delivery_evidence_incomplete'],
     ['空闲超时', 'idle_timeout'],
     ['输出预算耗尽', 'output_budget_exceeded'],
