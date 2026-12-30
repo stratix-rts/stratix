@@ -296,6 +296,8 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
                           jest 形态插在 jest 可执行名之后；npm test 形态经 `--` 透传
                           追加段尾）；已有的原样尊重、非 jest 词形零改动；注入发生
                           stderr 每条命令打一行（注入事实 + 值 + 注入后原文），不静默。
+                          已带 --runInBand（jest 串行旗标，与 --maxWorkers 互斥，
+                          task_1798621833094_88）的 ⇒ 不注入任何 workers 旗标。
                           本地预检段读的仍是原始命令（预检门禁 / 退出码零改动）。
 
 预置目录登记（仅 assign 生效；缺省不发送，保持公开默认）：
@@ -556,6 +558,9 @@ BASELINE_PREFLIGHT_MODES = ("fast", "all", "off")
 # 候选 #3：验收链跑 jest 时两个 jest-worker 各占 1325 / 1502MB、合计 CPU 306%，autopilot
 # 单元 cgroup peak 3.9G（上限 high=5G）；自动驾驶并行 3-4 车道同时跑全量 jest 会撞顶被
 # OOM 杀。已有 --max-workers / --maxWorkers 的原样尊重；注入发生 stderr 留痕（不静默）。
+# 已带 --runInBand（jest 串行旗标）的**不注入**任何 workers 旗标：jest 29.7 实测两者
+# 互斥（jest-cli build/args.js check()：同时给出 ⇒ "Both --runInBand and --maxWorkers
+# were specified, only one is allowed."，jest 未启动即退出）—— task_1798621833094_88。
 JEST_MAX_WORKERS_INJECT = "2"
 _id = [100]
 
@@ -3651,6 +3656,16 @@ def tsc_dist_build_warning_message(commands: list[str]) -> str:
 #      **先出现者赢**（`--max-workers=2 -w 4` ⇒ 2），注入在
 #      `-w 4` 之前会把用户值压掉；npm 段的 `-w` 是 workspace 旗标，
 #      不当 workers 旗标认；
+#   3b. 段内已带 jest 的**串行旗标** `--runInBand` / `--run-in-band`（单独一词或 `=值`
+#      形态）⇒ **不注入任何** workers 旗标（--max-workers / --maxWorkers / -w 都不注入），
+#      原命令与参数顺序逐字保持。理由：jest 29.7 实测（jest-cli build/args.js 的
+#      check()）`--runInBand` 与 `--maxWorkers` **互斥** —— 两者同时给出 ⇒ jest 未启动
+#      即抛 "Both --runInBand and --maxWorkers were specified, only one is allowed."
+#      并退出。事故形态（task_1798616313701_50）：`npx jest --runInBand …` 被削峰再注入
+#      `--max-workers=2` ⇒ 削峰把命令改死了。`-i` 是 jest 的 --runInBand 短形
+#      （jest-cli 29.7 args.js：runInBand.alias='i'）：直接 jest 形态认 jest 可执行名
+#      之后的 `-i`；npm 形态只认 `--` 之后透传给 jest 的 `-i`（`--` 之前是 npm 自己的
+#      旗标，不认）。
 #   4. 注入位置按**字符跨度**往原串插字（不重排空白、不丢引号）：直接 jest 形态插在
 #      jest 可执行名**之后**（`npx jest --max-workers=2 src/a`，在任何位置参数 / 重定向
 #      之前 —— jest 旗标的合法位置）；npm test 形态追加段尾、经 npm 的 `--` 透传
@@ -3670,12 +3685,33 @@ _NPM_RUN_WORDS = frozenset({"run", "run-script"})
 _NPM_SCRIPT_JEST = "test"
 _JEST_WORKERS_FLAGS = ("--max-workers", "--maxWorkers")
 _JEST_SHORT_WORKERS_FLAG_RE = re.compile(r"-w(?:=.*|[\d.]+%?)?")
+# jest 的串行旗标（task_1798621833094_88）：jest-cli 29.7 args.js 里 runInBand 的
+# alias 是 `i`，长形只有驼峰 `--runInBand`（yargs 默认 camel-case-expansion ⇒
+# `--run-in-band` 也被展开成同一个键）。两者与 --maxWorkers **互斥**。
+_JEST_RUN_IN_BAND_FLAGS = ("--runInBand", "--run-in-band")
+_JEST_SHORT_RUN_IN_BAND_FLAG = "-i"
 
 
 def _segment_has_jest_workers_flag(texts) -> bool:
     """段内是否已带 `--max-workers` / `--maxWorkers`（单独一词或 `=值` 形态）。"""
     for text in texts:
         for flag in _JEST_WORKERS_FLAGS:
+            if text == flag or text.startswith(flag + "="):
+                return True
+    return False
+
+
+def _segment_has_run_in_band(texts) -> bool:
+    """段内是否已带 jest 的串行旗标 `--runInBand` / `--run-in-band`（单独一词或 `=值`）。
+
+    jest 29.7 实测（node_modules/jest-cli/build/args.js 的 check()）：`--runInBand` 与
+    `--maxWorkers` **互斥** —— 两者同时给出 ⇒ jest 未启动即抛
+    "Both --runInBand and --maxWorkers were specified, only one is allowed." 并退出。
+    事故形态（task_1798616313701_50）：验收命令 `npx jest --runInBand …` 被削峰再注入
+    `--max-workers=2` ⇒ jest 起不来（削峰把命令改死了）。
+    """
+    for text in texts:
+        for flag in _JEST_RUN_IN_BAND_FLAGS:
             if text == flag or text.startswith(flag + "="):
                 return True
     return False
@@ -3692,6 +3728,11 @@ def _find_segment_jest_injection(spans: list[tuple[str, str, int, int]]) -> tupl
         return None
     if _segment_has_jest_workers_flag(text for text, _end in words):
         return None
+    # 串行旗标与 workers 旗标互斥（jest 29.7 args.js check()：两者同时给出 ⇒ jest 未启动
+    # 即退出）⇒ 段内已带 --runInBand 时**不注入任何** workers 旗标（长形两种 + `-i` 短形
+    # 之外的形态），原命令与参数顺序逐字保持。
+    if _segment_has_run_in_band(text for text, _end in words):
+        return None
 
     def _jest_form(position: int, end: int) -> tuple[bool, int] | None:
         # jest 可执行名之后的 `-w` 是 --maxWorkers 短形（jest 29.7 实测 yargs 同键先出现者
@@ -3699,6 +3740,11 @@ def _find_segment_jest_injection(spans: list[tuple[str, str, int, int]]) -> tupl
         # （`-w 4` / `-w4` / `-w=4` / `-w50%`）；只看 jest 之后的：npx 自己的旗标在
         # jest 之前，与 jest 无关。
         if any(_JEST_SHORT_WORKERS_FLAG_RE.fullmatch(later_text)
+               for later_text, _later_end in words[position + 1:]):
+            return None
+        # `-i` 是 jest 的 --runInBand 短形（jest-cli 29.7 args.js：runInBand.alias='i'）
+        # ⇒ 与 --maxWorkers 互斥，同样不注入。只看 jest 可执行名之后的。
+        if any(later_text == _JEST_SHORT_RUN_IN_BAND_FLAG
                for later_text, _later_end in words[position + 1:]):
             return None
         return False, end
@@ -3732,9 +3778,20 @@ def _find_segment_jest_injection(spans: list[tuple[str, str, int, int]]) -> tupl
         if text != _NPM_SCRIPT_JEST:
             return None
         # `npm test` / `npm run test`：段内已有 `--` ⇒ 紧跟其后；否则追加段尾。
+        # `--` 之后的参数是透传给 jest 的 ⇒ 其中的 `-i`（jest 的 --runInBand 短形）
+        # 同样与 --maxWorkers 互斥 ⇒ 不注入；`--` 之前的 `-i` 是 npm 自己的旗标，不认。
+        double_dash_end = None
+        seen_double_dash = False
         for later_text, later_end in words[position + 1:]:
             if later_text == "--":
-                return False, later_end
+                if double_dash_end is None:
+                    double_dash_end = later_end
+                seen_double_dash = True
+                continue
+            if seen_double_dash and later_text == _JEST_SHORT_RUN_IN_BAND_FLAG:
+                return None
+        if double_dash_end is not None:
+            return False, double_dash_end
         return True, words[-1][1]
     return None
 
@@ -5688,6 +5745,7 @@ def main(argv: list[str] | None = None) -> int:
     # 文本在**构造末尾**过一遍 —— jest 词形（npx jest / 直接 jest / npm test / npm run test）
     # 未带 --max-workers / --maxWorkers ⇒ 注入 --max-workers=JEST_MAX_WORKERS_INJECT；
     # 已有原样尊重、非 jest 词形零改动、注入发生 ⇒ stderr 每条一行（不静默）。只动这一层：
+    # 已带 --runInBand 的（jest 串行旗标，与 --maxWorkers 互斥）⇒ 不注入任何 workers 旗标。
     # 上面所有本地预检（合同一致性 / 编译配置面 / 输出副作用 …）读的仍是原始命令，
     # 合同语义 / 预检门禁 / 退出码零改动；--extra-verify-glob 追加进来的命令同样过削峰。
     throttled_commands, jest_injections = throttle_jest_max_workers(args["verificationCommands"])
