@@ -18,7 +18,9 @@
 import {
   DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
   DELIVERY_HEAD_TIP_REGUIDE,
+  isRebasedChainEquivalent,
   judgeDeliveryHeadTip,
+  type DeliveryChainCommitFact,
   type DeliveryHeadTipFacts,
 } from '@stratix-rts/task-engine';
 
@@ -98,5 +100,102 @@ describe('登记头 ↔ 分支 tip 一致性判定（@since task_1798616313701_5
       'reports/weak-model/task_1798598851410_1.md',
       'evidence/L0.json',
     ]);
+  });
+});
+
+/**
+ * **rebase 重写链的窄豁免**（@since task_1798621012056_77 · R3）—— 纯判定层的判据单测。
+ *
+ * why 单列一份：本件是**纯函数**（零 IO / 零 git）—— 「同一份交付经 rebase 重写」这件事
+ *   在纯件里只剩两条事实：**两侧提交枚数相等** + **逐提交 patch-id 全等**。
+ *
+ * 钉住六件事：
+ *   1. **patch 等价 ⇒ 豁免**：枚数相等 + 逐提交 patch-id 全等 ⇒ equivalent=true ⇒ 闸**不阻断**；
+ *   2. **tip 侧多一枚未复核提交 ⇒ 不豁免**（枚数不等）；
+ *   3. **链中多一枚未复核提交 ⇒ 不豁免**（枚数不等）；
+ *   4. **改动内容不同 ⇒ 不豁免**（patch-id 不等；**不得**按 changed-files / 树相同放宽）；
+ *   5. **拿不到 patch-id ⇒ 不豁免**（空改动提交 / 探针判不了 ⇒ 证不了 ⇒ 不猜）；
+ *   6. **没有可对照的登记交付 ⇒ 不豁免**（登记链为空 / 事实缺席）。
+ *
+ * 禁止事项：本件零 IO —— 测试不打桩 git，也不碰任何仓库（真 git 事实由 gateway 侧套件验）。
+ */
+describe('rebase 重写链的窄豁免 · 纯判定（@since task_1798621012056_77 · R3）', () => {
+  /** 一条链的逐提交事实（patch-id 全给 ⇒ 证得了）。 */
+  function chain(patchIds: readonly (string | null)[]): readonly DeliveryChainCommitFact[] {
+    return patchIds.map((patchId, index) => ({ commit: `c${index}`, patchId }));
+  }
+
+  it('① patch 等价（枚数相等 + 逐提交 patch-id 全等）⇒ equivalent=true ⇒ 闸不阻断', () => {
+    const rebased = {
+      registered: chain(['p1', 'p2']),
+      tip: chain(['p1', 'p2']),
+    };
+    expect(isRebasedChainEquivalent(rebased)).toBe(true);
+    const verdict = judgeDeliveryHeadTip(facts({ rebasedChain: rebased }));
+    expect(verdict.kind).toBe('diverged');
+    expect(verdict.blocking).toBe(false);
+    expect(verdict.rebasedChain).toEqual({
+      equivalent: true,
+      registeredCommitCount: 2,
+      tipCommitCount: 2,
+    });
+    expect(verdict.why).toContain('patch');
+  });
+
+  it('② tip 侧多一枚未复核提交 ⇒ equivalent=false ⇒ 仍阻断', () => {
+    const rebased = {
+      registered: chain(['p1']),
+      tip: chain(['p1', 'p2']),
+    };
+    expect(isRebasedChainEquivalent(rebased)).toBe(false);
+    const verdict = judgeDeliveryHeadTip(facts({ rebasedChain: rebased }));
+    expect(verdict.blocking).toBe(true);
+    expect(verdict.rebasedChain).toEqual({
+      equivalent: false,
+      registeredCommitCount: 1,
+      tipCommitCount: 2,
+    });
+  });
+
+  it('③ 链中多一枚未复核提交（登记 2 枚 / tip 3 枚）⇒ equivalent=false ⇒ 仍阻断', () => {
+    const rebased = {
+      registered: chain(['p1', 'p2']),
+      tip: chain(['p1', 'x', 'p2']),
+    };
+    expect(isRebasedChainEquivalent(rebased)).toBe(false);
+    expect(judgeDeliveryHeadTip(facts({ rebasedChain: rebased })).blocking).toBe(true);
+  });
+
+  it('④ 改动内容不同（patch-id 不等）⇒ equivalent=false ⇒ 仍阻断（不得按 changed-files / 树相同放宽）', () => {
+    const rebased = {
+      registered: chain(['p1']),
+      tip: chain(['p9']),
+    };
+    expect(isRebasedChainEquivalent(rebased)).toBe(false);
+    const verdict = judgeDeliveryHeadTip(facts({
+      changedFiles: ['src/core/foo.ts'],
+      rebasedChain: rebased,
+    }));
+    expect(verdict.blocking).toBe(true);
+    expect(verdict.changedFiles).toEqual(['src/core/foo.ts']);
+  });
+
+  it('⑤ 拿不到 patch-id（空改动提交 / 探针判不了）⇒ equivalent=false ⇒ 不豁免（证不了 ⇒ 不猜）', () => {
+    expect(isRebasedChainEquivalent({ registered: chain([null]), tip: chain([null]) })).toBe(false);
+    expect(isRebasedChainEquivalent({ registered: chain(['p1']), tip: chain([null]) })).toBe(false);
+    expect(judgeDeliveryHeadTip(facts({
+      rebasedChain: { registered: chain([null]), tip: chain([null]) },
+    })).blocking).toBe(true);
+  });
+
+  it('⑥ 没有可对照的登记交付 / 事实缺席 ⇒ 不豁免（既有形态不变）', () => {
+    expect(isRebasedChainEquivalent({ registered: chain([]), tip: chain([]) })).toBe(false);
+    expect(isRebasedChainEquivalent(null)).toBe(false);
+    expect(isRebasedChainEquivalent(undefined)).toBe(false);
+    // 事实缺席（探针判不了 / 没问）⇒ 落 diverged + 阻断（既有「分叉默认阻断」形态不变）。
+    const verdict = judgeDeliveryHeadTip(facts({ rebasedChain: null }));
+    expect(verdict.kind).toBe('diverged');
+    expect(verdict.blocking).toBe(true);
+    expect(verdict.rebasedChain).toBeNull();
   });
 });

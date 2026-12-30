@@ -288,6 +288,11 @@ function makeMergeHost(options: {
     taskResults: {
       get: async (taskId: string) => (taskId === options.envelope.taskId ? options.envelope : null),
     } as unknown as McpHost['taskResults'],
+    // 登记头 ↔ 分支 tip 一致性只读探针（@since task_1798621012056_77 · R3）—— 挂上**真实**落盘侧
+    //   探针（组合根的生产接线就是这个形状）⇒ dry_run 预检与真合并**同一把尺子**真跑一遍，
+    //   不打桩 git：rebase 重写链的窄豁免（逐提交 patch 等价 ⇒ 不引入新内容）由此生效。
+    deliveryHeadTip: (input: { branch: string; baseCommit: string; headCommit: string | null }) =>
+      mergeNode.checkHeadTip(input),
     // 网关侧血统探针：信封里的 head 是 rebase 前的旧 sha ⇒ 判「不在血统上」⇒ 豁免重 settle 不动相位。
     deliveryLineage: () => false,
     // 关单命令口：豁免重 settle 判不了 ⇒ 走不到这里；真被调到就是意外（用例里断言它没被调）。
@@ -384,6 +389,80 @@ describe('交付血统 · rebase 重写链的证据覆盖回写（mission_179812
       expect(git(fixture.root, ['rev-parse', `${mergeCommit}^2`])).toBe(fixture.rebasedTip);
 
       // 覆盖回写：关单那一刻探针问的是**新末端**，不是旧 sha。
+      h.probedCommits.length = 0;
+      expect(h.missionManager.completeMission(MISSION_ID)?.phase).toBe('done');
+      expect(h.store.getState().missions[0]?.phase).toBe('done');
+      expect(h.probedCommits).toContain(fixture.rebasedTip);
+      expect(h.probedCommits).not.toContain(fixture.preRebaseCommit);
+
+      rmSync(dataDir, { recursive: true, force: true });
+    } finally {
+      h.stop();
+      rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('⑥ patch 等价正例（R3 · @since task_1798621012056_77）：dry_run 不拒 ⇒ 真并回 ⇒ 血统证据覆盖回写 rebasedTip ⇒ 关单通过', async () => {
+    // 正例的完整链路：**同一份交付经 rebase 重写**（登记头 = rebase 前 sha，分支 tip = rebase 后
+    //   sha，逐提交 patch 等价）⇒ 并回**不引入新内容** ⇒ 登记头一致性闸**不拒**（dry_run 与真合并
+    //   同一把尺子）⇒ 并回成功 ⇒ 血统证据按**实际并入的末端提交**（rebasedTip）覆盖回写 ⇒ 关单通过。
+    const fixture = makeRebaseFixture();
+    const h = makeHarness({
+      settledHeadCommit: fixture.preRebaseCommit,
+      probeByCommit: { [fixture.rebasedTip]: 'ancestor' },
+      changes: ['src/core/foo.ts'],
+      cwd: fixture.root,
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+      // 并回前：台账里那条 rebase 前的 commit ⇒ 关单被拒（复演真机误拒）。
+      expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
+
+      const dataDir = mkdtempSync(path.join(tmpdir(), 'stratix-lineage-writeback-audit-'));
+      const envelope = completedEnvelope({
+        taskId: task.id,
+        branch: BRANCH,
+        baseCommit: fixture.baseCommit,
+        headCommit: fixture.preRebaseCommit,
+      });
+      const host = makeMergeHost({ envelope, repoRoot: fixture.root, store: h.store, dataDir });
+      const headBefore = git(fixture.root, ['rev-parse', 'HEAD']);
+      // ① dry_run 预检：**不拒** —— 登记头 ≠ tip（分叉事实照旧如实透出），但窄豁免成立
+      //   （逐提交 patch 等价、tip 侧无额外提交）⇒ 并回不引入新内容 ⇒ 不阻断。
+      const dry = (await deliveryMergeTool.handler(
+        { task_id: task.id, driver: DRIVER, dry_run: true },
+        host,
+      )).structuredContent as {
+        ok: boolean;
+        data?: {
+          mergeable?: boolean;
+          checks?: readonly { check: string; ok: boolean }[];
+          head_tip?: { status?: string; blocking?: boolean; rebased_chain?: { equivalent?: boolean } | null };
+        };
+      };
+      expect(dry.ok).toBe(true);
+      expect(dry.data?.mergeable).toBe(true);
+      expect(dry.data?.checks).toEqual(expect.arrayContaining([
+        expect.objectContaining({ check: 'head_tip_consistency', ok: true }),
+      ]));
+      expect(dry.data?.head_tip).toEqual(expect.objectContaining({
+        status: 'diverged',
+        blocking: false,
+        rebased_chain: expect.objectContaining({ equivalent: true }),
+      }));
+      // dry_run 零 git 动作：并回还没发生（master 还停在 rebase 前的那笔 upstream 上）。
+      expect(git(fixture.root, ['rev-parse', 'HEAD'])).toBe(headBefore);
+
+      // ② 真合并：不拒、并得上 —— 并回的正是 **rebase 后的重写链**（合并提交的第二父 = rebasedTip）。
+      const result = await deliveryMergeTool.handler({ task_id: task.id, driver: DRIVER }, host);
+      const receipt = result.structuredContent as { ok: boolean; data?: { status?: string; merge_commit?: string | null } };
+      expect(receipt.ok).toBe(true);
+      expect(receipt.data?.status).toBe('merged');
+      const mergeCommit = receipt.data?.merge_commit ?? '';
+      expect(git(fixture.root, ['rev-parse', `${mergeCommit}^2`])).toBe(fixture.rebasedTip);
+
+      // ③ 血统证据**覆盖回写**：关单那一刻探针问的是**新末端**（rebasedTip），不是旧 sha。
       h.probedCommits.length = 0;
       expect(h.missionManager.completeMission(MISSION_ID)?.phase).toBe('done');
       expect(h.store.getState().missions[0]?.phase).toBe('done');

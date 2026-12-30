@@ -466,6 +466,157 @@ describe('登记头 ↔ 分支 tip 一致性闸 · 已并回形态（R2 · task_
   });
 });
 
+/* ══════════════ rebase 重写链的窄豁免（R3 · task_1798621012056_77） ══════════════ */
+
+const HEAD_TIP_R3_BRANCH = 'autopilot/task_rebase';
+
+interface RebaseChainRepoFixture {
+  readonly dir: string;
+  /** 信封里的原始分叉点（workspace.baseCommit）。 */
+  readonly base: string;
+  /** rebase **前**的登记头（worker 登记的那份 sha）。 */
+  readonly registeredHead: string;
+  /** rebase **后**的重写链末端（= 分支 tip）。 */
+  readonly rebasedTip: string;
+  /** 并回落点当前 HEAD（master 前进到的那一笔）。 */
+  readonly head: string;
+}
+
+/**
+ * **真 rebase** 的重写现场（真临时 git 仓，不是 plumbing 造的假形状）：
+ *   master(A · README.md) → 交付分支(W · src/core/foo.ts ← 登记头)
+ *     → master 前进(U · README.md) → 交付分支 **rebase 到 master**（W' 重写链）
+ * ⇒ 登记头 = W、分支 tip = W'：**同一份改动**（逐提交 patch-id 相同）、sha 不同。
+ *
+ * `extraCommit=true` 时在重写链**末端**再追一笔**没复核过**的提交（实证 task_1798598851410_1
+ *   的形状）⇒ tip 侧多出一枚没复核过的提交 ⇒ 窄豁免**不成立** ⇒ 照旧拒。
+ *
+ * why 用真 rebase：重写链的 patch 等价性只有真 git 的 diff 才证得出来（plumbing 造的提交
+ *   未必落在重写链的语义里）。
+ */
+function makeRebaseChainRepo(options: { readonly extraCommit?: boolean } = {}): RebaseChainRepoFixture {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-merge-headtip-r3-'));
+  git(dir, ['init', '-q', '-b', 'master']);
+  git(dir, ['config', 'user.email', 'stratix@example.invalid']);
+  git(dir, ['config', 'user.name', 'Stratix Test']);
+  fs.writeFileSync(path.join(dir, 'README.md'), 'base\n', 'utf8');
+  git(dir, ['add', 'README.md']);
+  git(dir, ['commit', '-q', '-m', 'base']);
+  const base = git(dir, ['rev-parse', 'HEAD']);
+  // 交付分支：一条提交 W（= 登记头）。
+  git(dir, ['checkout', '-q', '-b', HEAD_TIP_R3_BRANCH]);
+  fs.mkdirSync(path.join(dir, 'src', 'core'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src', 'core', 'foo.ts'), 'export const FOO = 1;\n', 'utf8');
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '-q', '-m', 'W delivery']);
+  const registeredHead = git(dir, ['rev-parse', 'HEAD']);
+  // master 往前走一笔 ⇒ rebase 会重写交付链（sha 变、内容不变）。
+  git(dir, ['checkout', '-q', 'master']);
+  fs.writeFileSync(path.join(dir, 'README.md'), 'base + upstream\n', 'utf8');
+  git(dir, ['add', 'README.md']);
+  git(dir, ['commit', '-q', '-m', 'master advances']);
+  git(dir, ['checkout', '-q', HEAD_TIP_R3_BRANCH]);
+  git(dir, ['rebase', 'master']);
+  let rebasedTip = git(dir, ['rev-parse', 'HEAD']);
+  if (options.extraCommit === true) {
+    // 重写链末端**再追一笔**没复核过的提交。
+    fs.writeFileSync(path.join(dir, 'report.md'), 'unreviewed\n', 'utf8');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-q', '-m', 'extra unreviewed']);
+    rebasedTip = git(dir, ['rev-parse', 'HEAD']);
+  }
+  git(dir, ['checkout', '-q', 'master']);
+  const head = git(dir, ['rev-parse', 'HEAD']);
+  return { dir, base, registeredHead, rebasedTip, head };
+}
+
+describe('登记头 ↔ 分支 tip 一致性闸 · rebase 重写链（R3 · task_1798621012056_77）', () => {
+  const dirs: string[] = [];
+  const makeFixture = (options: { readonly extraCommit?: boolean } = {}): RebaseChainRepoFixture => {
+    const fixture = makeRebaseChainRepo(options);
+    dirs.push(fixture.dir);
+    return fixture;
+  };
+
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('① patch 等价正例（真 rebase）：diverged 但**不阻断**（逐提交 patch 等价、tip 侧无额外提交）', () => {
+    const fx = makeFixture();
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const verdict = node.checkHeadTip({
+      branch: HEAD_TIP_R3_BRANCH,
+      baseCommit: fx.base,
+      headCommit: fx.registeredHead,
+    });
+    // 分叉事实照旧如实透出（登记头 ≠ tip）。
+    expect(verdict.kind).toBe('diverged');
+    expect(verdict.registeredHead).toBe(fx.registeredHead);
+    expect(verdict.branchTip).toBe(fx.rebasedTip);
+    // 但**不阻断**：并回不引入新内容。
+    expect(verdict.blocking).toBe(false);
+    expect(verdict.rebasedChain).toEqual({
+      equivalent: true,
+      registeredCommitCount: 1,
+      tipCommitCount: 1,
+    });
+  });
+
+  test('② patch 等价正例：真合并**不拒**、并得上（并回的正是重写链末端）', async () => {
+    const fx = makeFixture();
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const receipt = await node.merge({
+      branch: HEAD_TIP_R3_BRANCH,
+      baseCommit: fx.base,
+      headCommit: fx.registeredHead,
+    });
+    expect(receipt.outcome).toBe('merged');
+    expect(receipt.mergeCommit).toBe(git(fx.dir, ['rev-parse', 'HEAD']));
+    expect(receipt.errorCode).toBeUndefined();
+    // 并回的是**重写后的链**（合并提交的第二父 = rebasedTip）⇒ 台账 / 血统证据能对上实物。
+    expect(git(fx.dir, ['rev-parse', `${receipt.mergeCommit ?? ''}^2`])).toBe(fx.rebasedTip);
+  });
+
+  test('③ tip 端多一枚未复核提交 ⇒ 窄豁免**不成立** ⇒ 照旧拒，零 git 副作用', async () => {
+    const fx = makeFixture({ extraCommit: true });
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const verdict = node.checkHeadTip({
+      branch: HEAD_TIP_R3_BRANCH,
+      baseCommit: fx.base,
+      headCommit: fx.registeredHead,
+    });
+    expect(verdict.kind).toBe('diverged');
+    expect(verdict.blocking).toBe(true);
+    expect(verdict.rebasedChain).toEqual({
+      equivalent: false,
+      registeredCommitCount: 1,
+      tipCommitCount: 2,
+    });
+
+    const commitsBefore = commitCount(fx.dir);
+    const refsBefore = git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+    const receipt = await node.merge({
+      branch: HEAD_TIP_R3_BRANCH,
+      baseCommit: fx.base,
+      headCommit: fx.registeredHead,
+    });
+    expect(receipt.outcome).toBe('failed');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.errorCode).toBe(DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE);
+    expect(receipt.detail).toContain(fx.registeredHead);
+    expect(receipt.detail).toContain(fx.rebasedTip);
+    // 零副作用：不产提交、不改引用、HEAD 不动、工作树干净、不 stash。
+    expect(commitCount(fx.dir)).toBe(commitsBefore);
+    expect(git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(refsBefore);
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(fx.head);
+    expect(git(fx.dir, ['status', '--porcelain'])).toBe('');
+    expect(git(fx.dir, ['stash', 'list'])).toBe('');
+  });
+});
+
 describe('delivery_merge 两处守卫 + 同树幂等（task_1797523891956_9）', () => {
   const dirs: string[] = [];
   const makeFixture = (): RepoFixture => {

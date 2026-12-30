@@ -1041,3 +1041,367 @@ describe('stratix_delivery_merge · 登记头 ↔ 分支 tip 一致性闸（@sin
     expect(git(fx.dir, ['stash', 'list'])).toBe('');
   });
 });
+
+/**
+ * 交付并回 · **rebase 重写链的窄豁免**（@since task_1798621012056_77 · R3）——
+ *   「同一份交付经 rebase 重写」**不是**「多了一份没复核过的提交」：登记头（rebase 前的 sha）
+ *   与分支 tip（rebase 后的 sha）**逐提交 patch 等价** ⇒ 并回不引入新内容 ⇒ 放行。
+ *
+ * why 需要这道豁免（父会话收割的常规流程）：「worker 分支先 rebase 到最新 master，再
+ *   `stratix_delivery_merge` 并回」⇒ 并回 master 的是**重写后的链**，而台账 / 复核证据记的
+ *   仍是 **rebase 前**的 sha ⇒ R1 那道闸把「同一条交付的重写链」当成「未复核的额外提交」而阻断
+ *   （实证形状见 task_1798598851410_1）。
+ *
+ * 钉住四件事：
+ *   1. **patch 等价正例**（真临时仓 + 真 rebase）：dry_run **不拒**（mergeable=true /
+ *      head_tip_consistency ok=true / rebased_chain.equivalent=true）+ 真合并**并得上**
+ *      （并回的正是重写链的末端：合并提交的第二父 = rebasedTip）；
+ *   2. **tip 端多一枚未复核提交** ⇒ 仍 `delivery_head_tip_diverged`，真合并**零副作用**；
+ *   3. **重写链中间多一枚未复核提交** ⇒ 同上（两侧枚数不等 ⇒ 证不了等价 ⇒ 不豁免）；
+ *   4. **不得按 changed-files / 树相同放宽**：改动文件清单相同、内容不同 ⇒ 仍拒。
+ *
+ * 夹具纪律：不打桩 git —— 判据真跑一遍（临时 git 仓 + 真 rebase + 真实的落盘侧 node）；
+ *   临时仓用完即删。
+ */
+describe('stratix_delivery_merge · rebase 重写链的窄豁免（R3 · @since task_1798621012056_77）', () => {
+  const REBASE_BRANCH = 'stratix/task_rebase_chain';
+
+  interface RebaseChainFixture {
+    readonly dir: string;
+    /** master 的基点（信封 baseCommit）。 */
+    readonly base: string;
+    /** master 前进的那笔（rebase 的落点）。 */
+    readonly upstream: string;
+    /** rebase **前**的登记头（worker 登记的那份 sha）。 */
+    readonly registeredHead: string;
+    /** rebase **后**的重写链末端（= 分支 tip）。 */
+    readonly rebasedTip: string;
+  }
+
+  function git(cwd: string, args: readonly string[]): string {
+    return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+  }
+
+  /** 裸仓初始化（master + 一份 README）；交付链由各夹具自己长。 */
+  function initRepo(prefix: string): { dir: string; base: string } {
+    const dir = mkdtempSync(path.join(tmpdir(), prefix));
+    CREATED_TMP_DIRS.push(dir);
+    git(dir, ['init', '-q', '-b', 'master']);
+    git(dir, ['config', 'user.email', 'stratix@example.invalid']);
+    git(dir, ['config', 'user.name', 'Stratix Test']);
+    writeFileSync(path.join(dir, 'README.md'), 'base\n', 'utf8');
+    git(dir, ['add', 'README.md']);
+    git(dir, ['commit', '-q', '-m', 'base']);
+    return { dir, base: git(dir, ['rev-parse', 'HEAD']) };
+  }
+
+  /**
+   * 单提交交付链的重写现场（真 rebase）：
+   *   master(A) → 交付分支(W 交付) → master 前进(U) → 交付分支 **rebase 到 master**（W' 重写链）
+   * ⇒ 登记头 = W，分支 tip = W'（**同一份改动**，sha 不同）。
+   */
+  function makeRebaseChainFixture(): RebaseChainFixture {
+    const { dir, base } = initRepo('stratix-orchestration-rebase-');
+    git(dir, ['checkout', '-q', '-b', REBASE_BRANCH]);
+    mkdirSync(path.join(dir, 'src', 'core'), { recursive: true });
+    writeFileSync(path.join(dir, 'src', 'core', 'foo.ts'), 'export const FOO = 1;\n', 'utf8');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-q', '-m', 'W delivery']);
+    const registeredHead = git(dir, ['rev-parse', 'HEAD']);
+    git(dir, ['checkout', '-q', 'master']);
+    writeFileSync(path.join(dir, 'README.md'), 'base + upstream\n', 'utf8');
+    git(dir, ['add', 'README.md']);
+    git(dir, ['commit', '-q', '-m', 'master advances']);
+    const upstream = git(dir, ['rev-parse', 'HEAD']);
+    git(dir, ['checkout', '-q', REBASE_BRANCH]);
+    git(dir, ['rebase', 'master']);
+    const rebasedTip = git(dir, ['rev-parse', 'HEAD']);
+    git(dir, ['checkout', '-q', 'master']);
+    return { dir, base, upstream, registeredHead, rebasedTip };
+  }
+
+  /**
+   * **两提交**交付链 + 重写链**中间**多一枚未复核提交（最阴的形态：多出来的那枚不在链的末端）。
+   *   登记链 = [W1, W2]（2 枚）；tip 链 = [W1', X, W2'']（3 枚）⇒ 枚数不等 ⇒ 证不了等价 ⇒ 拒。
+   * X 与 W2'' 用 plumbing 造（临时索引 + commit-tree）：X 落在 W1' 之上、W2'' 落在 X 之上，
+   * **W2'' 的 patch 与 W2' 的 patch 相同**（同一份 bar.ts 改动）—— 只多出 X 这一枚没复核过的提交。
+   */
+  function makeMiddleExtraFixture(): RebaseChainFixture {
+    const { dir, base } = initRepo('stratix-orchestration-rebase-mid-');
+    git(dir, ['checkout', '-q', '-b', REBASE_BRANCH]);
+    mkdirSync(path.join(dir, 'src', 'core'), { recursive: true });
+    writeFileSync(path.join(dir, 'src', 'core', 'foo.ts'), 'export const FOO = 1;\n', 'utf8');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-q', '-m', 'W1 foo']);
+    writeFileSync(path.join(dir, 'src', 'core', 'bar.ts'), 'export const BAR = 2;\n', 'utf8');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-q', '-m', 'W2 bar']);
+    const registeredHead = git(dir, ['rev-parse', 'HEAD']);
+    git(dir, ['checkout', '-q', 'master']);
+    writeFileSync(path.join(dir, 'README.md'), 'base + upstream\n', 'utf8');
+    git(dir, ['add', 'README.md']);
+    git(dir, ['commit', '-q', '-m', 'master advances']);
+    const upstream = git(dir, ['rev-parse', 'HEAD']);
+    git(dir, ['checkout', '-q', REBASE_BRANCH]);
+    git(dir, ['rebase', 'master']);
+    const rebasedTip = git(dir, ['rev-parse', 'HEAD']);
+    const rebasedFirst = git(dir, ['rev-parse', 'HEAD~1']);
+    git(dir, ['checkout', '-q', 'master']);
+    // plumbing：在 W1' 之上插一枚 X（extra.txt），再把 W2' 的那份改动重放到 X 之上。
+    const index = path.join(dir, '.git', 'rebase-extra-index');
+    const withIndex = (args: readonly string[]): string =>
+      execFileSync('git', [...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_INDEX_FILE: index },
+      }).trim();
+    const commitOn = (parent: string, file: string, content: string, message: string): string => {
+      const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+        cwd: dir,
+        encoding: 'utf8',
+        input: content,
+      }).trim();
+      withIndex(['read-tree', parent]);
+      withIndex(['update-index', '--add', '--cacheinfo', '100644', blob, file]);
+      const tree = withIndex(['write-tree']);
+      return execFileSync('git', ['commit-tree', tree, '-p', parent, '-m', message], {
+        cwd: dir,
+        encoding: 'utf8',
+      }).trim();
+    };
+    const extra = commitOn(rebasedFirst, 'extra.txt', 'extra unreviewed\n', 'X extra unreviewed');
+    const tip = commitOn(extra, 'src/core/bar.ts', 'export const BAR = 2;\n', "W2 replayed onto X");
+    git(dir, ['update-ref', `refs/heads/${REBASE_BRANCH}`, tip]);
+    rmSync(index, { force: true });
+    return { dir, base, upstream, registeredHead, rebasedTip: tip };
+  }
+
+  /** 「改动文件清单相同、内容不同」的现场（钉「不得按 changed-files / 树相同放宽」）。 */
+  function makeSameFilesDifferentContentFixture(): RebaseChainFixture {
+    const { dir, base } = initRepo('stratix-orchestration-rebase-samefile-');
+    const index = path.join(dir, '.git', 'rebase-samefile-index');
+    const withIndex = (args: readonly string[]): string =>
+      execFileSync('git', [...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_INDEX_FILE: index },
+      }).trim();
+    const commitOn = (parent: string, file: string, content: string, message: string): string => {
+      const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+        cwd: dir,
+        encoding: 'utf8',
+        input: content,
+      }).trim();
+      withIndex(['read-tree', parent]);
+      withIndex(['update-index', '--add', '--cacheinfo', '100644', blob, file]);
+      const tree = withIndex(['write-tree']);
+      return execFileSync('git', ['commit-tree', tree, '-p', parent, '-m', message], {
+        cwd: dir,
+        encoding: 'utf8',
+      }).trim();
+    };
+    // 登记头与 tip 各改**同一个文件**，内容不同 ⇒ 改动文件清单相同、树不同、patch 不同。
+    const registeredHead = commitOn(base, 'src/core/foo.ts', 'export const FOO = 1;\n', 'W registered');
+    const tip = commitOn(base, 'src/core/foo.ts', 'export const FOO = 999;\n', "W' different content");
+    git(dir, ['update-ref', `refs/heads/${REBASE_BRANCH}`, tip]);
+    rmSync(index, { force: true });
+    return { dir, base, upstream: base, registeredHead, rebasedTip: tip };
+  }
+
+  /** 装配「登记头停在 rebase 前」的 completed 主路信封（G2 全绿 ⇒ 只可能被一致性闸拦）。 */
+  function rebaseEnvelope(fx: RebaseChainFixture, taskId: string): TaskResultEnvelope {
+    return withPassedG2(makeEnvelope({
+      taskId,
+      workspace: {
+        path: `/tmp/wsp/${taskId}`,
+        branch: REBASE_BRANCH,
+        baseCommit: fx.base,
+        headCommit: fx.registeredHead,
+        wipCommit: null,
+      },
+    } as Partial<TaskResultEnvelope>));
+  }
+
+  /**
+   * 宿主：**真实**落盘侧探针 + **真实**合并端口（不打桩 git —— 判据与动作都真跑一遍）。
+   * 合并端口接的是真 `node.merge` ⇒ 一旦闸没拦住，仓库会真的被合并（下面的零副作用断言会红）。
+   */
+  function makeRebaseHost(
+    fx: RebaseChainFixture,
+    taskId: string,
+  ): { host: McpHost; mergeCalls: jest.Mock } {
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const mergeCalls = jest.fn(async (input: { branch: string; baseCommit: string; headCommit?: string | null }) =>
+      node.merge({
+        branch: input.branch,
+        baseCommit: input.baseCommit,
+        headCommit: input.headCommit ?? null,
+      }));
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => rebaseEnvelope(fx, taskId),
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      deliveryHeadTip: (input) => node.checkHeadTip(input),
+      mergeDelivery: mergeCalls as unknown as McpHost['mergeDelivery'],
+    });
+    return { host, mergeCalls };
+  }
+
+  it('① patch 等价正例（真 rebase）：dry_run 不拒 + 真合并并得上（并回的正是重写链末端）', async () => {
+    const fx = makeRebaseChainFixture();
+    const { host, mergeCalls } = makeRebaseHost(fx, 'task_rebase_ok');
+    const headBefore = git(fx.dir, ['rev-parse', 'HEAD']);
+
+    // dry_run：**不拒**（mergeable=true / head_tip_consistency ok=true / blocking=false），
+    // 但分叉事实照旧如实透出（父会话看得见登记头与 tip 不一致）。
+    const dry = await callData(deliveryMergeTool, host, { task_id: 'task_rebase_ok', dry_run: true });
+    expect(dry.mergeable).toBe(true);
+    expect(dry.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ check: 'head_tip_consistency', ok: true }),
+    ]));
+    expect(dry.head_tip).toEqual(expect.objectContaining({
+      status: 'diverged',
+      registered_head: fx.registeredHead,
+      branch_tip: fx.rebasedTip,
+      blocking: false,
+      rebased_chain: { equivalent: true, registered_commit_count: 1, tip_commit_count: 1 },
+    }));
+    // dry_run 零 git 动作、零台账行。
+    expect(mergeCalls).not.toHaveBeenCalled();
+    expect(readJsonlIfExists(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME)).toHaveLength(0);
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(headBefore);
+
+    // 真合并：**不拒**、并得上 —— 并回的是重写链的末端（合并提交的第二父 = rebasedTip）。
+    const data = await callData(deliveryMergeTool, host, { task_id: 'task_rebase_ok' });
+    expect(data.status).toBe('merged');
+    const mergeCommit = String(data.merge_commit ?? '');
+    expect(mergeCommit.length).toBeGreaterThan(0);
+    expect(git(fx.dir, ['rev-parse', `${mergeCommit}^2`])).toBe(fx.rebasedTip);
+  });
+
+  it('② tip 端多一枚未复核提交 ⇒ 仍 delivery_head_tip_diverged（dry_run 报红 + 真合并零副作用）', async () => {
+    const fx = makeRebaseChainFixture();
+    // 重写链末端**再追一笔**没复核过的提交（实证 task_1798598851410_1 的形状）。
+    git(fx.dir, ['checkout', '-q', REBASE_BRANCH]);
+    writeFileSync(path.join(fx.dir, 'report.md'), 'unreviewed\n', 'utf8');
+    git(fx.dir, ['add', '-A']);
+    git(fx.dir, ['commit', '-q', '-m', 'extra unreviewed']);
+    const tip = git(fx.dir, ['rev-parse', 'HEAD']);
+    git(fx.dir, ['checkout', '-q', 'master']);
+    const { host, mergeCalls } = makeRebaseHost(fx, 'task_rebase_extra');
+    const headBefore = git(fx.dir, ['rev-parse', 'HEAD']);
+    const refsBefore = git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+    const commitsBefore = Number(git(fx.dir, ['rev-list', '--all', '--count']));
+
+    // dry_run：报红（分叉 + 阻断），且**如实透出**窄豁免没成立的事实。
+    const dry = await callData(deliveryMergeTool, host, { task_id: 'task_rebase_extra', dry_run: true });
+    expect(dry.mergeable).toBe(false);
+    expect(dry.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ check: 'head_tip_consistency', ok: false }),
+    ]));
+    expect(dry.head_tip).toEqual(expect.objectContaining({
+      status: 'diverged',
+      branch_tip: tip,
+      blocking: true,
+      rebased_chain: { equivalent: false, registered_commit_count: 1, tip_commit_count: 2 },
+    }));
+
+    // 真合并：动手前拒绝（illegal_transition + error_code）。
+    let caught: unknown = null;
+    try {
+      await deliveryMergeTool.handler({ task_id: 'task_rebase_extra' }, host);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(McpToolError);
+    const error = caught as McpToolError;
+    expect(error.code).toBe('illegal_transition');
+    expect(error.details).toEqual(expect.objectContaining({
+      error_code: DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
+      registered_head: fx.registeredHead,
+      branch_tip: tip,
+      rebased_chain: { equivalent: false, registered_commit_count: 1, tip_commit_count: 2 },
+    }));
+
+    // 零副作用：合并端口零调用、台账零行、HEAD / 引用 / 全仓提交数 / 工作树 / stash 一律不变。
+    expect(mergeCalls).not.toHaveBeenCalled();
+    expect(readJsonlIfExists(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME)).toHaveLength(0);
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(headBefore);
+    expect(git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(refsBefore);
+    expect(Number(git(fx.dir, ['rev-list', '--all', '--count']))).toBe(commitsBefore);
+    expect(git(fx.dir, ['status', '--porcelain'])).toBe('');
+    expect(git(fx.dir, ['stash', 'list'])).toBe('');
+  });
+
+  it('③ 重写链**中间**多一枚未复核提交 ⇒ 仍拒（枚数不等 ⇒ 证不了等价），真合并零副作用', async () => {
+    const fx = makeMiddleExtraFixture();
+    const { host, mergeCalls } = makeRebaseHost(fx, 'task_rebase_middle');
+    const headBefore = git(fx.dir, ['rev-parse', 'HEAD']);
+    const refsBefore = git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+    const commitsBefore = Number(git(fx.dir, ['rev-list', '--all', '--count']));
+
+    const dry = await callData(deliveryMergeTool, host, { task_id: 'task_rebase_middle', dry_run: true });
+    expect(dry.mergeable).toBe(false);
+    expect(dry.head_tip).toEqual(expect.objectContaining({
+      status: 'diverged',
+      branch_tip: fx.rebasedTip,
+      blocking: true,
+      rebased_chain: { equivalent: false, registered_commit_count: 2, tip_commit_count: 3 },
+    }));
+
+    let caught: unknown = null;
+    try {
+      await deliveryMergeTool.handler({ task_id: 'task_rebase_middle' }, host);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(McpToolError);
+    expect((caught as McpToolError).code).toBe('illegal_transition');
+    expect((caught as McpToolError).details).toEqual(expect.objectContaining({
+      error_code: DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
+      rebased_chain: { equivalent: false, registered_commit_count: 2, tip_commit_count: 3 },
+    }));
+
+    expect(mergeCalls).not.toHaveBeenCalled();
+    expect(readJsonlIfExists(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME)).toHaveLength(0);
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(headBefore);
+    expect(git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(refsBefore);
+    expect(Number(git(fx.dir, ['rev-list', '--all', '--count']))).toBe(commitsBefore);
+    expect(git(fx.dir, ['status', '--porcelain'])).toBe('');
+  });
+
+  it('④ 不得按 changed-files / 树相同放宽：改动文件清单相同但内容不同 ⇒ 仍拒，真合并零副作用', async () => {
+    const fx = makeSameFilesDifferentContentFixture();
+    const { host, mergeCalls } = makeRebaseHost(fx, 'task_rebase_samefile');
+    const headBefore = git(fx.dir, ['rev-parse', 'HEAD']);
+    const refsBefore = git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+
+    const dry = await callData(deliveryMergeTool, host, { task_id: 'task_rebase_samefile', dry_run: true });
+    expect(dry.mergeable).toBe(false);
+    expect(dry.head_tip).toEqual(expect.objectContaining({
+      status: 'diverged',
+      changed_files: ['src/core/foo.ts'],
+      blocking: true,
+      rebased_chain: { equivalent: false, registered_commit_count: 1, tip_commit_count: 1 },
+    }));
+
+    let caught: unknown = null;
+    try {
+      await deliveryMergeTool.handler({ task_id: 'task_rebase_samefile' }, host);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(McpToolError);
+    expect((caught as McpToolError).details).toEqual(expect.objectContaining({
+      error_code: DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
+    }));
+
+    expect(mergeCalls).not.toHaveBeenCalled();
+    expect(readJsonlIfExists(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME)).toHaveLength(0);
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(headBefore);
+    expect(git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(refsBefore);
+    expect(git(fx.dir, ['status', '--porcelain'])).toBe('');
+  });
+});
