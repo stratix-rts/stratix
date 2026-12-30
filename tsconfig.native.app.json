@@ -1,0 +1,17 @@
+{
+  // 与 tsconfig.app.json 相同的 include/exclude；ESNext+bundler 由公共 native 底座提供。
+  "extends": "./tsconfig.native.base.json",
+  "compilerOptions": {
+    "rootDir": "."
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.vue",
+    "vite.config.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/stratix-gateway/**/*.ts"
+  ]
+}
