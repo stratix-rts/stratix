@@ -50,6 +50,18 @@ import {
   deliveryMergeTool,
 } from '../orchestration';
 
+// 夹具临时目录登记处：mkdtemp 出来的**真实路径**登记在这里，afterEach 统一删。
+// 不删「字面前缀」—— mkdtemp 带随机后缀，rmSync('<前缀>-') 对不存在的路径静默成功，
+// 每跑一轮漏一棵（/tmp inode 危机主力，见 reports/weak-model/task_1798585993122_3.md）。
+const CREATED_TMP_DIRS: string[] = [];
+
+/** 建一棵临时目录并登记真实路径；用完由 afterEach 删。 */
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  CREATED_TMP_DIRS.push(dir);
+  return dir;
+}
+
 const INSTANCE = 'project-override';
 const DRIVER = 'xunji';
 const BASE_COMMIT = 'a'.repeat(40);
@@ -168,7 +180,7 @@ function setup(options: HostOptions): Setup {
     } as CharacterTask;
     store.setState((state) => ({ ...state, tasks: [...(state.tasks ?? []), task] }));
   }
-  const dataDir = mkdtempSync(path.join(tmpdir(), 'stratix-review-override-'));
+  const dataDir = makeTempDir('stratix-review-override-');
   const commands: Array<{ type: string; missionId?: string; note?: string }> = [];
   const mergeCalls = options.mergeCalls ?? [];
   const outcome = options.outcome ?? 'merged';
@@ -246,7 +258,9 @@ async function callRejected(
 const OVERRIDE_ARGS = { review_override: true, review_evidence: EVIDENCE } as const;
 
 afterEach(() => {
-  rmSync(path.join(tmpdir(), 'stratix-review-override-'), { recursive: true, force: true });
+  for (const dir of CREATED_TMP_DIRS.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('对照组：不给 override ⇒ verification_failed 交付照拒（行为逐字不变）', () => {

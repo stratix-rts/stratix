@@ -22,6 +22,18 @@ import type { DeliveryMergeReceipt } from '../../../service/delivery-merge-node'
 import type { McpHost } from '../../types';
 import { deliveryMergeTool } from '../orchestration';
 
+// 夹具临时目录登记处：mkdtemp 出来的**真实路径**登记在这里，afterEach 统一删。
+// 不删「字面前缀」—— mkdtemp 带随机后缀，rmSync('<前缀>-') 对不存在的路径静默成功，
+// 每跑一轮漏一棵（/tmp inode 危机主力，见 reports/weak-model/task_1798585993122_3.md）。
+const CREATED_TMP_DIRS: string[] = [];
+
+/** 建一棵临时目录并登记真实路径；用完由 afterEach 删。 */
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  CREATED_TMP_DIRS.push(dir);
+  return dir;
+}
+
 const INSTANCE = 'project-error-code';
 const DRIVER = 'xunji';
 const BASE_COMMIT = 'a'.repeat(40);
@@ -88,7 +100,7 @@ function setup(receipt: DeliveryMergeReceipt): Setup {
     output: '',
   } as CharacterTask;
   store.setState((state) => ({ ...state, tasks: [...(state.tasks ?? []), task] }));
-  const dataDir = mkdtempSync(path.join(tmpdir(), 'stratix-merge-error-code-'));
+  const dataDir = makeTempDir('stratix-merge-error-code-');
   const host = {
     getWorldState: () => store.getState(),
     drivers,
@@ -122,7 +134,9 @@ async function callRejected(host: McpHost): Promise<McpToolError> {
 }
 
 afterEach(() => {
-  rmSync(path.join(tmpdir(), 'stratix-merge-error-code-'), { recursive: true, force: true });
+  for (const dir of CREATED_TMP_DIRS.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('delivery_merge 失败回执的 error_code 透传', () => {
