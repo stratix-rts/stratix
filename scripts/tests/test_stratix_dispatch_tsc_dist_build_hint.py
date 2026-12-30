@@ -208,9 +208,10 @@ class AssignFlowTest(unittest.TestCase):
         self.assertEqual(code, 0)
         # 既有行为不变：编译配置面提示照打印。
         self.assertIn(COMPILE_HEADER, stderr)
-        # 本提示不追加：jest-only 命中不受影响。
+        # 本提示不追加：jest-only 命中不受影响。请求里的 --max-workers=2 来自 jest 削峰
+        # （task_1798589255167_17，注入在 jest 可执行名之后），不是本提示改写的。
         self.assertNotIn(HINT_HEADER, stderr)
-        self.assertEqual(args["verificationCommands"], ["npx jest"])
+        self.assertEqual(args["verificationCommands"], ["npx jest --max-workers=2"])
 
     def test_mixed_tsc_and_jest_chain_appends_build_hint(self):
         # tsc/typecheck 与 jest 都命中 ⇒ 追加（以实现的判据为准：逐条命令含

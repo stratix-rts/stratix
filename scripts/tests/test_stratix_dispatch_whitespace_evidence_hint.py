@@ -430,7 +430,9 @@ class AssignFlowTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(HINT_HEADER + "1 条）：", stderr)
         self.assertIn("含内置检查", stderr)
-        self.assertNotIn("验收命令「", stderr)
+        # 本提示没引用任何命令（引用形态是「…」含 git diff --check 词形）—— 不能用泛化的
+        # 「验收命令「」判：jest 削峰提示（task_1798589255167_17）同样以「验收命令「…」」引用命令。
+        self.assertNotIn("」含 git diff --check 词形", stderr)
         # warn-and-continue：assign 照发，请求体不被本提示改写。
         self.assertNotIn("whitespaceExemptPaths", args)
 
