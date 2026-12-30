@@ -42,7 +42,12 @@ import {
 import type { TaskResultService } from '../../../app/services/task-result';
 import { inInstanceScope } from '../../../core/project/entity-scope';
 import { DEFAULT_INSTANCE_ID } from '../../../core/types';
-import type { DeliveryReviewOverrideEvidence } from '../../service/delivery-merge-node';
+import {
+  DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
+  DELIVERY_HEAD_TIP_REGUIDE,
+  type DeliveryHeadTipVerdict,
+  type DeliveryReviewOverrideEvidence,
+} from '../../service/delivery-merge-node';
 import {
   countCodePoints,
   optionalBoolean,
@@ -530,6 +535,43 @@ function judgeGateEvidence(envelope: JsonRecord): { passed: boolean; why: string
   return { passed: false, why: '信封里没有 G2 门禁段（g2 缺失或未通过），也没有 exitCode=0 的验证证据' };
 }
 
+/**
+ * 并回资格门 · **登记头 ↔ 分支 tip 一致性闸**（@since task_1798616313701_50）—— **零副作用**。
+ *
+ * what：并回的那份东西必须**恰好**是复核 / 登记过的那份（信封 `workspace.headCommit` vs 并回落点里
+ *   交付分支 `refs/heads/<branch>` 的 tip）。分叉 ⇒ 拒（并回会把没复核过的提交带进主线）。
+ * why：实证 task_1798598851410_1（登记 head=0a334e6a、分支 tip=63e5abc2，tip 独含正式报告与
+ *   L0/L3 原始产物）—— 只看登记头的闸会**漏掉正式交付**（`git merge --no-ff <branch>` 并的是
+ *   **tip** = 没过复核 / 门禁 / 写范围审计的提交），而台账与复核证据记的却是登记头。
+ *
+ * 两入口**同尺**：dry_run 预检与真合并共用本闸拿到的**同一个** verdict（判定只有一份，在
+ *   @stratix-rts/task-engine；git 探测在 gateway 组合根 —— 工具层零 git 动作）。
+ * 判不了 ⇒ **不阻断**（端口缺席 / 探针崩了 / 分支引用不在并回落点 / 信封缺登记头）：
+ *   判不了 ≠ 判没了，既有形态不得改变。
+ */
+function judgeHeadTipGate(
+  host: McpHost,
+  envelope: JsonRecord,
+): { readonly passed: boolean; readonly verdict: DeliveryHeadTipVerdict | null } {
+  const probe = host.deliveryHeadTip;
+  if (!probe) return { passed: true, verdict: null };
+  const workspace = envelope.workspace as JsonRecord | null | undefined;
+  const branch = typeof workspace?.branch === 'string' && workspace.branch.length > 0 ? workspace.branch : null;
+  const baseCommit = typeof workspace?.baseCommit === 'string' && workspace.baseCommit.length > 0 ? workspace.baseCommit : null;
+  const headCommit = typeof workspace?.headCommit === 'string' && workspace.headCommit.length > 0 ? workspace.headCommit : null;
+  // 信封缺 branch / baseCommit ⇒ 交给既有的 workspace_formed 闸（形态不变），本闸不重复拒。
+  if (branch === null || baseCommit === null) return { passed: true, verdict: null };
+  let verdict: DeliveryHeadTipVerdict | null = null;
+  try {
+    verdict = probe({ branch, baseCommit, headCommit });
+  } catch {
+    // 探针崩了 ⇒ 判不了，不阻断（不猜、不误杀）。
+    return { passed: true, verdict: null };
+  }
+  if (!verdict) return { passed: true, verdict: null };
+  return { passed: verdict.blocking !== true, verdict };
+}
+
 async function recordMergeAudit(
   host: McpHost,
   line: DeliveryMergeAuditLine,
@@ -861,6 +903,35 @@ const serializedMerge = serializer(async (
       hint: '先让交付门禁过（typecheck / jest 有 exitCode=0 的证据），再回来并',
     });
   }
+  // 并回资格门 · **登记头 ↔ 分支 tip 一致性闸**（@since task_1798616313701_50）——
+  //   **在动手之前**问一次：并回的是不是登记过的那份（信封 workspace.headCommit vs 分支 tip）。
+  //   分叉 ⇒ 拒（**零 git 副作用、零台账行**：这里在任何 merge / 台账写入 / 任务·编组状态变化之前 ——
+  //   台账行、mission checkpoint、豁免重 settle 都还没发生）。**不自动采纳未过门的 tip** ——
+  //   处置权在人 / 父会话（重新包装 / 登记最终交付后再试）。
+  //   supersede 快速放行道**不走**这道门（显式裁决「不做真合并」，零 git 动作，形态不变）。
+  if (options.supersede !== true) {
+    const headTip = judgeHeadTipGate(host, envelope);
+    if (!headTip.passed && headTip.verdict !== null) {
+      const verdict = headTip.verdict;
+      throw new McpToolError(
+        'illegal_transition',
+        `任务 ${taskId} 的交付登记头与分支 tip 分叉 —— 不给并回（${verdict.why}）`,
+        {
+          hint: DELIVERY_HEAD_TIP_REGUIDE,
+          details: {
+            task_id: taskId,
+            branch,
+            base_commit: baseCommit,
+            registered_head: verdict.registeredHead,
+            branch_tip: verdict.branchTip,
+            unique_commit_count: verdict.uniqueCommitCount,
+            changed_files: verdict.changedFiles === null ? null : [...verdict.changedFiles],
+            error_code: DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
+          },
+        },
+      );
+    }
+  }
   // 审计 actor = **过鉴权的那个身份**（@since task_1797399499333_14）：入参给了 driver 就是它，
   //   没给就是端点缺省身份 —— 留痕要看出是谁并的，不能只记端点。
   const actor = driver;
@@ -1119,6 +1190,7 @@ export const deliveryMergeTool: ToolSpec = {
     '边界二（@since task_1797523891956_9）：HEAD 不在分支上（detached，发版部署后的项目根就是）⇒ 已并回的交付照回 already_merged 幂等（幂等判定零副作用，先问幂等再拒 @since task_1798154863587_1）；真未并回才拒收（不产没有引用指向的孤儿合并提交），死因写明回落根变量名 STRATIX_DELIVERY_MERGE_DEV_CHECKOUT 与修复线索。',
     '边界三 · docs 线交付（@since task_1798415991026_31）：交付分叉点（信封 base_commit）在 docs/product-atlas 血统上且不在 master 血统上 ⇒ 按文档线处置，**绝不并回 master**（文档线的整条分叉并进 master 就是落错仓）：配了 docs 检出（STRATIX_DOCS_PATH，缺省探主仓兄弟目录 stratix-docs）且其 HEAD 在 docs/product-atlas 上 ⇒ 在该检出里跑同一套守卫 + no-ff 合并，回执 scene 写实际合并根；没配 / 检出不在那条分支上 ⇒ 先问幂等（交付头已在 docs/product-atlas 血统上 ⇒ already_merged），真未并回才 illegal_transition，死因写明 STRATIX_DOCS_PATH 与人工并回指引。识别靠 git 事实（两条 merge-base 探针），判不了按普通交付落回既有路径。血统探针对照基线表（origin/master ∪ origin/docs/product-atlas）：文档线交付并回 + push 后判「已并回」（审计点名是哪条线），不再误报「不在 master 血统」。',
     '边界四 · 分支引用缺席窄门（@since task_1798577558521_1）：合并根里没有 refs/heads/<branch>（交付 worktree 是自含 git 仓，引用落在工作区自己的 git 目录里）时，合并前即拒 —— illegal_transition 的 details 带 error_code=branch_ref_not_in_merge_root + scene=合并根，死因含搬 ref 指引（先在合并根执行 git fetch \'<worktree目录>\' <branch> 把引用搬进来再重发本工具；worktree 被检出保护拒收时改走 pack-objects / bundle 出包入根 —— **只指引，工具不自动改任何引用**）。git 自身的通用合并失败不带 error_code 键（形状与引入前逐字一致）。',
+    '边界五 · 登记头↔分支 tip 一致性闸（@since task_1798616313701_50）：并回的那份东西必须**恰好**是复核 / 登记过的那份 —— 动手前在合并根解析交付分支 refs/heads/<branch> 的 tip，与信封 workspace.headCommit 比；**分叉即拒**（并回会把没复核过的提交带进主线：git merge --no-ff 并的是 **tip**，而台账与复核证据记的是登记头 —— 实证 task_1798598851410_1 登记 head=0a334e6a、分支 tip=63e5abc2，tip 独含正式报告与 L0/L3 原始产物）。拒绝在**任何 merge / 台账写入 / 任务·编组状态变化之前**发生（零 git 副作用、零台账行），details 带 error_code=delivery_head_tip_diverged + 两个完整 sha + tip 相对登记头的独有提交数 + 改动文件清单，指引重新包装 / 登记最终交付后再试（**不自动采纳未过门的 tip**）。dry_run 预检同一把尺子：分叉 ⇒ mergeable=false、checks 里 head_tip_consistency 打红、head_tip 段带同一组事实。head=tip / 分支引用不在合并根 / 已并回 / 缺登记头等既有形态逐字不变（判不了 ≠ 判没了，不阻断）。',
     '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计行的 actor 就是过鉴权的那个身份）；任务信封不在当前副本作用域（instance 对不上）按 task_not_found 拒收。',
     '错误：driver_not_active（当前端点不是活跃 driver）/ task_not_found（没有这条任务，或它不在当前副本作用域）/ illegal_transition（任务没跑完 / 门禁证据不足 / 信封缺 workspace / 合并失败 —— 现场保留）/ invalid_arguments（task_id 缺失）/ internal_error（本进程没有合并端口或任务结果读口 —— stdio 等宿主）。',
   ].join('\n'),
@@ -1230,6 +1302,9 @@ export const deliveryMergeTool: ToolSpec = {
           : probe(headCommit, baseCommit) === false
             ? 'off_baseline'
             : 'unknown';
+      // 登记头 ↔ 分支 tip 一致性闸（@since task_1798616313701_50）—— 与真合并**同一把尺子**
+      //   （同一个 verdict；判不了 ⇒ 不阻断，见 judgeHeadTipGate）。
+      const headTip = judgeHeadTipGate(host, record);
       const checks: readonly { readonly check: string; readonly ok: boolean; readonly why: string }[] = [
         {
           check: 'workspace_formed',
@@ -1245,6 +1320,11 @@ export const deliveryMergeTool: ToolSpec = {
             ? '无红的门禁证据（failed 档只拦红证据，没判 ≠ 判死）'
             : '门禁证据绿（G2 passed 且有 exitCode=0 的验证记录）'),
         },
+        {
+          check: 'head_tip_consistency',
+          ok: headTip.passed,
+          why: headTip.verdict?.why ?? '登记头 / 分支 tip 一致性探针缺席（判不了，不阻断）',
+        },
       ];
       const mergeable = checks.every((item) => item.ok);
       return toToolResult(ok({
@@ -1255,10 +1335,20 @@ export const deliveryMergeTool: ToolSpec = {
         gate_evidence: gate.passed ? 'green' : 'red',
         lineage_probe: lineage,
         workspace: { branch, base_commit: baseCommit, head_commit: headCommit },
+        head_tip: headTip.verdict === null ? null : {
+          status: headTip.verdict.kind,
+          branch: headTip.verdict.branch,
+          registered_head: headTip.verdict.registeredHead,
+          branch_tip: headTip.verdict.branchTip,
+          unique_commit_count: headTip.verdict.uniqueCommitCount,
+          changed_files: headTip.verdict.changedFiles === null ? null : [...headTip.verdict.changedFiles],
+          blocking: headTip.verdict.blocking,
+          why: headTip.verdict.why,
+        },
         checks,
         next: mergeable
           ? '预检通过：去掉 dry_run 再调一次即真正并回（git 动作在落盘侧，失败现场保留纪律不变）'
-          : '预检不通过：先过红的那道闸（workspace 段 / 门禁证据）再回来',
+          : '预检不通过：先过红的那道闸（workspace 段 / 门禁证据 / 登记头↔分支 tip 一致性）再回来',
       }));
     }
     // supersede 窄门（@since task_1798560169407_3）：统一分支，**completed / failed /

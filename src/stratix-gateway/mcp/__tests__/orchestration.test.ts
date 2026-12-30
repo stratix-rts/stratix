@@ -10,6 +10,7 @@
  *   2. 不在测试里另写「门禁过了没有」的规则 —— 判据只有工具里那一份（judgeGateEvidence）。
  */
 
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -24,6 +25,7 @@ import {
 } from '../tools/orchestration';
 import { McpToolError } from '../envelope';
 import type { TaskResultEnvelope } from '../../../app/services/task-result';
+import { createDeliveryMergeNode, DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE } from '../../service/delivery-merge-node';
 import type { DeliveryMergeReceipt } from '../../service/delivery-merge-node';
 import type { ReleaseDeployReceipt } from '../../service/release-deploy-node';
 import type { McpHost } from '../types';
@@ -89,6 +91,11 @@ function readJsonl(dataDir: string, fileName: string): JsonlRow[] {
     .split('\n')
     .filter((line) => line.trim().length > 0)
     .map((line) => JSON.parse(line) as JsonlRow);
+}
+
+/** 台账文件还没落盘时如实报「零行」（读不存在的文件 = 没有行，不是读失败）。 */
+function readJsonlIfExists(dataDir: string, fileName: string): JsonlRow[] {
+  return existsSync(path.join(dataDir, fileName)) ? readJsonl(dataDir, fileName) : [];
 }
 
 function makeHost(patch: Partial<McpHost> = {}): McpHost {
@@ -702,5 +709,239 @@ describe('stratix_escalate_report（§2.66 · 升级上报）', () => {
     await expect(
       escalateReportTool.handler({ event: 'x', level: 'boss' }, host),
     ).rejects.toMatchObject({ code: 'invalid_arguments' });
+  });
+});
+
+/**
+ * 交付**登记头 ↔ 分支 tip 一致性闸**的工具层套件（@since task_1798616313701_50）——
+ *   dry_run 预检与真合并**两个入口同尺**，且真拒绝**零副作用**。
+ *
+ * 钉住四件事：
+ *   1. **dry_run 报红**：mergeable=false、checks 里 head_tip_consistency 打红、head_tip 段带
+ *      两个完整 sha / 独有提交数 / 改动文件清单（实证 task_1798598851410_1 的形状）；
+ *   2. **真合并在动手前拒绝**：illegal_transition + details.error_code=delivery_head_tip_diverged，
+ *      带同一组事实与重新登记的修复指引；
+ *   3. **零副作用**：拒绝发生在任何 merge / 台账写入 / 任务·编组状态变化之前 ——
+ *      合并端口**零调用**、合并台账**零行**、分支 HEAD / 引用 / 工作树一律不变；
+ *   4. **两入口同尺**：dry_run 的 head_tip 事实与真合并拒绝时的 details 逐字一致
+ *      （同一个探针 ⇒ 同一个 verdict）。
+ *
+ * 夹具纪律：不打桩 git —— 判据真跑一遍（临时 git 仓 + 真实的落盘侧 node）；临时仓用完即删。
+ */
+describe('stratix_delivery_merge · 登记头 ↔ 分支 tip 一致性闸（@since task_1798616313701_50）', () => {
+  const BRANCH = 'stratix/task_head_tip';
+
+  interface HeadTipFixture {
+    readonly dir: string;
+    /** master 的提交（基线）。 */
+    readonly base: string;
+    /** 登记头（worker 登记的那份，停在 WIP）。 */
+    readonly registeredHead: string;
+    /** 分支 tip（worker 后续补的正式交付）。 */
+    readonly tip: string;
+  }
+
+  function git(cwd: string, args: readonly string[]): string {
+    return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+  }
+
+  /**
+   * 分叉形状的临时仓（复刻实证 task_1798598851410_1）：
+   *   master（A）→ 交付分支（W 登记头 · wip.txt / T tip 独有 · report.md）
+   * 全程 plumbing（临时索引 + commit-tree + update-ref）—— 测试自身不 checkout / reset / stash。
+   */
+  function makeHeadTipFixture(): HeadTipFixture {
+    const dir = mkdtempSync(path.join(tmpdir(), 'stratix-orchestration-headtip-'));
+    CREATED_TMP_DIRS.push(dir);
+    git(dir, ['init', '-q', '-b', 'master']);
+    git(dir, ['config', 'user.email', 'stratix@example.invalid']);
+    git(dir, ['config', 'user.name', 'Stratix Test']);
+    writeFileSync(path.join(dir, 'README.md'), 'base\n', 'utf8');
+    git(dir, ['add', 'README.md']);
+    git(dir, ['commit', '-q', '-m', 'base']);
+    const base = git(dir, ['rev-parse', 'HEAD']);
+    const index = path.join(dir, '.git', 'headtip-index');
+    const withIndex = (args: readonly string[]): string =>
+      execFileSync('git', [...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_INDEX_FILE: index },
+      }).trim();
+    const commitOn = (parent: string, file: string, content: string, message: string): string => {
+      const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+        cwd: dir,
+        encoding: 'utf8',
+        input: content,
+      }).trim();
+      withIndex(['read-tree', parent]);
+      withIndex(['update-index', '--add', '--cacheinfo', '100644', blob, file]);
+      const tree = withIndex(['write-tree']);
+      return execFileSync('git', ['commit-tree', tree, '-p', parent, '-m', message], {
+        cwd: dir,
+        encoding: 'utf8',
+      }).trim();
+    };
+    const registeredHead = commitOn(base, 'wip.txt', 'wip\n', 'W wip');
+    const tip = commitOn(registeredHead, 'report.md', 'report\n', 'T final report');
+    git(dir, ['update-ref', `refs/heads/${BRANCH}`, tip]);
+    rmSync(index, { force: true });
+    return { dir, base, registeredHead, tip };
+  }
+
+  /** 装配一份「登记头停在 WIP」的 completed 主路信封（G2 全绿 ⇒ 只被一致性闸拦）。 */
+  function divergedEnvelope(fx: HeadTipFixture): TaskResultEnvelope {
+    return withPassedG2(makeEnvelope({
+      taskId: 'task_head_tip',
+      workspace: {
+        path: '/tmp/wsp/task_head_tip',
+        branch: BRANCH,
+        baseCommit: fx.base,
+        headCommit: fx.registeredHead,
+        wipCommit: null,
+      },
+    } as Partial<TaskResultEnvelope>));
+  }
+
+  function makeHeadTipHost(fx: HeadTipFixture): { host: McpHost; mergeCalls: jest.Mock } {
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const mergeCalls = jest.fn(async (input: { branch: string; baseCommit: string; headCommit?: string | null }) =>
+      node.merge({
+        branch: input.branch,
+        baseCommit: input.baseCommit,
+        headCommit: input.headCommit ?? null,
+      }));
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => divergedEnvelope(fx),
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      // 真实落盘侧探针（组合根的生产接线就是这个形状）—— 判据真跑，不打桩 git。
+      deliveryHeadTip: (input) => node.checkHeadTip(input),
+      mergeDelivery: mergeCalls as unknown as McpHost['mergeDelivery'],
+    });
+    return { host, mergeCalls };
+  }
+
+  it('① dry_run：分叉 ⇒ mergeable=false，head_tip 段带两个完整 sha / 独有提交数 / 改动文件清单', async () => {
+    const fx = makeHeadTipFixture();
+    const { host, mergeCalls } = makeHeadTipHost(fx);
+
+    const data = await callData(deliveryMergeTool, host, { task_id: 'task_head_tip', dry_run: true });
+
+    expect(data.mergeable).toBe(false);
+    expect(data.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ check: 'head_tip_consistency', ok: false }),
+    ]));
+    expect(data.head_tip).toEqual(expect.objectContaining({
+      status: 'diverged',
+      registered_head: fx.registeredHead,
+      branch_tip: fx.tip,
+      unique_commit_count: 1,
+      changed_files: ['report.md'],
+      blocking: true,
+    }));
+    // 检查详情逐字带两个完整 sha 与重新登记的修复指引。
+    const why = String((data.head_tip as { why: string }).why);
+    expect(why).toContain(fx.registeredHead);
+    expect(why).toContain(fx.tip);
+    expect(why).toContain('report.md');
+    // dry_run 零 git 动作、零台账行。
+    expect(mergeCalls).not.toHaveBeenCalled();
+    expect(readJsonlIfExists(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME)).toHaveLength(0);
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(fx.base);
+  });
+
+  it('② 真合并：分叉 ⇒ 动手前拒绝（illegal_transition + error_code + 修复指引），零 git 副作用、零台账行', async () => {
+    const fx = makeHeadTipFixture();
+    const { host, mergeCalls } = makeHeadTipHost(fx);
+
+    let caught: unknown = null;
+    try {
+      await deliveryMergeTool.handler({ task_id: 'task_head_tip' }, host);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(McpToolError);
+    const error = caught as McpToolError;
+    expect(error.code).toBe('illegal_transition');
+    expect(error.details).toEqual(expect.objectContaining({
+      error_code: DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
+      registered_head: fx.registeredHead,
+      branch_tip: fx.tip,
+      unique_commit_count: 1,
+      changed_files: ['report.md'],
+    }));
+    expect(String(error.message)).toContain(fx.registeredHead);
+    expect(String(error.message)).toContain(fx.tip);
+    expect(String(error.hint)).toContain('登记');
+
+    // 零副作用：合并端口零调用（没有任何 merge 动作）、台账零行、
+    // 分支 HEAD / 引用 / 工作树一律不变。
+    expect(mergeCalls).not.toHaveBeenCalled();
+    expect(readJsonlIfExists(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME)).toHaveLength(0);
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(fx.base);
+    expect(git(fx.dir, ['rev-parse', `refs/heads/${BRANCH}`])).toBe(fx.tip);
+    expect(git(fx.dir, ['status', '--porcelain'])).toBe('');
+    expect(git(fx.dir, ['stash', 'list'])).toBe('');
+  });
+
+  it('③ 两个入口同尺：dry_run 报的分叉事实 == 真合并拒绝时的事实（同一个 verdict）', async () => {
+    const fx = makeHeadTipFixture();
+    const { host } = makeHeadTipHost(fx);
+
+    const dry = await callData(deliveryMergeTool, host, { task_id: 'task_head_tip', dry_run: true });
+    let caught: unknown = null;
+    try {
+      await deliveryMergeTool.handler({ task_id: 'task_head_tip' }, host);
+    } catch (error) {
+      caught = error;
+    }
+    const details = (caught as McpToolError).details as Record<string, unknown>;
+    const headTip = dry.head_tip as Record<string, unknown>;
+    expect(details.registered_head).toBe(headTip.registered_head);
+    expect(details.branch_tip).toBe(headTip.branch_tip);
+    expect(details.unique_commit_count).toBe(headTip.unique_commit_count);
+    expect(details.changed_files).toEqual(headTip.changed_files);
+    expect(details.error_code).toBe(DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE);
+  });
+
+  it('④ 反向钉：登记头 == tip ⇒ 不阻断（既有形态不变），真合并照旧并回', async () => {
+    const fx = makeHeadTipFixture();
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const envelope = withPassedG2(makeEnvelope({
+      taskId: 'task_head_tip_ok',
+      workspace: {
+        path: '/tmp/wsp/task_head_tip_ok',
+        branch: BRANCH,
+        baseCommit: fx.base,
+        headCommit: fx.tip,
+        wipCommit: null,
+      },
+    } as Partial<TaskResultEnvelope>));
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => envelope,
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      deliveryHeadTip: (input) => node.checkHeadTip(input),
+      mergeDelivery: async (input: { branch: string; baseCommit: string; headCommit?: string | null }) =>
+        node.merge({
+          branch: input.branch,
+          baseCommit: input.baseCommit,
+          headCommit: input.headCommit ?? null,
+        }),
+    });
+
+    const dry = await callData(deliveryMergeTool, host, { task_id: 'task_head_tip_ok', dry_run: true });
+    expect(dry.mergeable).toBe(true);
+    expect(dry.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ check: 'head_tip_consistency', ok: true }),
+    ]));
+
+    const data = await callData(deliveryMergeTool, host, { task_id: 'task_head_tip_ok' });
+    expect(data.status).toBe('merged');
   });
 });

@@ -73,6 +73,17 @@
  *         mcp/** 与组合根是另一在途任务的写域，本单只落**落盘侧**（判定 + 声明通道 + 测试），
  *         接线由后续单补（组合根传 declaredTargetRepo 钩子即可，落盘侧零改动）。
  *
+ *  12. **登记头 ↔ 分支 tip 一致性闸**（@since task_1798616313701_50）—— 并回的那份东西必须
+ *      **恰好**是复核 / 登记过的那份（信封 workspace.headCommit vs 并回落点里交付分支
+ *      `refs/heads/<branch>` 的 tip）：实证 task_1798598851410_1（登记 head=0a334e6a、分支
+ *      tip=63e5abc2，tip 独含正式报告与 L0/L3 原始产物）—— 只看登记头的闸会**漏掉正式交付**
+ *      （`git merge --no-ff <branch>` 并的是 **tip** = 没过复核 / 门禁 / 写范围审计的提交），
+ *      而台账与复核证据记的却是登记头。分叉 ⇒ 拒绝并回（**零 git 副作用**：不产提交、不改引用、
+ *      不动工作树、不动台账）；**不自动采纳未过门的 tip**（处置权在人 / 父会话）。
+ *      闸位：门三之后、窄门与 merge 之前 ⇒ dirty_tree / already_merged 两路既有形态逐字不变。
+ *      判定只有一份（@stratix-rts/task-engine 的 `judgeDeliveryHeadTip` —— 纯件，零 IO）；
+ *      git 探测留在本层（gateway 组合根），运行时**不调用 LRA**（差异统计只读）。
+ *
  * @since task_1797327504494_37
  * @since task_1797523891956_9 · detached HEAD 守卫 + 同树 already_merged 幂等
  * @since task_1798154863587_1 · 幂等门先走 + 拒收信封带回落根变量名与修复线索
@@ -99,6 +110,18 @@ import {
   type TargetRepo,
 } from '../../core/dispatch/target-repo';
 import { probeWorktreeGitDirForm } from '../../app/services/task-workspace-lifecycle-node';
+// 登记头 / 分支 tip 的**一致性纯判定件**（@since task_1798616313701_50）—— 判据只有一份：
+//   本包（gateway 组合根）只负责**只读 git 探测**，判定与差异形状在 task-engine（零 IO 纯件）。
+import {
+  DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
+  DELIVERY_HEAD_TIP_REGUIDE,
+  judgeDeliveryHeadTip,
+  type DeliveryHeadTipVerdict,
+} from '@stratix-rts/task-engine';
+
+/** 一致性闸的结论、死因码与修复指引从 task-engine 原样透出（调用方据此处置，不复制判定）。 */
+export { DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE, DELIVERY_HEAD_TIP_REGUIDE };
+export type { DeliveryHeadTipVerdict };
 
 /** 一次 git 探测 / 动作的落法：没跑成 = status null（不猜）。 */
 export interface GitProbeResult {
@@ -555,6 +578,73 @@ function branchRefVerdict(
 }
 
 /**
+ * 分支 tip 探针（@since task_1798616313701_50）：交付分支 `refs/heads/<branch>` 在**合并根**里的 tip。
+ *   三态读数（只认 status===1 为「引用不在」—— status null / 其它退出码一律「判不了」，不猜）：
+ *     - sha     ：引用在，stdout 是完整 sha；
+ *     - absent  ：引用不在合并根（交付 worktree 是自含 git 仓 / 分支已删）；
+ *     - unknown ：探针崩了或 git 自己报错（判不了 ≠ 判没了）。
+ */
+function probeBranchTip(
+  runner: typeof spawnSync,
+  cwd: string,
+  branch: string,
+  timeoutMs: number,
+): { readonly kind: 'sha'; readonly sha: string } | { readonly kind: 'absent' } | { readonly kind: 'unknown'; readonly detail: string | null } {
+  const result = run(runner, cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], timeoutMs);
+  if (result.status === null) {
+    return { kind: 'unknown', detail: tail(result.stderr) ?? `git rev-parse refs/heads/${branch} 探测失败（git 不在或仓不可读）` };
+  }
+  if (result.status === 1) return { kind: 'absent' };
+  if (result.status !== 0) {
+    return {
+      kind: 'unknown',
+      detail: tail(result.stderr || result.stdout) ?? `git rev-parse refs/heads/${branch} 退出码 ${result.status}（判不了）`,
+    };
+  }
+  const sha = result.stdout.trim();
+  return sha.length > 0
+    ? { kind: 'sha', sha }
+    : { kind: 'unknown', detail: 'git rev-parse 退出码 0 但没有输出 tip（判不了）' };
+}
+
+/**
+ * 分支 tip 相对登记头的**独有提交数**（@since task_1798616313701_50）：`git rev-list --count <登记头>..<tip>`
+ *   —— tip 侧独有、登记头侧没有的提交个数（实证形状：登记头停在 WIP、tip 独含正式交付 ⇒ ≥1）。
+ *   只读；判不了（退出码非 0 / 输出不是数字）⇒ null（不猜）。
+ */
+function probeUniqueCommitCount(
+  runner: typeof spawnSync,
+  cwd: string,
+  registeredHead: string,
+  branchTip: string,
+  timeoutMs: number,
+): number | null {
+  const result = run(runner, cwd, ['rev-list', '--count', `${registeredHead}..${branchTip}`], timeoutMs);
+  if (result.status !== 0) return null;
+  const count = Number(result.stdout.trim());
+  return Number.isFinite(count) ? count : null;
+}
+
+/**
+ * 分支 tip 相对登记头的**改动文件清单**（@since task_1798616313701_50）：`git diff --name-only <登记头>..<tip>`
+ *   —— 并回会把这些文件带进主线。**只读**（差异统计只读，不碰工作树）；判不了 ⇒ null（不猜）。
+ */
+function probeChangedFiles(
+  runner: typeof spawnSync,
+  cwd: string,
+  registeredHead: string,
+  branchTip: string,
+  timeoutMs: number,
+): string[] | null {
+  const result = run(runner, cwd, ['diff', '--name-only', `${registeredHead}..${branchTip}`], timeoutMs);
+  if (result.status !== 0) return null;
+  return result.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+/**
  * 窄门的 worktree 候选解析（@since task_1798577558521_1，纯函数、no-throw）：
  *   钩子给了才查（组合根接登记处读口）；返回值 trim 后非空、且该目录的 git 目录形态是
  *   **自含**（`.git` 是目录，{@link probeWorktreeGitDirForm}）⇒ 命中；钩子没配 / 返回空 /
@@ -631,8 +721,100 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
   };
 
   /**
-   * **同一套**守卫 + 合并流（门一 dirty / 门二 merge-base 幂等 / 门三 同树幂等 / no-ff 合并），
-   * 在给定根里执行 —— 主根正路与回落正路走的是这一份，不存在第二把尺子。
+   * 闸的**并回落点**（@since task_1798616313701_50）—— 与 merge() 的交付线路由**同一把尺子**
+   *   （声明优先 / git 事实探测，见文件头第 10 / 11 条）：docs 线交付 ⇒ docs 检出；其余 ⇒ 主根。
+   *   why 要分根：闸问的是「并回落点眼里，这份交付登记的是哪一份」—— tip 与并回点 HEAD 树
+   *   都是**根相关**的事实；拿别的根的 HEAD 比 ⇒ 同树豁免会误判（把没过的闸放过去）。
+   */
+  const gateRootOf = (input: MergeDeliveryInput): { readonly root: string; readonly docsLine: boolean } => {
+    const cwd = cwdOf();
+    const declared = declaredTargetRepoOf(input);
+    if (declared === 'docs') return { root: docsCwdOf() ?? cwd, docsLine: true };
+    if (declared === 'server' || declared === 'world') return { root: cwd, docsLine: false };
+    const deliveryLine = probeDeliveryLine(runner, cwd, input.baseCommit, timeoutMs);
+    return deliveryLine === 'docs'
+      ? { root: docsCwdOf() ?? cwd, docsLine: true }
+      : { root: cwd, docsLine: false };
+  };
+
+  /**
+   * 登记头 ↔ 分支 tip 一致性闸的**事实采集 + 判定**（@since task_1798616313701_50，只读、零副作用）。
+   *
+   * what：在给定并回落点解析交付分支 `refs/heads/<branch>` 的 tip，与登记头（信封
+   *   workspace.headCommit）比较；不同 ⇒ 分叉。
+   * 判定只有一份（@stratix-rts/task-engine 的 `judgeDeliveryHeadTip`）—— 本函数只**采集只读 git 事实**：
+   *   rev-parse（tip）/ rev-list --count（独有提交数）/ diff --name-only（改动文件清单）/
+   *   merge-base --is-ancestor（tip 是否已在基线血统上）/ 树比对（并回是不是空动作）。
+   *   零副作用：不改引用、不并回、不动工作树、不落台账。
+   * why 要两个「空动作」事实：并回路径的幂等门（门二 merge-base 祖先 / 门三 同树）命中时本来
+   *   就回 already_merged —— 那两种形态**不得改变**（闸不该把它们拦成拒绝）。
+   */
+  const evaluateHeadTipIn = (root: string, input: MergeDeliveryInput): DeliveryHeadTipVerdict => {
+    const branch = input.branch;
+    const registeredHead = typeof input.headCommit === 'string' && input.headCommit.trim().length > 0
+      ? input.headCommit.trim()
+      : null;
+    if (registeredHead === null) {
+      return judgeDeliveryHeadTip({
+        branch,
+        registeredHead: null,
+        branchTip: null,
+        uniqueCommitCount: null,
+        changedFiles: null,
+        alreadyOnBaseline: null,
+        sameTreeAsMergePoint: null,
+        probeNote: '信封没有交付登记头（workspace.headCommit）',
+      });
+    }
+    const tip = probeBranchTip(runner, root, branch, timeoutMs);
+    if (tip.kind !== 'sha') {
+      return judgeDeliveryHeadTip({
+        branch,
+        registeredHead,
+        branchTip: null,
+        uniqueCommitCount: null,
+        changedFiles: null,
+        alreadyOnBaseline: null,
+        sameTreeAsMergePoint: null,
+        probeNote: tip.kind === 'absent'
+          ? `交付分支引用不在并回落点 ${root} 里（refs/heads/${branch} 缺席）`
+          : (tip.detail ?? '分支 tip 探测判不了'),
+      });
+    }
+    if (tip.sha === registeredHead) {
+      // 快路径：登记头 == tip ⇒ 一致（并回的就是登记过的那份）。不跑差异统计（省探针）。
+      return judgeDeliveryHeadTip({
+        branch,
+        registeredHead,
+        branchTip: tip.sha,
+        uniqueCommitCount: 0,
+        changedFiles: [],
+        alreadyOnBaseline: null,
+        sameTreeAsMergePoint: null,
+      });
+    }
+    // 分叉：采集差异形状（只读）+「并回是不是空动作」两个事实（既有「已并回」形态不得改变）。
+    const uniqueCommitCount = probeUniqueCommitCount(runner, root, registeredHead, tip.sha, timeoutMs);
+    const changedFiles = probeChangedFiles(runner, root, registeredHead, tip.sha, timeoutMs);
+    const ancestry = ancestryVerdict(runner, root, tip.sha, input.baseCommit, timeoutMs);
+    const alreadyOnBaseline = ancestry === 'ancestor' ? true : ancestry === 'not-ancestor' ? false : null;
+    // 同树事实与门三同款：比对**登记头**的树 vs 并回落点 HEAD 的树（门三判 already_merged 的那一把尺）。
+    const sameTree = probeSameTree(runner, root, input, timeoutMs);
+    return judgeDeliveryHeadTip({
+      branch,
+      registeredHead,
+      branchTip: tip.sha,
+      uniqueCommitCount,
+      changedFiles,
+      alreadyOnBaseline,
+      sameTreeAsMergePoint: sameTree.kind === 'same' ? true : sameTree.kind === 'different' ? false : null,
+    });
+  };
+
+  /**
+   * **同一套**守卫 + 合并流（门一 dirty / 门二 merge-base 幂等 / 门三 同树幂等 /
+   *   门三半 登记头↔分支 tip 一致性闸 / no-ff 合并），在给定根里执行 —— 主根正路与回落正路走的是
+   *   这一份，不存在第二把尺子。
    * 前置：该根的 HEAD 分支态已由调用方判过（门零留在 merge() 里，含回落裁定）。
    */
   const mergeIn = async (root: string, input: MergeDeliveryInput): Promise<DeliveryMergeReceipt> => {
@@ -690,6 +872,26 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
         mergeCommit: null,
         detail: '交付头树与当前 HEAD 树一致（同树，已并回）',
         scene: null,
+      };
+    }
+
+    // 门三半：**登记头 ↔ 分支 tip 一致性闸**（@since task_1798616313701_50）——
+    //   并回的那份东西必须**恰好**是复核 / 登记过的那份（信封 workspace.headCommit vs 分支 tip）。
+    //   实证 task_1798598851410_1：登记 head=0a334e6a、分支 tip=63e5abc2，tip 独含正式报告与
+    //   L0/L3 原始产物 —— 只看登记头的闸会**漏掉正式交付**（`git merge --no-ff <branch>` 并的是
+    //   tip = 没过复核 / 门禁 / 写范围审计的提交），而台账与复核证据记的却是登记头。
+    //   位置：门三之后、窄门与 merge 之前 ⇒ dirty_tree / already_merged 两路既有形态逐字不变
+    //   （幂等门先走，闸不截胡；「已并回」形态不被拦成拒绝）。
+    //   拒绝时**零 git 副作用**：不产提交、不改引用、不动工作树、不落台账（纯读探针）。
+    const headTip = evaluateHeadTipIn(root, input);
+    if (headTip.blocking) {
+      return {
+        ...base,
+        outcome: 'failed',
+        mergeCommit: null,
+        detail: headTip.why,
+        scene: root,
+        errorCode: DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
       };
     }
 
@@ -836,6 +1038,29 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
   };
 
   return {
+    /**
+     * 交付**登记头 ↔ 分支 tip 一致性检查**（@since task_1798616313701_50）—— **只读、零副作用**。
+     *
+     * what：在**并回落点**解析交付分支 `refs/heads/<branch>` 的 tip，与登记头（信封
+     *   workspace.headCommit）比较；不同 ⇒ 分叉（并回会把没复核过的提交带进主线 ⇒ 拒）。
+     *   判定只有一份（@stratix-rts/task-engine 的 `judgeDeliveryHeadTip`）：本方法只采集只读 git 事实。
+     *   两个入口（dry_run 预检 / 真合并）拿到的 verdict 一致 —— **同尺**。
+     * 零副作用：不改引用、不并回、不动工作树、不落台账（纯读探针：rev-parse / rev-list / diff /
+     *   merge-base / 树比对）。
+     */
+    checkHeadTip(input: {
+      readonly branch: string;
+      readonly baseCommit: string;
+      readonly headCommit: string | null;
+    }): DeliveryHeadTipVerdict {
+      const mergeInput: MergeDeliveryInput = {
+        branch: input.branch,
+        baseCommit: input.baseCommit,
+        headCommit: input.headCommit,
+      };
+      return evaluateHeadTipIn(gateRootOf(mergeInput).root, mergeInput);
+    },
+
     /**
      * 合并一条已交付的分支回它的基线（git merge --no-ff）。
      * 失败返回结构化回执（**不抛错**）—— 现场保留，工具层负责映射 MCP 错误信封。

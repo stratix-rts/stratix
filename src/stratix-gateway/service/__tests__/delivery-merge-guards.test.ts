@@ -35,7 +35,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { createDeliveryMergeNode } from '../delivery-merge-node';
+import { createDeliveryMergeNode, DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE } from '../delivery-merge-node';
 
 function git(cwd: string, args: readonly string[]): string {
   return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
@@ -128,6 +128,180 @@ function makeFallbackFixture(dirs: string[]): FallbackFixture {
   dirs.push(source.dir, dev);
   return { main: source.dir, dev, base: source.base, deliveryHead: source.deliveryHead };
 }
+
+/* ══════════════ 登记头 ↔ 分支 tip 一致性闸（@since task_1798616313701_50） ══════════════ */
+
+interface DivergedFixture {
+  readonly dir: string;
+  /** master 的提交（基线）。 */
+  readonly base: string;
+  /** 交付分支的**登记头**（worker 登记的那份，停在 WIP）。 */
+  readonly registeredHead: string;
+  /** 同分支的 **tip**（worker 后续补的正式交付 —— 实证 task_1798598851410_1 的形状）。 */
+  readonly tip: string;
+}
+
+/**
+ * 分叉形状的临时仓（复刻实证 task_1798598851410_1：登记 head=0a334e6a、分支 tip=63e5abc2，
+ * tip 独含正式报告与 L0/L3 原始产物）：
+ *   master（A · README.md）
+ *     └── autopilot/task_diverged（W · wip.txt ← 登记头 / T · report.md ← tip 独有）
+ * 全部用**临时索引** + commit-tree 造（W / T 的文件只在分支树里，不落盘、不碰主索引 ⇒
+ * 测试自身不 checkout / reset / stash 任何树，不碰本仓）。
+ */
+function makeDivergedRepo(): DivergedFixture {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-merge-headtip-'));
+  git(dir, ['init', '-q', '-b', 'master']);
+  git(dir, ['config', 'user.email', 'stratix@example.invalid']);
+  git(dir, ['config', 'user.name', 'Stratix Test']);
+  fs.writeFileSync(path.join(dir, 'README.md'), 'base\n', 'utf8');
+  git(dir, ['add', 'README.md']);
+  git(dir, ['commit', '-q', '-m', 'base']);
+  const base = git(dir, ['rev-parse', 'HEAD']);
+  const index = path.join(dir, '.git', 'headtip-index');
+  const withIndex = (args: readonly string[]): string =>
+    execFileSync('git', [...args], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_INDEX_FILE: index },
+    }).trim();
+  const commitOn = (parent: string, file: string, content: string, message: string): string => {
+    const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: dir,
+      encoding: 'utf8',
+      input: content,
+    }).trim();
+    withIndex(['read-tree', parent]);
+    withIndex(['update-index', '--add', '--cacheinfo', '100644', blob, file]);
+    const tree = withIndex(['write-tree']);
+    return execFileSync('git', ['commit-tree', tree, '-p', parent, '-m', message], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).trim();
+  };
+  const registeredHead = commitOn(base, 'wip.txt', 'wip\n', 'W wip');
+  const tip = commitOn(registeredHead, 'report.md', 'report\n', 'T final report');
+  git(dir, ['update-ref', 'refs/heads/autopilot/task_diverged', tip]);
+  fs.rmSync(index, { force: true });
+  return { dir, base, registeredHead, tip };
+}
+
+describe('交付登记头 ↔ 分支 tip 一致性闸（@since task_1798616313701_50）', () => {
+  const dirs: string[] = [];
+  const makeFixture = (): DivergedFixture => {
+    const fixture = makeDivergedRepo();
+    dirs.push(fixture.dir);
+    return fixture;
+  };
+
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('① 分叉 ⇒ diverged + 阻断：两个完整 sha、独有提交数、改动文件清单齐备', () => {
+    const fx = makeFixture();
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const verdict = node.checkHeadTip({
+      branch: 'autopilot/task_diverged',
+      baseCommit: fx.base,
+      headCommit: fx.registeredHead,
+    });
+    expect(verdict.kind).toBe('diverged');
+    expect(verdict.blocking).toBe(true);
+    expect(verdict.registeredHead).toBe(fx.registeredHead);
+    expect(verdict.branchTip).toBe(fx.tip);
+    expect(verdict.uniqueCommitCount).toBe(1);
+    expect(verdict.changedFiles).toEqual(['report.md']);
+    // 拒绝文案逐字带两个完整 sha（父会话据此核对分支与登记头）。
+    expect(verdict.why).toContain(fx.registeredHead);
+    expect(verdict.why).toContain(fx.tip);
+  });
+
+  test('② 零副作用：checkHeadTip 只读 —— HEAD / 引用 / 提交数 / 工作树一律不动', () => {
+    const fx = makeFixture();
+    const commitsBefore = commitCount(fx.dir);
+    const refsBefore = git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    node.checkHeadTip({
+      branch: 'autopilot/task_diverged',
+      baseCommit: fx.base,
+      headCommit: fx.registeredHead,
+    });
+    expect(commitCount(fx.dir)).toBe(commitsBefore);
+    expect(git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(refsBefore);
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(fx.base);
+    expect(git(fx.dir, ['status', '--porcelain'])).toBe('');
+    expect(git(fx.dir, ['stash', 'list'])).toBe('');
+  });
+
+  test('③ 登记头 == tip ⇒ consistent（既有形态不变：不阻断）', () => {
+    const fx = makeFixture();
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const verdict = node.checkHeadTip({
+      branch: 'autopilot/task_diverged',
+      baseCommit: fx.base,
+      headCommit: fx.tip,
+    });
+    expect(verdict.kind).toBe('consistent');
+    expect(verdict.blocking).toBe(false);
+  });
+
+  test('④ 判不了 ≠ 判没了：分支引用不在合并根 / 信封缺登记头 ⇒ unknown 且不阻断', () => {
+    const fx = makeFixture();
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const absent = node.checkHeadTip({
+      branch: 'autopilot/absent',
+      baseCommit: fx.base,
+      headCommit: fx.registeredHead,
+    });
+    expect(absent.kind).toBe('unknown');
+    expect(absent.blocking).toBe(false);
+    const noHead = node.checkHeadTip({
+      branch: 'autopilot/task_diverged',
+      baseCommit: fx.base,
+      headCommit: null,
+    });
+    expect(noHead.kind).toBe('unknown');
+    expect(noHead.blocking).toBe(false);
+  });
+
+  test('⑤ 真合并入口：登记头停在 WIP 而 tip 独含正式交付 ⇒ 拒绝并回，零 git 副作用', async () => {
+    const fx = makeFixture();
+    const commitsBefore = commitCount(fx.dir);
+    const refsBefore = git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const receipt = await node.merge({
+      branch: 'autopilot/task_diverged',
+      baseCommit: fx.base,
+      headCommit: fx.registeredHead,
+    });
+    expect(receipt.outcome).toBe('failed');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.errorCode).toBe(DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE);
+    expect(receipt.detail).toContain(fx.registeredHead);
+    expect(receipt.detail).toContain(fx.tip);
+    // 零副作用：不产提交、不改引用、HEAD 不动、工作树干净、不 stash。
+    expect(commitCount(fx.dir)).toBe(commitsBefore);
+    expect(git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(refsBefore);
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(fx.base);
+    expect(git(fx.dir, ['status', '--porcelain'])).toBe('');
+    expect(git(fx.dir, ['stash', 'list'])).toBe('');
+  });
+
+  test('⑥ 反向钉：登记头 == tip ⇒ 真合并照旧（闸不误伤正常交付）', async () => {
+    const fx = makeFixture();
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const receipt = await node.merge({
+      branch: 'autopilot/task_diverged',
+      baseCommit: fx.base,
+      headCommit: fx.tip,
+    });
+    expect(receipt.outcome).toBe('merged');
+    expect(receipt.mergeCommit).toBe(git(fx.dir, ['rev-parse', 'HEAD']));
+  });
+});
 
 describe('delivery_merge 两处守卫 + 同树幂等（task_1797523891956_9）', () => {
   const dirs: string[] = [];
