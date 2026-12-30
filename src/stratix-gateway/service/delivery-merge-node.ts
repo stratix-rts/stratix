@@ -84,6 +84,18 @@
  *      判定只有一份（@stratix-rts/task-engine 的 `judgeDeliveryHeadTip` —— 纯件，零 IO）；
  *      git 探测留在本层（gateway 组合根），运行时**不调用 LRA**（差异统计只读）。
  *
+ *  13. **「已并回」的比较对象 = 并回落点当前 HEAD**（@since task_1798618741865_69 · R2）——
+ *      第 12 条那道闸的「已并回」豁免（R1 口径）拿的是**信封里的原始分叉点**
+ *      （workspace.baseCommit）当基线去比 tip —— 那是**分叉那一刻**的提交，不是合并真正落点。
+ *      父会话 R2 真仓复现的红：交付分支 W→T 分叉，master **no-ff 并回 T** 之后主线**又前进一个
+ *      独立提交** ⇒ tip 是并回落点 HEAD 的祖先，却**永远不是**原始分叉点的祖先 ⇒ R1 口径把
+ *      「已并回」误判成「分叉未并回」，闸照样阻断（违反「已并回不阻断」与「dry_run / 真合并同尺」）。
+ *      修法：**「tip 是否已在基线」的比较对象改成并回落点当前 HEAD**（先只读解析当前基线提交）
+ *      —— 门二（已并回幂等）与门三半（一致性闸）**同一把尺**（`probeAlreadyOnBaseline`：
+ *      两个基线口径的**并集**：并回落点当前 HEAD + 信封原始分叉点；判不了 ≠ 判没了）。
+ *      信封的原始 baseCommit **继续**用于交付线路由与回执（不改写、不伪造）；未并回分叉**仍**阻断
+ *      （`alreadyOnBaseline` 豁免没被删、没被同树豁免掩盖）；同树豁免与其它既有形态逐字不变。
+ *
  * @since task_1797327504494_37
  * @since task_1797523891956_9 · detached HEAD 守卫 + 同树 already_merged 幂等
  * @since task_1798154863587_1 · 幂等门先走 + 拒收信封带回落根变量名与修复线索
@@ -92,6 +104,7 @@
  *   + 交付线声明优先（target_repo 声明赢过 git 事实探测，冲突留痕）
  * @since task_1798569526236_40 · reviewOverride 留痕上下文（review_override 强开资格门的复核证据随入参带下；
  *   落盘侧守卫不因它放宽、合并动作一字不变，只在真跑 git merge 的那一刻留一行进程日志）
+ * @since task_1798618741865_69 · R2 · 「已并回」比较对象 = 并回落点当前 HEAD（门二 / 门三半同尺）
  * @since task_1798577558521_1 · 分支引用缺席窄门（合并根里没有 refs/heads/<branch> 且交付 worktree
  *   是自含 git 仓 ⇒ 先拒绝并带搬 ref 指引，不再让 git merge 撞 "not something we can merge" 甩通用死因；
  *   回执 errorCode='branch_ref_not_in_merge_root' 供工具层透传 error_code）
@@ -304,6 +317,76 @@ function ancestryVerdict(
   if (status === 0) return 'ancestor';
   if (status === 1) return 'not-ancestor';
   return 'unknown';
+}
+
+/**
+ * 并回落点的**当前基线提交**（只读解析；@since task_1798618741865_69 · R2）。
+ *
+ * what：`git rev-parse --verify --quiet HEAD` —— 合并**真正落点**当前停在哪枚提交上。
+ * why 需要它（父会话 R2 真仓复现的红）：「已并回」这件事只能相对**合并真正落点**判。
+ *   交付分支 tip 被 no-ff 并回 master 之后，主线又前进（别的提交落了主线）⇒ 信封里那个
+ *   **原始分叉点**（workspace.baseCommit）依然停在分叉那一刻，拿它当「基线」永远判不出
+ *   「已并回」（tip 是分叉点的**后代**，不是祖先）⇒ 已并回的交付被误判成「分叉未并回」，
+ *   闸照样阻断（违反「已并回不阻断」与「dry_run / 真合并同尺」）。
+ *
+ * 口径（三态）：sha（解出来了）/ unknown（判不了：探针崩了 / 仓里没有 HEAD）。
+ *   判不了 ≠ 判没了 —— 调用方按既有口径回落，绝不据此判「已并回」。
+ */
+function probeCurrentBaseline(
+  runner: typeof spawnSync,
+  cwd: string,
+  timeoutMs: number,
+):
+  | { readonly kind: 'sha'; readonly sha: string }
+  | { readonly kind: 'unknown'; readonly detail: string | null } {
+  const result = run(runner, cwd, ['rev-parse', '--verify', '--quiet', 'HEAD'], timeoutMs);
+  if (result.status === null) {
+    return {
+      kind: 'unknown',
+      detail: tail(result.stderr) ?? 'git rev-parse HEAD 探测失败（git 不在或仓不可读）',
+    };
+  }
+  if (result.status !== 0) {
+    return {
+      kind: 'unknown',
+      detail: `git rev-parse HEAD 退出码 ${result.status}（判不了并回落点的当前基线）`,
+    };
+  }
+  const sha = result.stdout.trim();
+  return sha.length > 0
+    ? { kind: 'sha', sha }
+    : { kind: 'unknown', detail: 'git rev-parse HEAD 退出码 0 但没有输出提交号（判不了）' };
+}
+
+/**
+ * 「交付分支 tip 是否已在基线血统上」的**三态**判定（@since task_1798618741865_69 · R2）。
+ *
+ * 两个基线口径的**并集**（任一成立即「已并回」）：
+ *   ① **并回落点当前 HEAD**（R2 修法的主口径 —— 合并真正落点；tip 一旦被并回过，哪怕主线
+ *      之后又前进，「再并一次」也是空动作）；
+ *   ② **信封里的原始分叉点**（R1 既有口径，**保留不删** —— 交付已被并回分叉点之后的基线时同样成立）。
+ *
+ * 口径：任一基线判「是祖先」⇒ true；**都**判「不是祖先」⇒ false；有一项判不了 ⇒ null（不猜）。
+ *   why 判不了不放过：阻断与否由纯判定件按「alreadyOnBaseline===true 才豁免」处理，
+ *   判不了 ⇒ 不豁免（既有形态不变；**不得**借判不了放宽闸）。
+ */
+function probeAlreadyOnBaseline(
+  runner: typeof spawnSync,
+  cwd: string,
+  tip: string,
+  recordedBase: string,
+  timeoutMs: number,
+): boolean | null {
+  const verdicts: ('ancestor' | 'not-ancestor' | 'unknown')[] = [
+    ancestryVerdict(runner, cwd, tip, recordedBase, timeoutMs),
+  ];
+  const current = probeCurrentBaseline(runner, cwd, timeoutMs);
+  if (current.kind === 'sha') {
+    verdicts.push(ancestryVerdict(runner, cwd, tip, current.sha, timeoutMs));
+  }
+  if (verdicts.some((item) => item === 'ancestor')) return true;
+  if (verdicts.every((item) => item === 'not-ancestor')) return false;
+  return null;
 }
 
 /**
@@ -796,8 +879,13 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
     // 分叉：采集差异形状（只读）+「并回是不是空动作」两个事实（既有「已并回」形态不得改变）。
     const uniqueCommitCount = probeUniqueCommitCount(runner, root, registeredHead, tip.sha, timeoutMs);
     const changedFiles = probeChangedFiles(runner, root, registeredHead, tip.sha, timeoutMs);
-    const ancestry = ancestryVerdict(runner, root, tip.sha, input.baseCommit, timeoutMs);
-    const alreadyOnBaseline = ancestry === 'ancestor' ? true : ancestry === 'not-ancestor' ? false : null;
+    // 「已并回」的比较对象 = **并回落点当前 HEAD**（合并真正落点）+ 信封里的原始分叉点
+    //   （@since task_1798618741865_69 · R2）—— 旧口径只拿原始分叉点比：tip 被 no-ff 并回主线、
+    //   主线随后又前进一个独立提交时，永远判不出「已并回」（tip 是分叉点的后代）⇒
+    //   已并回的交付被误判成「分叉未并回」而阻断（违反「已并回不阻断」与「dry_run / 真合并同尺」）。
+    //   信封的原始 baseCommit 继续参与判定（两个口径的并集），但**不改写、不伪造**它
+    //   （交付线路由与回执仍用它）。
+    const alreadyOnBaseline = probeAlreadyOnBaseline(runner, root, tip.sha, input.baseCommit, timeoutMs);
     // 同树事实与门三同款：比对**登记头**的树 vs 并回落点 HEAD 的树（门三判 already_merged 的那一把尺）。
     const sameTree = probeSameTree(runner, root, input, timeoutMs);
     return judgeDeliveryHeadTip({
@@ -845,7 +933,12 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
       };
     }
     // 门二：已并回就幂等返回（merge-base --is-ancestor 与 deliveryLineage 探针同口径）。
-    if (mergeBaseIsAncestor(runner, root, input.branch, input.baseCommit, timeoutMs)) {
+    //   R2 修法（@since task_1798618741865_69）：「基线」有**两个**口径 —— 信封里的**原始分叉点**
+    //   与**并回落点当前 HEAD**（合并真正落点）。交付 tip 被 no-ff 并回 master 之后主线又前进时，
+    //   拿原始分叉点比永远判不出「已并回」⇒ 已并回的交付被当成未并回（闸误阻断；真跑 git merge
+    //   只会得到一句 "Already up to date"）。现在两个口径的**并集**判：任一基线已含 tip ⇒
+    //   already_merged（并回是空动作 ⇒ 不产提交、HEAD / 引用 / 工作树一律不动）。
+    if (probeAlreadyOnBaseline(runner, root, input.branch, input.baseCommit, timeoutMs) === true) {
       return { ...base, outcome: 'already_merged', mergeCommit: null, detail: null, scene: null };
     }
 

@@ -730,6 +730,8 @@ describe('stratix_escalate_report（§2.66 · 升级上报）', () => {
  */
 describe('stratix_delivery_merge · 登记头 ↔ 分支 tip 一致性闸（@since task_1798616313701_50）', () => {
   const BRANCH = 'stratix/task_head_tip';
+  /** 已并回形态（R2）用的交付分支 —— 与上面的分叉形态分开，避免两套夹具互相污染。 */
+  const MERGED_BRANCH = 'stratix/task_head_tip_merged';
 
   interface HeadTipFixture {
     readonly dir: string;
@@ -943,5 +945,99 @@ describe('stratix_delivery_merge · 登记头 ↔ 分支 tip 一致性闸（@sin
 
     const data = await callData(deliveryMergeTool, host, { task_id: 'task_head_tip_ok' });
     expect(data.status).toBe('merged');
+  });
+
+  /**
+   * 已并回形态的临时仓（@since task_1798618741865_69 · R2 · 父会话真仓复现的现场）：
+   *   master（A）→ 交付分支（W 登记头 · wip.txt / T tip · report.md），
+   *   master **no-ff 并回 T** 之后主线**又前进一个独立提交**（next.txt）。
+   *   ⇒ tip 是并回落点 HEAD 的祖先，却**不是**原始分叉点 A 的祖先 —— R1 口径的「已并回」豁免
+   *     永远判不出来 ⇒ 已并回的交付被误判成「分叉未并回」而阻断。
+   */
+  function makeMergedHeadTipFixture(): HeadTipFixture & { readonly head: string } {
+    const dir = mkdtempSync(path.join(tmpdir(), 'stratix-orchestration-headtip-merged-'));
+    CREATED_TMP_DIRS.push(dir);
+    git(dir, ['init', '-q', '-b', 'master']);
+    git(dir, ['config', 'user.email', 'stratix@example.invalid']);
+    git(dir, ['config', 'user.name', 'Stratix Test']);
+    writeFileSync(path.join(dir, 'README.md'), 'base\n', 'utf8');
+    git(dir, ['add', 'README.md']);
+    git(dir, ['commit', '-q', '-m', 'base']);
+    const base = git(dir, ['rev-parse', 'HEAD']);
+    git(dir, ['checkout', '-q', '-b', MERGED_BRANCH]);
+    writeFileSync(path.join(dir, 'wip.txt'), 'wip\n', 'utf8');
+    git(dir, ['add', 'wip.txt']);
+    git(dir, ['commit', '-q', '-m', 'W wip']);
+    const registeredHead = git(dir, ['rev-parse', 'HEAD']);
+    writeFileSync(path.join(dir, 'report.md'), 'report\n', 'utf8');
+    git(dir, ['add', 'report.md']);
+    git(dir, ['commit', '-q', '-m', 'T final report']);
+    const tip = git(dir, ['rev-parse', 'HEAD']);
+    git(dir, ['checkout', '-q', 'master']);
+    git(dir, ['merge', '--no-ff', '--no-edit', MERGED_BRANCH]);
+    writeFileSync(path.join(dir, 'next.txt'), 'next\n', 'utf8');
+    git(dir, ['add', 'next.txt']);
+    git(dir, ['commit', '-q', '-m', 'master advances']);
+    const head = git(dir, ['rev-parse', 'HEAD']);
+    return { dir, base, registeredHead, tip, head };
+  }
+
+  it('⑤ 已并回形态（R2）：tip 已并回主线且主线又前进 ⇒ dry_run **不拒**（mergeable=true / head_tip_consistency ok=true / blocking=false），真合并走既有幂等路回 already_merged（零副作用）', async () => {
+    const fx = makeMergedHeadTipFixture();
+    const node = createDeliveryMergeNode({ cwd: fx.dir, timeoutMs: 15_000 });
+    const envelope = withPassedG2(makeEnvelope({
+      taskId: 'task_head_tip_merged',
+      workspace: {
+        path: '/tmp/wsp/task_head_tip_merged',
+        branch: MERGED_BRANCH,
+        baseCommit: fx.base,
+        headCommit: fx.registeredHead,
+        wipCommit: null,
+      },
+    } as Partial<TaskResultEnvelope>));
+    const mergeCalls = jest.fn(async (input: { branch: string; baseCommit: string; headCommit?: string | null }) =>
+      node.merge({
+        branch: input.branch,
+        baseCommit: input.baseCommit,
+        headCommit: input.headCommit ?? null,
+      }));
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => envelope,
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      // 真实落盘侧探针（组合根的生产接线就是这个形状）—— 判据真跑，不打桩 git。
+      deliveryHeadTip: (input) => node.checkHeadTip(input),
+      mergeDelivery: mergeCalls as unknown as McpHost['mergeDelivery'],
+    });
+
+    // dry_run：**不拒** —— 分叉事实照旧如实透出（父会话看得见登记头与 tip 不一致），但不阻断。
+    const dry = await callData(deliveryMergeTool, host, { task_id: 'task_head_tip_merged', dry_run: true });
+    expect(dry.mergeable).toBe(true);
+    expect(dry.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ check: 'head_tip_consistency', ok: true }),
+    ]));
+    expect(dry.head_tip).toEqual(expect.objectContaining({
+      status: 'diverged',
+      registered_head: fx.registeredHead,
+      branch_tip: fx.tip,
+      blocking: false,
+    }));
+    // dry_run 零 git 动作、零台账行。
+    expect(mergeCalls).not.toHaveBeenCalled();
+    expect(readJsonlIfExists(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME)).toHaveLength(0);
+
+    // 真合并：已并回 ⇒ 走既有幂等路（already_merged），不是 merged、也不是失败。
+    const commitsBefore = Number(git(fx.dir, ['rev-list', '--all', '--count']));
+    const refsBefore = git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+    const data = await callData(deliveryMergeTool, host, { task_id: 'task_head_tip_merged' });
+    expect(data.status).toBe('already_merged');
+    // 零副作用：HEAD / 引用 / 全仓提交数 / 工作树一律不变。
+    expect(git(fx.dir, ['rev-parse', 'HEAD'])).toBe(fx.head);
+    expect(git(fx.dir, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(refsBefore);
+    expect(Number(git(fx.dir, ['rev-list', '--all', '--count']))).toBe(commitsBefore);
+    expect(git(fx.dir, ['status', '--porcelain'])).toBe('');
+    expect(git(fx.dir, ['stash', 'list'])).toBe('');
   });
 });
