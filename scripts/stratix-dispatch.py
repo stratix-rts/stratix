@@ -3666,6 +3666,13 @@ def tsc_dist_build_warning_message(commands: list[str]) -> str:
 #      （jest-cli 29.7 args.js：runInBand.alias='i'）：直接 jest 形态认 jest 可执行名
 #      之后的 `-i`；npm 形态只认 `--` 之后透传给 jest 的 `-i`（`--` 之前是 npm 自己的
 #      旗标，不认）。
+#   3c. 串行旗标的判据**按形态分**（task_1798633356911_100 修）：
+#      · 直接 jest 形态（npx / jest / yarn / pnpm / node_modules/.bin/jest）⇒ 段内任一
+#        串行旗标词形即不注入（保守：宁可少削峰，也不制造互斥命令把 jest 改死）；
+#      · npm test 形态 ⇒ **只认 `--` 之后**的串行旗标（长形两种 + `-i`）：`--` 之前的是
+#        npm 自己的旗标（npm 实测：`npm test --runInBand` 脚本收到空参数 —— npm 自己
+#        吃掉、不透传给 jest）。why 要分形态：认了 `--` 之前的旗标会让 npm 形态的削峰
+#        被绕过 ⇒ jest 照默认 worker 数跑，削峰名存实亡（资源上限正是本削峰的目的）。
 #   4. 注入位置按**字符跨度**往原串插字（不重排空白、不丢引号）：直接 jest 形态插在
 #      jest 可执行名**之后**（`npx jest --max-workers=2 src/a`，在任何位置参数 / 重定向
 #      之前 —— jest 旗标的合法位置）；npm test 形态追加段尾、经 npm 的 `--` 透传
@@ -3728,11 +3735,6 @@ def _find_segment_jest_injection(spans: list[tuple[str, str, int, int]]) -> tupl
         return None
     if _segment_has_jest_workers_flag(text for text, _end in words):
         return None
-    # 串行旗标与 workers 旗标互斥（jest 29.7 args.js check()：两者同时给出 ⇒ jest 未启动
-    # 即退出）⇒ 段内已带 --runInBand 时**不注入任何** workers 旗标（长形两种 + `-i` 短形
-    # 之外的形态），原命令与参数顺序逐字保持。
-    if _segment_has_run_in_band(text for text, _end in words):
-        return None
 
     def _jest_form(position: int, end: int) -> tuple[bool, int] | None:
         # jest 可执行名之后的 `-w` 是 --maxWorkers 短形（jest 29.7 实测 yargs 同键先出现者
@@ -3746,6 +3748,14 @@ def _find_segment_jest_injection(spans: list[tuple[str, str, int, int]]) -> tupl
         # ⇒ 与 --maxWorkers 互斥，同样不注入。只看 jest 可执行名之后的。
         if any(later_text == _JEST_SHORT_RUN_IN_BAND_FLAG
                for later_text, _later_end in words[position + 1:]):
+            return None
+        # 串行旗标（长形两种）与 workers 旗标互斥（jest 29.7 args.js check()：两者同时给出
+        # ⇒ jest 未启动即退出）⇒ 直接 jest 形态按**段内**判：段内已带 --runInBand 时
+        # **不注入任何** workers 旗标，原命令与参数顺序逐字保持。
+        # why 段内而不止 jest 之后：宁可少削峰，也不制造互斥命令把 jest 改死
+        # （事故形态 task_1798616313701_50：`npx jest --runInBand …` 被注入 --max-workers=2
+        #  ⇒ jest 起不来）。
+        if _segment_has_run_in_band(text for text, _end in words):
             return None
         return False, end
 
@@ -3778,18 +3788,23 @@ def _find_segment_jest_injection(spans: list[tuple[str, str, int, int]]) -> tupl
         if text != _NPM_SCRIPT_JEST:
             return None
         # `npm test` / `npm run test`：段内已有 `--` ⇒ 紧跟其后；否则追加段尾。
-        # `--` 之后的参数是透传给 jest 的 ⇒ 其中的 `-i`（jest 的 --runInBand 短形）
-        # 同样与 --maxWorkers 互斥 ⇒ 不注入；`--` 之前的 `-i` 是 npm 自己的旗标，不认。
+        # `--` 之后的参数是透传给 jest 的 ⇒ 其中的串行旗标（长形两种 + `-i` 短形）
+        # 与 --maxWorkers 互斥 ⇒ 不注入；`--` 之前的是 npm 自己的旗标，**不认**
+        # （npm 实测：`npm test --runInBand` 脚本收到空参数 —— npm 自己吃掉，不透传给
+        #  jest；认了会让 npm 形态的削峰被绕过 ⇒ jest 照默认 worker 数跑，削峰名存实亡）。
         double_dash_end = None
         seen_double_dash = False
+        jest_args = []
         for later_text, later_end in words[position + 1:]:
             if later_text == "--":
                 if double_dash_end is None:
                     double_dash_end = later_end
                 seen_double_dash = True
                 continue
-            if seen_double_dash and later_text == _JEST_SHORT_RUN_IN_BAND_FLAG:
-                return None
+            if seen_double_dash:
+                jest_args.append(later_text)
+        if _segment_has_run_in_band(jest_args) or _JEST_SHORT_RUN_IN_BAND_FLAG in jest_args:
+            return None
         if double_dash_end is not None:
             return False, double_dash_end
         return True, words[-1][1]

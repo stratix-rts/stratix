@@ -24,6 +24,16 @@ jest 会撞顶被 OOM 杀 —— 资源上限要在撞上之前治。
 流程级用例进程内 mock discover / call（绝不真连）与 maybe_warn_stale_source_version
 （它含 git fetch —— 本套件不触网）。
 
+续作增量（task_1798633356911_100）：上一轮（task_1798621833094_88）只落了实现、没落
+runInBand 回归。本轮补：
+  ① 事故任务 task_1798616313701_50 的原命令回归（`npx jest --runInBand …` ⇒ 归一后
+     仍只有 --runInBand，不再注入 --max-workers=2，参数与顺序逐字保留）；
+  ② runInBand × workers 互斥的全形态覆盖（npx jest / jest / node_modules/.bin/jest /
+     npm test / npm run test / env 前缀 / 分段 / `--` 透传 / 非 jest 命令）；
+  ③ npm 形态的判据分形态：`--` 之后的串行旗标才透传给 jest（npm 实测 `npm test
+     --runInBand` 脚本收到空参数 ⇒ npm 自己吃掉）⇒ `--` 之前的旗标不阻断削峰；
+  ④ stderr 留痕不变（串行旗标命令零提示；注入才有提示）。
+
 跑法（零第三方依赖，python3 直接跑）：
     python3 scripts/tests/test_stratix_dispatch_jest_max_workers.py
 """
@@ -48,6 +58,22 @@ MANUAL_COMMAND_INJECTED = "TMPDIR=/tmp npx jest --max-workers=2"
 # 运行时钉子形态（AGENTS.md「Stratix 派单施工」：env PATH=… 逐条前置 + npx）。
 ENV_PINNED_JEST = 'env PATH="$(mise where node@23.11.1)/bin:$PATH" npx jest src/a --silent'
 ENV_PINNED_JEST_INJECTED = ENV_PINNED_JEST.replace("npx jest", "npx jest --max-workers=2")
+
+# 事故任务 task_1798616313701_50 的验收命令（SPEC「验收」第 2 条原文）—— 它**已带** jest
+# 的串行旗标 `--runInBand`：削峰若再注入 `--max-workers=2`，jest 未启动即退出
+# （"Both --runInBand and --maxWorkers were specified, only one is allowed."）。
+INCIDENT_COMMAND = (
+    "npx jest --runInBand "
+    "src/stratix-gateway/service/__tests__/delivery-merge-guards.test.ts "
+    "src/stratix-gateway/service/__tests__/delivery-merge-line-routing.test.ts "
+    "src/stratix-gateway/mcp/tools/__tests__/delivery-merge-error-code.test.ts "
+    "src/stratix-gateway/mcp/__tests__/orchestration.test.ts "
+    "packages/task-engine/tests"
+)
+# 事故任务登记处 task_meta.verificationCommands 里那条 = 削峰**改死后**原文（MCP 侧实际
+# 收到的那条）：比原命令多一个 `--max-workers=2`。本套件钉住「归一后不再产出它」。
+INCIDENT_COMMAND_THROTTLED = INCIDENT_COMMAND.replace(
+    "npx jest --runInBand", "npx jest --max-workers=2 --runInBand", 1)
 
 
 def prompt_file(content: str = "派单验收链 jest 削峰自测") -> str:
@@ -251,6 +277,139 @@ class ThrottleJestMaxWorkersTest(unittest.TestCase):
         self.assertEqual(dispatch.throttle_jest_max_workers([]), ([], []))
 
 
+class RunInBandMutualExclusionTest(unittest.TestCase):
+    """串行旗标 × workers 旗标互斥（task_1798633356911_100 续作补的回归）。
+
+    jest 29.7 实测（node_modules/jest-cli/build/args.js 的 check()）：`--runInBand` 与
+    `--maxWorkers` **互斥** —— 两者同时给出 ⇒ jest 未启动即抛
+    "Both --runInBand and --maxWorkers were specified, only one is allowed." 并退出。
+    削峰若把用户的串行命令改死，验收链就永远起不来 jest ⇒ 已有串行旗标 ⇒ 不注入
+    任何 workers 旗标，原命令与参数顺序逐字保持。
+    """
+
+    # ① 事故回归：task_1798616313701_50 的原命令 ⇒ 归一后仍只有 --runInBand。
+
+    def test_incident_command_keeps_only_run_in_band(self):
+        throttled, injections = dispatch.throttle_jest_max_workers([INCIDENT_COMMAND])
+        # 逐字不变：原参数与顺序全部保留。
+        self.assertEqual(throttled, [INCIDENT_COMMAND])
+        self.assertEqual(injections, [])
+        # 归一后只有 --runInBand：workers 旗标一个都没有（长形两种 + 短形）。
+        self.assertNotIn("--max-workers", throttled[0])
+        self.assertNotIn("--maxWorkers", throttled[0])
+        self.assertEqual(throttled[0].count("--runInBand"), 1)
+        # 参数序列（去掉命令词与旗标）逐字一致、顺序一致。
+        self.assertEqual(throttled[0].split()[2:], INCIDENT_COMMAND.split()[2:])
+
+    def test_throttle_never_reproduces_the_incident_broken_form(self):
+        # 旧实现（削峰无视串行旗标）产出的正是登记处那条被改死的命令 ⇒ 归一后不再产出它。
+        throttled, _ = dispatch.throttle_jest_max_workers([INCIDENT_COMMAND])
+        self.assertNotEqual(throttled, [INCIDENT_COMMAND_THROTTLED])
+        self.assertEqual(INCIDENT_COMMAND_THROTTLED.split()[2], "--max-workers=2")
+        # 登记处那条（既有显式 workers 值）⇒ 原样尊重、不改写（显式值赢）。
+        throttled2, injections2 = dispatch.throttle_jest_max_workers([INCIDENT_COMMAND_THROTTLED])
+        self.assertEqual(throttled2, [INCIDENT_COMMAND_THROTTLED])
+        self.assertEqual(injections2, [])
+
+    # ② 全形态覆盖：已有串行旗标 ⇒ 零注入（直接 jest / npm / env 前缀 / 分段 / 短形）。
+
+    def test_run_in_band_forms_are_never_given_a_workers_flag(self):
+        cases = (
+            "npx jest --runInBand src/a",
+            "jest --runInBand src/a",
+            "node_modules/.bin/jest --runInBand src/a",
+            "./node_modules/.bin/jest --runInBand src/a",
+            "TMPDIR=/tmp npx jest --runInBand src/a",
+            ENV_PINNED_JEST.replace("src/a --silent", "--runInBand src/a --silent"),
+            "npx jest --run-in-band src/a",          # yargs camel-case 展开的等价长形
+            "npx jest --runInBand=true src/a",        # =值形态
+            "npx jest -i src/a",                      # jest 的 --runInBand 短形（alias='i'）
+            "npm test -- --runInBand",
+            "npm run test -- --runInBand",
+            "npm run test -- --runInBand --coverage",
+            "npm test -- --run-in-band",
+            "npm run test -- -i",
+            "npx jest --runInBand src/a && git diff --check",
+            "npm run typecheck && npx jest --runInBand src/a",
+            "npx jest --runInBand src/a > out.txt",
+            "npx jest --runInBand src/a | tee out",
+            # 可执行名**之前**的旗标：npx 自己吃掉（npm 10.9.2 实测 `npx --runInBand jest
+            # --listTests` ⇒ jest 收到零旗标、连 --listTests 都被吞），但段内保守判据
+            # 仍按「不注入」处理 —— 宁可少削峰，也不制造互斥命令把 jest 改死。
+            "npx --runInBand jest src/a",
+        )
+        for command in cases:
+            with self.subTest(command=command):
+                throttled, injections = dispatch.throttle_jest_max_workers([command])
+                self.assertEqual(throttled, [command])
+                self.assertEqual(injections, [])
+
+    # ③ npm 形态分形态判据：`--` 之后才透传给 jest（npm 实测 `npm test --runInBand`
+    #    脚本收到空参数 ⇒ npm 自己吃掉，不透传）⇒ `--` 之前的旗标不阻断削峰。
+
+    def test_npm_form_only_counts_run_in_band_forwarded_to_jest(self):
+        # npm 自己吃掉的旗标不是 jest 的串行旗标 ⇒ 削峰照常注入（否则 npm 形态的削峰被
+        # 绕过 ⇒ jest 照默认 worker 数跑，削峰名存实亡）。
+        self.assertEqual(dispatch.throttle_jest_max_workers(["npm test --runInBand"])[0],
+                         ["npm test --runInBand -- --max-workers=2"])
+        self.assertEqual(dispatch.throttle_jest_max_workers(["npm run test --runInBand"])[0],
+                         ["npm run test --runInBand -- --max-workers=2"])
+        # `--` 之后 ⇒ 透传给 jest ⇒ 认 ⇒ 不注入。
+        self.assertEqual(dispatch.throttle_jest_max_workers(["npm test -- --runInBand"])[0],
+                         ["npm test -- --runInBand"])
+        self.assertEqual(dispatch.throttle_jest_max_workers(["npm run test -- --runInBand"])[0],
+                         ["npm run test -- --runInBand"])
+
+    # ④ 已有 workers 旗标 ⇒ 保持原样；无并发参数 ⇒ 仍默认 --max-workers=2。
+
+    def test_existing_workers_flags_stay_verbatim(self):
+        for command in ("npx jest --max-workers=4 src/a", "npx jest --maxWorkers=50% src/a",
+                        "npx jest --maxWorkers 3", "npx jest --max-workers 1",
+                        "npx jest -w 4", "jest -w 50%", "npx jest -w4 src/a", "npx jest -w=4",
+                        "npm test -- --max-workers=1", "npm run test -- --maxWorkers=2 --coverage",
+                        "NODE_OPTIONS=1 npx jest --maxWorkers=2"):
+            with self.subTest(command=command):
+                throttled, injections = dispatch.throttle_jest_max_workers([command])
+                self.assertEqual(throttled, [command])
+                self.assertEqual(injections, [])
+
+    def test_no_concurrency_flag_still_gets_the_default_cap(self):
+        for command, expected in {
+            "npx jest": "npx jest --max-workers=2",
+            "jest": "jest --max-workers=2",
+            "node_modules/.bin/jest src/a": "node_modules/.bin/jest --max-workers=2 src/a",
+            "npm test": "npm test -- --max-workers=2",
+            "npm run test": "npm run test -- --max-workers=2",
+        }.items():
+            with self.subTest(command=command):
+                throttled, injections = dispatch.throttle_jest_max_workers([command])
+                self.assertEqual(throttled, [expected])
+                self.assertEqual(len(injections), 1)
+
+    # ⑤ 其余既有口径不变：分段 / env 前缀 / npm 的 `--` / 非 jest 命令。
+
+    def test_segmentation_env_prefix_double_dash_and_non_jest_unchanged(self):
+        cases = {
+            "npx jest a && git diff --check": "npx jest --max-workers=2 a && git diff --check",
+            "npm run typecheck && npx jest src/a":
+                "npm run typecheck && npx jest --max-workers=2 src/a",
+            "npx jest a && npx jest b": "npx jest --max-workers=2 a && npx jest --max-workers=2 b",
+            "TMPDIR=/tmp npx jest": "TMPDIR=/tmp npx jest --max-workers=2",
+            ENV_PINNED_JEST: ENV_PINNED_JEST_INJECTED,
+            "npm run test -- --coverage": "npm run test -- --max-workers=2 --coverage",
+            "npm test 2>&1": "npm test -- --max-workers=2 2>&1",
+        }
+        for command, expected in cases.items():
+            with self.subTest(command=command):
+                self.assertEqual(dispatch.throttle_jest_max_workers([command])[0], [expected])
+        for command in ("npm run typecheck", "npx tsc --noEmit", "echo jest",
+                        "cat jest.config.js", "npm run test:arch", "git diff --check"):
+            with self.subTest(command=command):
+                throttled, injections = dispatch.throttle_jest_max_workers([command])
+                self.assertEqual(throttled, [command])
+                self.assertEqual(injections, [])
+
+
 class JestMaxWorkersInjectionNoticeTest(unittest.TestCase):
     """文案钉子：每条被注入命令一行；含注入事实 + 值 + 常量名 + 注入后原文；多处注入标 count。"""
 
@@ -377,6 +536,34 @@ class AssignFlowTest(unittest.TestCase):
         self.assertEqual(args["verificationCommands"], [
             "npm test -- --max-workers=2", "npx jest --max-workers=2 src/b"])
         self.assertEqual(stderr.count("jest 削峰："), 2)
+
+    # ⑥ 串行旗标命令：请求体逐字不变 + **零** stderr 提示（不留痕 ⇒ 派单输出零回归）。
+    #    事故回归的流程级形态：task_1798616313701_50 的原命令发给 MCP 时必须原样。
+
+    def test_incident_command_is_sent_verbatim_with_no_notice(self):
+        code, stderr, args, calls = self._run_assign([], verification=(INCIDENT_COMMAND,))
+        self.assertEqual(code, 0)
+        self.assertEqual(args["verificationCommands"], [INCIDENT_COMMAND])
+        self.assertNotIn("jest 削峰", stderr)
+        self.assertNotIn("--max-workers", stderr)
+        self.assertIn("stratix_task_assign", calls)
+
+    def test_run_in_band_command_gets_no_injection_notice(self):
+        code, stderr, args, _ = self._run_assign(
+            [], verification=("npx jest --runInBand src/a", "npm test -- --runInBand"))
+        self.assertEqual(code, 0)
+        self.assertEqual(args["verificationCommands"], [
+            "npx jest --runInBand src/a", "npm test -- --runInBand"])
+        self.assertEqual(stderr.count("jest 削峰："), 0)
+
+    def test_npm_own_run_in_band_flag_still_gets_capped_and_noted(self):
+        # npm 自己吃掉的 `--runInBand` 不是 jest 的串行旗标 ⇒ 照常削峰 **且** 留痕
+        # （提示是「注入事实」，不是静默改写）。
+        code, stderr, args, _ = self._run_assign([], verification=("npm test --runInBand",))
+        self.assertEqual(code, 0)
+        self.assertEqual(args["verificationCommands"], ["npm test --runInBand -- --max-workers=2"])
+        self.assertEqual(stderr.count("jest 削峰："), 1)
+        self.assertIn("npm test --runInBand -- --max-workers=2", stderr)
 
 
 if __name__ == "__main__":
