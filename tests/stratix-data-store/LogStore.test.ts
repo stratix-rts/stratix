@@ -286,6 +286,14 @@ describe('LogStore', () => {
     });
 
     it('should return duration when log has endTime', async () => {
+      // 选型（方案 A，fake timers）——
+      // why 不用真实 Date.now 采样：getDuration 是纯算术（endTime - startTime，LogStore.ts:104），
+      //   全链无真实 setTimeout；断言窗 [999,1001] 在全量并行负载下被调度延迟打穿
+      //   （2026-12-30 实测 d=1003ms ⇒ 必红），真实时钟采样 = 抽签。
+      // why 不放宽上界（方案 B）：那只是把抽签窗口调大，抖动源还在。
+      // 做法：useFakeTimers() 把 Date.now 冻结在系统即时，两次采样坍缩成同一时刻，
+      //   d 精确 = 1000，零抖动；不引真实睡眠，测试还更快。
+      jest.useFakeTimers();
       await store.initialize();
       const startTime = Date.now() - 1000;
       const endTime = Date.now();
@@ -305,8 +313,8 @@ describe('LogStore', () => {
       });
 
       const duration = await logStore.getDuration('log-1');
-      expect(duration).toBeGreaterThanOrEqual(999);
-      expect(duration).toBeLessThanOrEqual(1001);
+      expect(duration).toBe(1000);
+      jest.useRealTimers();
     });
   });
 });
