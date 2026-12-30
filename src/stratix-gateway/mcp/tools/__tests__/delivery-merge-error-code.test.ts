@@ -9,15 +9,17 @@
  * 禁止事项：不打桩 git —— 合并端口是替身，工具层零 git 动作（碰了即炸）。
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { judgeDeliveryHeadTip } from '@stratix-rts/task-engine';
 import type { TaskResultEnvelope } from '../../../../app/services/task-result';
 import { createMemoryTaskDriverStateStore, createTaskDriverService } from '../../../../app/services/task-driver';
 import { createStore } from '../../../../core/store';
 import type { CharacterTask } from '../../../../core/types';
 import { McpToolError } from '../../envelope';
+import { DELIVERY_MERGES_AUDIT_FILE_NAME } from '../orchestration';
 import type { DeliveryMergeReceipt } from '../../../service/delivery-merge-node';
 import type { McpHost } from '../../types';
 import { deliveryMergeTool } from '../orchestration';
@@ -179,5 +181,40 @@ describe('delivery_merge 失败回执的 error_code 透传', () => {
     expect(error.details).toBeDefined();
     expect('error_code' in (error.details ?? {})).toBe(false);
     expect(error.details?.scene).toBe('/root');
+  });
+
+  it('③ 登记头 ↔ 分支 tip 分叉（并回资格门）⇒ details.error_code=delivery_head_tip_diverged，且台账零行', async () => {
+    // 合并端口**不会**被派（拒绝发生在动手前）—— 回执给什么都无所谓，这里给「本会并成」的那笔。
+    const { host } = setup({
+      outcome: 'merged',
+      mergeCommit: 'c'.repeat(40),
+      branch: BRANCH,
+      baseCommit: BASE_COMMIT,
+      detail: null,
+      scene: null,
+    });
+    // 同一份 verdict（判定只此一份，在 @stratix-rts/task-engine；git 探测在 gateway 组合根）。
+    const diverged = judgeDeliveryHeadTip({
+      branch: BRANCH,
+      registeredHead: HEAD_COMMIT,
+      branchTip: 'e'.repeat(40),
+      uniqueCommitCount: 2,
+      changedFiles: ['reports/weak-model/task_head_tip.md'],
+      alreadyOnBaseline: false,
+      sameTreeAsMergePoint: false,
+    });
+    const hostWithProbe = { ...host, deliveryHeadTip: () => diverged } as McpHost;
+
+    const error = await callRejected(hostWithProbe);
+
+    expect(error.code).toBe('illegal_transition');
+    expect(error.details?.error_code).toBe('delivery_head_tip_diverged');
+    expect(error.details?.registered_head).toBe(HEAD_COMMIT);
+    expect(error.details?.branch_tip).toBe('e'.repeat(40));
+    expect(error.details?.unique_commit_count).toBe(2);
+    expect(error.details?.changed_files).toEqual(['reports/weak-model/task_head_tip.md']);
+    // 台账零行：拒绝发生在任何台账写入之前（账本先写、审计后记的纪律不破）。
+    const auditFile = path.join(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME);
+    expect(existsSync(auditFile) ? readFileSync(auditFile, 'utf8').trim() : '').toBe('');
   });
 });
