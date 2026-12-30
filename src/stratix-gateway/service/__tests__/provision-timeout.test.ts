@@ -271,6 +271,109 @@ describe('受理段快速失败护栏：真挂起 ⇒ 合成受理段超时终�
   });
 });
 
+describe('受理段快速失败护栏：per-task 窗口（@since task_1798591680085_7）', () => {
+  it('spawn options 带正整数 provisionTimeoutMs ⇒ 优先于包装级 timeoutMs（60 生效，不是 20）', async () => {
+    const { transport, calls } = fakeTransport([{ kind: 'hang', runId: 'run-pt-1' }]);
+    const wrapped = wrapProvisionTimeoutTransport(transport, {
+      timeoutMs: 20,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: NO_SESSION_PROBE,
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', {
+      workspace: WORKSPACE,
+      runId: 'run-pt-1',
+      provisionTimeoutMs: 60,
+    })) {
+      out.push(event);
+    }
+
+    // 包装级 20ms 到点时窗口已被 per-task 60ms 接管 ⇒ 60ms 才合成终局（20ms 不杀）。
+    expect(calls[0]?.options?.signal?.aborted).toBe(true);
+    expect(out).toHaveLength(2);
+    const failure = out[1];
+    expect(failure).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    if (failure?.type !== 'error') throw new Error('应当是 error 事件');
+    // 死因文案里的窗口 = per-task 60ms（不是包装级 20ms）。
+    expect(failure.message).toContain('60ms 内三信号皆零');
+  });
+
+  it('包装级没给 timeoutMs ⇒ per-task 窗口独立生效（不依赖服务级缺省通道）', async () => {
+    const { transport } = fakeTransport([{ kind: 'hang', runId: 'run-pt-2' }]);
+    const wrapped = wrapProvisionTimeoutTransport(transport, {
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: NO_SESSION_PROBE,
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', {
+      workspace: WORKSPACE,
+      runId: 'run-pt-2',
+      provisionTimeoutMs: 25,
+    })) {
+      out.push(event);
+    }
+
+    expect(out).toHaveLength(2);
+    const failure = out[1];
+    expect(failure).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    if (failure?.type !== 'error') throw new Error('应当是 error 事件');
+    expect(failure.message).toContain('25ms 内三信号皆零');
+  });
+
+  it('非法值（0 / 负数）回落包装级窗口（缺省口径：不抛错不打断派单链）', async () => {
+    for (const illegal of [0, -5]) {
+      const { transport } = fakeTransport([{ kind: 'hang', runId: `run-pt-3-${illegal}` }]);
+      const wrapped = wrapProvisionTimeoutTransport(transport, {
+        timeoutMs: 20,
+        workspaceGitActivityProbe: NO_COMMIT_PROBE,
+        workspaceDirtyProbe: () => '',
+        sessionEventLivenessProbe: NO_SESSION_PROBE,
+      });
+
+      const out: TransportEvent[] = [];
+      for await (const event of wrapped.spawn('干活', {
+        workspace: WORKSPACE,
+        runId: `run-pt-3-${illegal}`,
+        provisionTimeoutMs: illegal,
+      })) {
+        out.push(event);
+      }
+
+      // 回落包装级 20ms ⇒ 合成终局文案里是 20ms（不是非法值本身）。
+      expect(out).toHaveLength(2);
+      const failure = out[1];
+      expect(failure).toMatchObject({ type: 'error', code: 'idle_timeout' });
+      if (failure?.type !== 'error') throw new Error('应当是 error 事件');
+      expect(failure.message).toContain('20ms 内三信号皆零');
+    }
+  });
+
+  it('缺省（spawn options 不带键）⇒ 包装级窗口原样生效（服务级缺省通道零变化）', async () => {
+    const { transport } = fakeTransport([{ kind: 'hang', runId: 'run-pt-4' }]);
+    const wrapped = wrapProvisionTimeoutTransport(transport, {
+      timeoutMs: 20,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: NO_SESSION_PROBE,
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE, runId: 'run-pt-4' })) {
+      out.push(event);
+    }
+
+    expect(out).toHaveLength(2);
+    const failure = out[1];
+    expect(failure).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    if (failure?.type !== 'error') throw new Error('应当是 error 事件');
+    expect(failure.message).toContain('20ms 内三信号皆零');
+  });
+});
+
 describe('受理段快速失败护栏：健康路径零回归', () => {
   it('accepted 后吐出 message ⇒ 计时解除，事件逐条透传，无合成终局', async () => {
     const events: TransportEvent[] = [

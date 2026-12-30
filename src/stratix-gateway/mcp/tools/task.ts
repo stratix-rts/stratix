@@ -709,6 +709,11 @@ export function assignmentReceipt(
     //   显式传值时本键不存在 —— 回执形状与旧版逐字不变（零变化钉子）。
     ...(timeoutWarning ? { timeout_default_warning: timeoutWarning } : {}),
     idle_timeout_ms: task.idleTimeoutMs ?? null,
+    // 受理段窗口回显（@since task_1798591680085_7）：与 idle_timeout_ms 同款**恒带**
+    //   （没点名 ⇒ null = 用运行时缺省 120000ms）。键枚举测试已同步入列。
+    //   why in 守卫：入参是 CharacterTask | PersistedTaskRecord 联合 —— 持久化记录
+    //   （重启后的幂等重放路径）没有这个字段（本单持久化链不在写范围），如实回 null。
+    provision_timeout_ms: 'provisionTimeoutMs' in task ? (task.provisionTimeoutMs ?? null) : null,
     max_output_events: task.maxOutputEvents ?? null,
     workspace: workspace ? {
       base_ref: workspace.baseRef ?? 'HEAD',
@@ -2642,7 +2647,7 @@ const taskAssignToolBase: ToolSpec = {
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
     '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/ mission_terminal（mission_id 指向终态（done / cancelled）编组任务，details.reason=mission_terminal_done / mission_terminal_cancelled）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/ unsupported_kind（目标 CLI 不支持 referenceFiles，不可重试）/',
-    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events / baseline_command_timeout_ms 越界、origin 非法、顶层未知字段 —— 下划线拼写（mission_id / timeout_ms）会被拼写归一层归一成驼峰后照收，schema 之外的真未知字段一律拒收）。`,
+    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / provision_timeout_ms / max_output_events / baseline_command_timeout_ms 越界、origin 非法、顶层未知字段 —— 下划线拼写（mission_id / timeout_ms）会被拼写归一层归一成驼峰后照收，schema 之外的真未知字段一律拒收）。`,
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -2687,6 +2692,16 @@ const taskAssignToolBase: ToolSpec = {
         maximum: MAX_TASK_IDLE_TIMEOUT_MS,
         description:
           `连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 ${RECOMMENDED_IDLE_TIMEOUT_MS}；正整数为自定义阈值，上限 3600000。`,
+      },
+      provision_timeout_ms: {
+        type: 'integer',
+        minimum: 1,
+        maximum: MAX_TASK_IDLE_TIMEOUT_MS,
+        description:
+          'openclaw 型执行体的受理段（provision）快速失败窗口（毫秒，可选，@since task_1798591680085_7）。' +
+          '受理段＝首个非 accepted 事件之前的窗口：到点且三信号（输出事件 / 工作区变更 / 会话事件推进）皆零才判死。' +
+          '缺省不发送 → 用运行时缺省 120000ms（冷启动慢的执行体可显式放宽，如 300000）；正整数原样透传，上限 3600000。' +
+          '与 idle_timeout_ms 是两个窗口：idle 管「工作段连续无输出」，本窗只管受理段。',
       },
       max_output_events: {
         type: 'integer',
@@ -3005,6 +3020,13 @@ const taskAssignToolBase: ToolSpec = {
     }) ?? DEFAULT_BASELINE_COMMAND_TIMEOUT_MS;
     const requestedIdleTimeout = optionalInteger(args, 'idle_timeout_ms', {
       min: 0,
+      max: MAX_TASK_IDLE_TIMEOUT_MS,
+    });
+    // 受理段窗口（@since task_1798591680085_7）：可选正整数，缺省 undefined ⇒ 命令不带键
+    //   （缺省语义零变化）。无 0 展开语义（idle 的 0→推荐默认不适用：受理段窗口传 0 无意义，
+    //   schema minimum 1 与此处的 min:1 都会拒收）。上限复用 idle 的 3600000。
+    const provisionTimeoutMs = optionalInteger(args, 'provision_timeout_ms', {
+      min: 1,
       max: MAX_TASK_IDLE_TIMEOUT_MS,
     });
     const requestedMaxOutputEvents = optionalInteger(args, 'max_output_events', {
@@ -4332,6 +4354,8 @@ const taskAssignToolBase: ToolSpec = {
       missionId,
       timeoutMs: requestedTimeout,
       idleTimeoutMs,
+      // 受理段窗口（@since task_1798591680085_7）：缺省 undefined ⇒ 命令不带键（零变化钉子）。
+      ...(provisionTimeoutMs !== undefined ? { provisionTimeoutMs } : {}),
       maxOutputEvents: maxOutputEventsEffective,
       idempotencyKey,
       driver,

@@ -215,6 +215,11 @@ export interface TaskManager {
     readonly missionId?: string | null;
     readonly timeoutMs?: number;
     readonly idleTimeoutMs?: number;
+    /**
+     * openclaw 受理段快速失败窗口（ms，可选，@since task_1798591680085_7）：
+     * 派单合同 provision_timeout_ms 原样带过（进任务快照），缺省无键（老调用方逐字不变）。
+     */
+    readonly provisionTimeoutMs?: number;
     readonly maxOutputEvents?: number;
     readonly idempotencyKey?: string;
     readonly driver?: string;
@@ -421,6 +426,11 @@ class Manager implements TaskManager {
     readonly missionId?: string | null;
     readonly timeoutMs?: number;
     readonly idleTimeoutMs?: number;
+    /**
+     * openclaw 受理段快速失败窗口（ms，可选，@since task_1798591680085_7）：
+     * 派单合同 provision_timeout_ms 原样带过（进任务快照），缺省无键（老调用方逐字不变）。
+     */
+    readonly provisionTimeoutMs?: number;
     readonly maxOutputEvents?: number;
     readonly idempotencyKey?: string;
     readonly driver?: string;
@@ -526,6 +536,8 @@ class Manager implements TaskManager {
         missionId: input.missionId,
         timeoutMs: input.timeoutMs,
         idleTimeoutMs: input.idleTimeoutMs,
+        // 受理段窗口（@since task_1798591680085_7）：给了才带这个键（缺省 = 无键）。
+        provisionTimeoutMs: input.provisionTimeoutMs,
         maxOutputEvents: input.maxOutputEvents,
         idempotencyKey: input.idempotencyKey,
         driver,
@@ -626,6 +638,8 @@ class Manager implements TaskManager {
         missionId: input.missionId,
         timeoutMs: input.timeoutMs,
         idleTimeoutMs: input.idleTimeoutMs,
+        // 受理段窗口（@since task_1798591680085_7）：给了才带这个键（缺省 = 无键）。
+        provisionTimeoutMs: input.provisionTimeoutMs,
         maxOutputEvents: input.maxOutputEvents,
         idempotencyKey: input.idempotencyKey,
         driver,

@@ -2175,6 +2175,17 @@ export type HudCommand =
       timeoutMs?: number;
       /** 可选 idle 超时；缺省不启用。 */
       idleTimeoutMs?: number;
+      /**
+       * openclaw 型执行体的**受理段（provision）快速失败窗口**（ms，可选，
+       * @since task_1798591680085_7）：任务合同显式点名受理段窗口时随任务快照带过，
+       * app 层 executionOptionsFor 把它展开成 spawn options 的 per-task 窗口
+       * （provision-timeout 包装层逐轮优先取它，缺省回落 120000ms 服务级缺省）。
+       * why 与 idleTimeoutMs 分开：idle 窗管「工作段连续无输出」，本窗管「受理段
+       * （首个非 accepted 事件前）零产出」—— 两个窗口不是同一个东西
+       * （事故 task_1798588978752_15/_20/_23：派单端把 300000 传进 idle_timeout_ms，
+       * 运行时仍按 120000 判 provision_timeout）。core 只原样带过，不校验（校验在派单面）。
+       */
+      provisionTimeoutMs?: number;
       /** 可选输出事件预算；缺省不限。 */
       maxOutputEvents?: number;
       /** 可选幂等派单键；core 与 SQLite 唯一索引共同防止重复执行。 */

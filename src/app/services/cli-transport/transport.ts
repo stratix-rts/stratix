@@ -683,6 +683,17 @@ export interface SpawnOptions {
    */
   readonly idleTimeoutMs?: number;
   /**
+   * openclaw 型执行体的**受理段（provision）快速失败窗口**（ms，可选，
+   * @since task_1798591680085_7）—— 任务合同显式给了 `provision_timeout_ms` 时的 per-task 窗口。
+   *
+   * why 走 spawn options 而不是 wrap 工厂参数：受理段护栏是**工厂级**包装
+   *   （`wrapProvisionTimeoutTransport` 在 transport 工厂里每 kind 包一次，包装点拿不到任务），
+   *   per-task 值只有逐轮的 spawn options 才带得进来（mrt 车道画像经 options0 取窗口同款风格）。
+   * 消费方只有 provision-timeout.ts 的包装层：本键 > 服务级缺省（`PROVISION_TIMEOUT_DEFAULT_MS`
+   * = 120000ms）。缺省（不带键）= 服务级缺省 ⇒ 判死窗口、日志、死因文案逐字不变。
+   */
+  readonly provisionTimeoutMs?: number;
+  /**
    * **冷启动宽限**（ms，@since task_1797483518554_3）—— 首 token 还没出来的冷启动窗内，
    * 空闲看门狗**不判死**（「挂载中 ≠ 死亡」）。
    *

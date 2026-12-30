@@ -201,6 +201,12 @@ export function createQueuedTask(input: {
   readonly instanceId?: ProjectInstanceId | null;
   readonly timeoutMs?: number;
   readonly idleTimeoutMs?: number;
+  /**
+   * openclaw 型执行体的**受理段（provision）快速失败窗口**（ms，可选，
+   * @since task_1798591680085_7）：派单合同 provision_timeout_ms 随任务快照带过，
+   * core 只原样带过不校验（校验在派单面）；缺省 = 不带这个键（老调用方逐字不变）。
+   */
+  readonly provisionTimeoutMs?: number;
   readonly maxOutputEvents?: number;
   readonly idempotencyKey?: string;
   readonly driver?: string;
@@ -249,6 +255,10 @@ export function createQueuedTask(input: {
       : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
     ...(input.idleTimeoutMs !== undefined ? { idleTimeoutMs: input.idleTimeoutMs } : {}),
+    // 受理段窗口（@since task_1798591680085_7）：给了才带这个键（缺省 = 无键，回执/快照逐字不变）。
+    ...(input.provisionTimeoutMs !== undefined
+      ? { provisionTimeoutMs: input.provisionTimeoutMs }
+      : {}),
     ...(input.maxOutputEvents !== undefined ? { maxOutputEvents: input.maxOutputEvents } : {}),
     ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
     ...(input.driver !== undefined ? { driver: input.driver } : {}),

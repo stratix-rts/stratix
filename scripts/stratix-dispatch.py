@@ -17,7 +17,7 @@
       [--baseline-preflight fast|all|off] \
       [--target-repo server|world|docs] \
       [--skip-host-cli-precheck] \
-      [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
+      [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--provision-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
   stratix-dispatch.py merge --task-id task_xxx [--driver DRIVER] [--instance ID] [--rescue] [--merge-failed] [--supersede] \
@@ -79,6 +79,12 @@ character_ 前缀的值一律视为 id 直传，原样透传，不做二次查�
                       缺省不发送 → 公开默认 idle_timeout_ms=null（不启用判死）。
                       传 0 由 MCP 展开为推荐默认 900000ms（15 分钟；弱模型首 token
                       静默思考期误杀防护，task_1798219418614_44 R2 上调）；正整数原样透传。
+                      上限 3600000（1 小时）。
+  --provision-timeout-ms openclaw 型执行体的受理段（provision）快速失败窗口（毫秒），
+                      透传 MCP 的 provision_timeout_ms。受理段＝首个非 accepted
+                      事件之前的窗口：到点且三信号皆零才判死。缺省不发送 → 运行时
+                      缺省 120000ms（冷启动慢的执行体如本地大模型可显式放宽，
+                      例如 300000）；正整数原样透传，下限 1（0 无意义，不收）。
                       上限 3600000（1 小时）。
   --max-output-events 非终态输出事件数预算，透传 MCP 的 max_output_events。
                       缺省不发送 → 公开默认 max_output_events=null（不限）。
@@ -519,6 +525,7 @@ TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 MAX_WAIT_TIMEOUT_MS = 60000
 # 预算参数上限（与 MCP 侧 task.ts 的 MAX_TASK_IDLE_TIMEOUT_MS / MAX_TASK_OUTPUT_EVENTS 对齐）。
 MAX_IDLE_TIMEOUT_MS = 3_600_000
+MAX_PROVISION_TIMEOUT_MS = 3_600_000
 MAX_OUTPUT_EVENTS = 1_000_000
 # assign 缺省超时（task_1797616350988_28）：脚本缺省发送 timeout_ms=1800000，不再
 # 「缺省不发送」—— MCP 侧缺省 600000，真实任务大概率撞线被 SIGTERM 误杀（今日两单
@@ -5012,6 +5019,11 @@ def parser() -> argparse.ArgumentParser:
                          "缺省不发送（公开默认 null = 不启用判死）；"
                          "传 0 由 MCP 展开为推荐默认 900000ms（15 分钟，静默思考期误杀防护），"
                          "正整数原样透传；上限 3600000")
+    ap.add_argument("--provision-timeout-ms", type=budget_int, metavar="MS",
+                    help="可选：透传 provision_timeout_ms（openclaw 受理段快速失败窗口，毫秒）；"
+                         "受理段＝首个非 accepted 事件之前的窗口；"
+                         "缺省不发送（运行时缺省 120000ms）；正整数原样透传，下限 1，"
+                         "上限 3600000 —— 冷启动慢的执行体可显式放宽")
     ap.add_argument("--max-output-events", type=budget_int, metavar="N",
                     help="可选：透传 max_output_events（非终态输出事件数预算）；"
                          "缺省不发送（公开默认 null = 不限）；"
@@ -5219,6 +5231,7 @@ def main(argv: list[str] | None = None) -> int:
     whitespace_evidence_hints: list[dict] = []
     if a.cmd != "assign":
         for flag, value in (("--idle-timeout-ms", a.idle_timeout_ms),
+                            ("--provision-timeout-ms", a.provision_timeout_ms),
                             ("--max-output-events", a.max_output_events),
                             ("--title", a.title),
                             ("--mission-id", a.mission_id),
@@ -5241,6 +5254,11 @@ def main(argv: list[str] | None = None) -> int:
                 ap.error("--idle-timeout-ms 不能为负数")
             if a.idle_timeout_ms > MAX_IDLE_TIMEOUT_MS:
                 ap.error(f"--idle-timeout-ms 不能超过 {MAX_IDLE_TIMEOUT_MS}")
+        if a.provision_timeout_ms is not None:
+            if a.provision_timeout_ms < 1:
+                ap.error("--provision-timeout-ms 必须是正整数（≥1，0 无意义）")
+            if a.provision_timeout_ms > MAX_PROVISION_TIMEOUT_MS:
+                ap.error(f"--provision-timeout-ms 不能超过 {MAX_PROVISION_TIMEOUT_MS}")
         if a.max_output_events is not None:
             if a.max_output_events < 0:
                 ap.error("--max-output-events 不能为负数")
@@ -5688,6 +5706,10 @@ def main(argv: list[str] | None = None) -> int:
     # 0 也原样透传：MCP 负责把 0 展开成推荐默认，脚本不自行展开。
     if a.idle_timeout_ms is not None:
         args["idle_timeout_ms"] = a.idle_timeout_ms
+    # 受理段窗口：只在调用方显式提供时透传，缺省不发送 —— 公开默认不带键
+    # （运行时按缺省 120000ms 判，缺省语义零变化）。
+    if a.provision_timeout_ms is not None:
+        args["provision_timeout_ms"] = a.provision_timeout_ms
     if a.max_output_events is not None:
         args["max_output_events"] = a.max_output_events
     # 目标标题：只在调用方显式提供时透传（trim 后的原值），缺省不发送 ——
@@ -5775,7 +5797,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"worktree: {worktree_path}")
     # 回执里回显实际生效的预算值（MCP 展开后的真值），便于调用方确认。
     if isinstance(out, dict):
-        for key in ("idle_timeout_ms", "max_output_events"):
+        for key in ("idle_timeout_ms", "provision_timeout_ms", "max_output_events"):
             value = out.get(key)
             if value is not None:
                 print(f"{key}: {value}")

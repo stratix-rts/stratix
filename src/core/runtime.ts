@@ -967,6 +967,8 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           missionId,
           timeoutMs: command.timeoutMs,
           idleTimeoutMs: command.idleTimeoutMs,
+          // 受理段窗口（@since task_1798591680085_7）：原样透传（给了才带键，缺省 undefined）。
+          provisionTimeoutMs: command.provisionTimeoutMs,
           maxOutputEvents: command.maxOutputEvents,
           idempotencyKey: command.idempotencyKey,
           driver: command.driver,
