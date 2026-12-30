@@ -283,6 +283,14 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
                           （task_1798319598398_7）。jest-only 命中不追加；
                           **warn-and-continue**：exit 0、不拦派单、不改写合同；
                           无 tsc / typecheck 词形 ⇒ 不打印（既有派单输出零回归）。
+  jest 削峰（@since task_1798589255167_17；仅 assign 生效；改写**发给 MCP 的验收
+                          命令文本**这一层）：验收链里 jest 词形命令（npx jest /
+                          直接 jest / npm test / npm run test）未带 --max-workers /
+                          --maxWorkers 的，在发给 MCP 前注入 --max-workers=2（直接
+                          jest 形态插在 jest 可执行名之后；npm test 形态经 `--` 透传
+                          追加段尾）；已有的原样尊重、非 jest 词形零改动；注入发生
+                          stderr 每条命令打一行（注入事实 + 值 + 注入后原文），不静默。
+                          本地预检段读的仍是原始命令（预检门禁 / 退出码零改动）。
 
 预置目录登记（仅 assign 生效；缺省不发送，保持公开默认）：
   --preset-path PATH             可重复：每出现一次，就把 PATH 按序追加进发给
@@ -535,6 +543,13 @@ REROUTE_POLICIES = ("allow_reroute", "queue", "reject")
 # 旗标 choices 直接吃这份词表：三值之外 argparse 本地拒派（退出码 2，零副作用），
 # 权威枚举校验仍在 MCP 侧 optionalEnum。
 BASELINE_PREFLIGHT_MODES = ("fast", "all", "off")
+# jest 削峰注入值（task_1798589255167_17 · mission_1798589236956_27）：派单验收链里 jest 词形
+# 命令（npx jest / 直接 jest / npm test / npm run test）**未带** --max-workers / --maxWorkers
+# 时，发给 MCP 前注入 `--max-workers=<本值>`（一处可调）。背景 reports/perf/baseline-report.md
+# 候选 #3：验收链跑 jest 时两个 jest-worker 各占 1325 / 1502MB、合计 CPU 306%，autopilot
+# 单元 cgroup peak 3.9G（上限 high=5G）；自动驾驶并行 3-4 车道同时跑全量 jest 会撞顶被
+# OOM 杀。已有 --max-workers / --maxWorkers 的原样尊重；注入发生 stderr 留痕（不静默）。
+JEST_MAX_WORKERS_INJECT = "2"
 _id = [100]
 
 
@@ -3047,10 +3062,23 @@ def _tokenize_command(command: str) -> list[tuple[str, str]]:
       `!` 是 shell 逻辑非 —— 两者都不是被验证的仓内路径，不该被要求进 allowedPaths
       （同日实测：重定向目标被当仓内路径 ⇒ 派单方被要求把它补进合同 ⇒ 冤杀）。
     返回 [(文本, 形态)]；形态 ∈ word / operator / redirect_target。
+    内核是 _scan_command_spans（同一把尺 + 字符跨度，task_1798589255167_17 给 jest 削峰
+    按跨度往原串插字用）；这里只投影掉跨度 —— 既有调用点（合同一致性预检 / 编译配置面 /
+    写形状 / 输出副作用 …）的返回形状与分词结果逐字不变。
     """
-    tokens: list[tuple[str, str]] = []
+    return [(text, kind) for text, kind, _start, _end in _scan_command_spans(command)]
+
+
+def _scan_command_spans(command: str) -> list[tuple[str, str, int, int]]:
+    """_tokenize_command 的内核：同口径分词，每个 token 附字符跨度 (文本, 形态, 起, 止)。
+
+    止 = 词尾之后的位置（原串里的插字点）。jest 削峰要在 `npx jest` 的 jest 可执行名
+    **之后**原样插字 —— 不重排空白、不丢引号，只认跨度、不重拼 token。
+    """
+    tokens: list[tuple[str, str, int, int]] = []
     current = ""
     started = False
+    start = 0
     quote: str | None = None
     pending_redirect_target = False
     index = 0
@@ -3060,7 +3088,7 @@ def _tokenize_command(command: str) -> list[tuple[str, str]]:
         nonlocal current, started
         if not started:
             return
-        tokens.append((current, kind))
+        tokens.append((current, kind, start, index))
         current = ""
         started = False
 
@@ -3090,7 +3118,9 @@ def _tokenize_command(command: str) -> list[tuple[str, str]]:
             continue
         if char in ('"', "'"):
             quote = char
-            started = True
+            if not started:
+                start = index
+                started = True
             index += 1
             continue
         if char in " \t\n\r":
@@ -3100,9 +3130,11 @@ def _tokenize_command(command: str) -> list[tuple[str, str]]:
         if char in ('>', '<'):
             # 重定向操作符（`>` `>>` `<` `<<`，可带 fd 前缀 `2>` `1>`）。
             fd = ""
+            operator_start = index
             if started:
                 if current.isdigit():
                     fd = current
+                    operator_start = start
                     current = ""
                     started = False
                 else:
@@ -3111,14 +3143,16 @@ def _tokenize_command(command: str) -> list[tuple[str, str]]:
             if next_char == char:
                 operator += char
                 index += 1
-            tokens.append((operator, "operator"))
+            tokens.append((operator, "operator", operator_start, index + 1))
             pending_redirect_target = True
             index += 1
             continue
         if char == '&' and pending_redirect_target:
             # `2>&1` —— 目标是 fd 复制（&1），不是路径。
+            if not started:
+                start = index
+                started = True
             current += char
-            started = True
             index += 1
             while index < length and command[index].isdigit():
                 current += command[index]
@@ -3129,35 +3163,38 @@ def _tokenize_command(command: str) -> list[tuple[str, str]]:
             flush_word()
             pending_redirect_target = False
             doubled = index + 2 < length and command[index + 2] == '>'
-            tokens.append(("&>>" if doubled else "&>", "operator"))
-            index += 3 if doubled else 2
+            operator_text = "&>>" if doubled else "&>"
+            tokens.append((operator_text, "operator", index, index + len(operator_text)))
+            index += len(operator_text)
             pending_redirect_target = True
             continue
         if char == '&' and next_char == '&':
             flush_word()
             pending_redirect_target = False
-            tokens.append(("&&", "operator"))
+            tokens.append(("&&", "operator", index, index + 2))
             index += 2
             continue
         if char == '|' and next_char == '|':
             flush_word()
             pending_redirect_target = False
-            tokens.append(("||", "operator"))
+            tokens.append(("||", "operator", index, index + 2))
             index += 2
             continue
         if char in ('|', ';'):
             flush_word()
             pending_redirect_target = False
-            tokens.append((char, "operator"))
+            tokens.append((char, "operator", index, index + 1))
             index += 1
             continue
         if char == '!' and not started and (next_char is None or next_char.isspace()):
             # 独立的 `!`（shell 逻辑非）：前缀操作符，不是引用路径。
-            tokens.append(("!", "operator"))
+            tokens.append(("!", "operator", index, index + 1))
             index += 1
             continue
+        if not started:
+            start = index
+            started = True
         current += char
-        started = True
         index += 1
     flush("redirect_target" if pending_redirect_target else "word")
     return tokens
@@ -3577,6 +3614,170 @@ def tsc_dist_build_warning_message(commands: list[str]) -> str:
     for command in commands:
         lines.append(f"  · tsc dist 前置：命令「{command}」"
                      "→ 先构建 @stratix-rts/task-engine 的 dist 再跑 tsc")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# jest 削峰：验收链 jest 自动限 worker 数（task_1798589255167_17 · mission_1798589236956_27）
+# ---------------------------------------------------------------------------
+# 证据（reports/perf/baseline-report.md 瘦身候选 #3，2026-12-30 06:15 采样）：派单验收链
+# 跑 jest 时两个 jest-worker 各占 1325 / 1502MB、合计 CPU 306%，autopilot systemd 单元
+# cgroup peak 3.9G（上限 high=5G）；自动驾驶并行 3-4 车道，多条任务的验收链同时跑全量
+# jest 会撞顶被 OOM 杀 —— 资源上限要在撞上之前治（/tmp inode 危机同款教训）。
+#
+# 判据（**纯函数，零副作用**；只动「发给 MCP 的验收命令文本」这一层）：
+#   1. 分词复用 _scan_command_spans（与合同一致性预检 / 编译配置面提示同一把尺：
+#      引号感知 + 操作符切段 + 重定向目标标记），按 `&&` / `||` / `|` / `;` 切段，
+#      **逐段**判词形（`npx jest a && npm run build` 的第二段没有 jest，不动）；
+#   2. 段内词形：跳过环境变量前缀（`TMPDIR=/tmp`）与 `env` 前缀（`env PATH=… npx jest`）、
+#      包管理器 runner（npx / yarn / pnpm，含其旗标与 exec / run 子词）之后，第一个
+#      实词是 jest 可执行名（_is_jest_executable：`jest` / `node_modules/.bin/jest`）
+#      ⇒ 直接 jest 形态；第一个实词是 npm 且脚本名是 test（`npm test` / `npm run test`
+#      / `npm run -s test`）⇒ npm test 形态（本仓 package.json 的 test 脚本 = jest；
+#      其它脚本名不认 —— `npm run test:arch` 这类不在合同词形面内，零改动）。
+#      其它实词（typecheck / tsc / python3 / bash …）⇒ 不是 jest，零改动；
+#      `echo jest` / `cat jest.config.js` 这类「jest 不是命令词」的不命中；
+#      `sudo -u x npx jest` 这类带独立值旗标的包裹词不认（值表猜不准 ⇒ 宁可不注入）；
+#   3. 段内已有 `--max-workers` / `--maxWorkers`（单独一词或 `=值` 形态）⇒ 原样尊重，
+#      不覆盖（显式值赢）。jest 可执行名之后的 `-w`（jest 的 --maxWorkers 短形：
+#      `-w 4` / `-w4` / `-w=4` / `-w50%` 都认）同样尊重：jest 29.7 实测 yargs 同键
+#      **先出现者赢**（`--max-workers=2 -w 4` ⇒ 2），注入在
+#      `-w 4` 之前会把用户值压掉；npm 段的 `-w` 是 workspace 旗标，
+#      不当 workers 旗标认；
+#   4. 注入位置按**字符跨度**往原串插字（不重排空白、不丢引号）：直接 jest 形态插在
+#      jest 可执行名**之后**（`npx jest --max-workers=2 src/a`，在任何位置参数 / 重定向
+#      之前 —— jest 旗标的合法位置）；npm test 形态追加段尾、经 npm 的 `--` 透传
+#      （`npm test -- --max-workers=2`）；段内已有 `--` ⇒ 紧跟其后插
+#      （`npm run test -- --max-workers=2 --coverage`）—— 不加第二个 `--`，否则 jest 侧
+#      yargs 把它当位置参数（测试路径模式）⇒ 限档失效甚至 No tests found。
+# 行为：注入发生 ⇒ stderr 每条命令一行（注入事实 + 值 + 注入后原文），不静默；零命中
+# ⇒ 返回与输入逐字相等的新 list、不打印（既有派单输出零回归）。不改合同语义 / 预检门禁 /
+# 退出码 —— 本地预检段读的仍是原始命令，MCP 侧 G2 收到的是削峰后的文本。
+
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_COMMAND_PREFIX_WORDS = frozenset({"env"})
+_JS_PACKAGE_RUNNERS = frozenset({"npx", "yarn", "pnpm"})
+_RUNNER_SUBWORDS = frozenset({"exec", "run"})
+_SEGMENTING_OPERATORS = frozenset({"&&", "||", "|", ";"})
+_NPM_RUN_WORDS = frozenset({"run", "run-script"})
+_NPM_SCRIPT_JEST = "test"
+_JEST_WORKERS_FLAGS = ("--max-workers", "--maxWorkers")
+_JEST_SHORT_WORKERS_FLAG_RE = re.compile(r"-w(?:=.*|[\d.]+%?)?")
+
+
+def _segment_has_jest_workers_flag(texts) -> bool:
+    """段内是否已带 `--max-workers` / `--maxWorkers`（单独一词或 `=值` 形态）。"""
+    for text in texts:
+        for flag in _JEST_WORKERS_FLAGS:
+            if text == flag or text.startswith(flag + "="):
+                return True
+    return False
+
+
+def _find_segment_jest_injection(spans: list[tuple[str, str, int, int]]) -> tuple[bool, int] | None:
+    """一个命令段（两个切段操作符之间）的 jest 词形判定 ⇒ (是否经 npm 的 `--` 透传, 插入偏移) 或 None。
+
+    偏移 = 原串里的插字点（紧贴目标词之后）：直接 jest 形态贴 jest 可执行名之后；
+    npm test 形态贴段尾（或段内已有的 `--` 之后）。
+    """
+    words = [(text, end) for text, kind, _start, end in spans if kind == "word"]
+    if not words:
+        return None
+    if _segment_has_jest_workers_flag(text for text, _end in words):
+        return None
+
+    def _jest_form(position: int, end: int) -> tuple[bool, int] | None:
+        # jest 可执行名之后的 `-w` 是 --maxWorkers 短形（jest 29.7 实测 yargs 同键先出现者
+        # 赢：注入在 `-w 4` 之前会压掉用户值）⇒ 显式给了同样原样尊重。三种短形都认
+        # （`-w 4` / `-w4` / `-w=4` / `-w50%`）；只看 jest 之后的：npx 自己的旗标在
+        # jest 之前，与 jest 无关。
+        if any(_JEST_SHORT_WORKERS_FLAG_RE.fullmatch(later_text)
+               for later_text, _later_end in words[position + 1:]):
+            return None
+        return False, end
+
+    state = "command"
+    for position, (text, end) in enumerate(words):
+        if state == "command":
+            if _ENV_ASSIGNMENT_RE.match(text) or text in _COMMAND_PREFIX_WORDS:
+                continue
+            if text in _JS_PACKAGE_RUNNERS:
+                state = "runner"
+                continue
+            if _is_jest_executable(text):
+                return _jest_form(position, end)
+            if text == "npm":
+                state = "npm"
+                continue
+            return None
+        if state == "runner":
+            if text.startswith("-") or text in _RUNNER_SUBWORDS:
+                continue
+            if _is_jest_executable(text):
+                return _jest_form(position, end)
+            return None
+        # state ∈ {npm, npm_run}：等脚本名；npm 自己的旗标（-s / --silent …）跳过。
+        if text.startswith("-"):
+            continue
+        if state == "npm" and text in _NPM_RUN_WORDS:
+            state = "npm_run"
+            continue
+        if text != _NPM_SCRIPT_JEST:
+            return None
+        # `npm test` / `npm run test`：段内已有 `--` ⇒ 紧跟其后；否则追加段尾。
+        for later_text, later_end in words[position + 1:]:
+            if later_text == "--":
+                return False, later_end
+        return True, words[-1][1]
+    return None
+
+
+def throttle_jest_max_workers(commands, max_workers: str = JEST_MAX_WORKERS_INJECT
+                              ) -> tuple[list[str], list[dict]]:
+    """验收命令链的 jest 削峰（纯函数，无副作用）—— 返回 (削峰后命令链, 注入记录)。
+
+    注入记录按命令链原序：{"index", "command"（原文）, "injected"（削峰后）,
+    "count"（该条注入处数）}；零注入 ⇒ 第二项为 []、第一项与输入逐字相等（调用点据此
+    不打印）。输入 list 不被原地修改。
+    """
+    flag = f"--max-workers={max_workers}"
+    throttled: list[str] = []
+    injections: list[dict] = []
+    for index, command in enumerate(commands):
+        segments: list[list[tuple[str, str, int, int]]] = [[]]
+        for span in _scan_command_spans(command):
+            if span[1] == "operator" and span[0] in _SEGMENTING_OPERATORS:
+                segments.append([])
+            else:
+                segments[-1].append(span)
+        insertions = [found for found in
+                      (_find_segment_jest_injection(segment) for segment in segments)
+                      if found is not None]
+        if not insertions:
+            throttled.append(command)
+            continue
+        text = command
+        # 从右往左插，先插的不挤占后面目标的偏移。
+        for via_double_dash, offset in reversed(insertions):
+            piece = (" -- " if via_double_dash else " ") + flag
+            text = text[:offset] + piece + text[offset:]
+        throttled.append(text)
+        injections.append({"index": index, "command": command,
+                           "injected": text, "count": len(insertions)})
+    return throttled, injections
+
+
+def jest_max_workers_injection_notice(injections: list[dict],
+                                      max_workers: str = JEST_MAX_WORKERS_INJECT) -> str:
+    """注入提示文案 —— 每条被注入的命令一行（注入事实 + 值 + 注入后原文），不静默。"""
+    lines: list[str] = []
+    for item in injections:
+        count = f"（共 {item['count']} 处）" if item["count"] > 1 else ""
+        lines.append(
+            f"jest 削峰：验收命令「{item['command']}」未带 --max-workers / --maxWorkers ⇒ "
+            f"已注入 --max-workers={max_workers}{count}（JEST_MAX_WORKERS_INJECT，一处可调）"
+            f"→「{item['injected']}」"
+        )
     return "\n".join(lines)
 
 
@@ -5465,6 +5666,16 @@ def main(argv: list[str] | None = None) -> int:
     if a.extra_verify_glob:
         args["verificationCommands"] = [*args["verificationCommands"],
                                         *a.extra_verify_glob]
+    # jest 削峰（task_1798589255167_17 · mission_1798589236956_27）：发给 MCP 的验收命令
+    # 文本在**构造末尾**过一遍 —— jest 词形（npx jest / 直接 jest / npm test / npm run test）
+    # 未带 --max-workers / --maxWorkers ⇒ 注入 --max-workers=JEST_MAX_WORKERS_INJECT；
+    # 已有原样尊重、非 jest 词形零改动、注入发生 ⇒ stderr 每条一行（不静默）。只动这一层：
+    # 上面所有本地预检（合同一致性 / 编译配置面 / 输出副作用 …）读的仍是原始命令，
+    # 合同语义 / 预检门禁 / 退出码零改动；--extra-verify-glob 追加进来的命令同样过削峰。
+    throttled_commands, jest_injections = throttle_jest_max_workers(args["verificationCommands"])
+    if jest_injections:
+        args["verificationCommands"] = throttled_commands
+        print(jest_max_workers_injection_notice(jest_injections), file=sys.stderr)
     if a.idempotency_key:
         args["idempotencyKey"] = a.idempotency_key
     # 任务超时（task_1797616350988_28）：显式给了 --timeout-ms 原样透传（用户值赢）；

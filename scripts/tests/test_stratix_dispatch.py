@@ -135,7 +135,8 @@ class DispatchTest(unittest.TestCase):
                 "src/app", "scripts/tool.py", "src/__tests__", "__tests__", "docs/rubric/**",
             ],
             "forbiddenPaths": ["src/app/secret.ts", "scripts/old.py"],
-            "verificationCommands": ["npm test", "npm run typecheck"],
+            # jest 削峰（task_1798589255167_17）：npm test 词形未带 --max-workers ⇒ 发 MCP 前注入。
+            "verificationCommands": ["npm test -- --max-workers=2", "npm run typecheck"],
             "timeout_ms": 1800000,
             "idempotencyKey": "stable-key",
         })
@@ -942,9 +943,10 @@ class DispatchTest(unittest.TestCase):
         ])
         name, args = server.calls[1]
         self.assertEqual(name, "stratix_task_assign")
-        # glob 原样追加在显式验收命令**尾部**。
+        # glob 原样追加在显式验收命令**尾部**（jest 削峰只动 jest 词形那条：注入
+        # --max-workers=2 在 jest 可执行名之后；glob 不是 jest 词形，原样不动）。
         self.assertEqual(args["verificationCommands"], [
-            "npx jest src/app/services/cli-transport --silent",
+            "npx jest --max-workers=2 src/app/services/cli-transport --silent",
             "src/app/__tests__/cli-transport-*.test.ts",
         ])
 
@@ -962,9 +964,10 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(code, 0)
         name, args = server.calls[1]
         self.assertEqual(name, "stratix_task_assign")
-        # 每出现一次追加一条：原样、保序、可重复（不去重不改写）。
+        # 每出现一次追加一条：原样、保序、可重复（不去重不改写；`npm test` 是 jest 词形，
+        # 削峰注入 --max-workers=2 —— 与 glob 无关）。
         self.assertEqual(args["verificationCommands"], [
-            "npm test",
+            "npm test -- --max-workers=2",
             "src/app/__tests__/a-*.test.ts",
             "src/app/__tests__/b-*.test.ts",
             "src/app/__tests__/a-*.test.ts",
@@ -987,11 +990,12 @@ class DispatchTest(unittest.TestCase):
 
         flagged_args = dict(with_flag.calls[1][1])
         plain_args = dict(without_flag.calls[1][1])
-        # 追加量 = 显式验收命令 + glob；不传旗标的一侧 verificationCommands 逐字不变。
+        # 追加量 = 显式验收命令 + glob；不传旗标的一侧只有 jest 削峰注入（npm test 词形
+        # ⇒ --max-workers=2，两侧同款），glob 条目原样不动。
         self.assertEqual(flagged_args.pop("verificationCommands"), [
-            "npm test", "src/app/__tests__/cli-transport-*.test.ts",
+            "npm test -- --max-workers=2", "src/app/__tests__/cli-transport-*.test.ts",
         ])
-        self.assertEqual(plain_args.pop("verificationCommands"), ["npm test"])
+        self.assertEqual(plain_args.pop("verificationCommands"), ["npm test -- --max-workers=2"])
         # 除追加进 verificationCommands 的 glob 外逐字一致（不多不少）：
         # 不传旗标时请求体与既有公开默认行为逐字相同，不新增任何键。
         self.assertEqual(flagged_args, plain_args)
@@ -1038,7 +1042,7 @@ class DispatchTest(unittest.TestCase):
         _, idem_args = server.calls[1]
         self.assertEqual(idem_args["idempotencyKey"], "stable-key")
         self.assertEqual(idem_args["verificationCommands"], [
-            "npm test", "src/app/__tests__/cli-transport-*.test.ts",
+            "npm test -- --max-workers=2", "src/app/__tests__/cli-transport-*.test.ts",
         ])
 
         # ② --mission-id 照旧：mission_status 只读预检先行，mission_id 逐字透传。
@@ -1057,7 +1061,7 @@ class DispatchTest(unittest.TestCase):
         _, mission_args = mission_server.calls[2]
         self.assertEqual(mission_args["mission_id"], "mission_demo")
         self.assertEqual(mission_args["verificationCommands"], [
-            "npm test", "src/app/__tests__/cli-transport-*.test.ts",
+            "npm test -- --max-workers=2", "src/app/__tests__/cli-transport-*.test.ts",
         ])
 
         # ③ 写范围自洽预检照旧：派生 __tests__ 被 forbidden 压住 ⇒ 零副作用拒派

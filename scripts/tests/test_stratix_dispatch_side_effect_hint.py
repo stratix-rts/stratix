@@ -166,7 +166,9 @@ class AssignFlowTest(unittest.TestCase):
         code, stderr, args, _ = self._run_assign([], verification=("npm test",))
         self.assertEqual(code, 0)
         self.assertNotIn(HINT_HEADER, stderr)
-        self.assertEqual(args["verificationCommands"], ["npm test"])
+        # 本提示不改写命令；请求里的 --max-workers=2 来自 jest 削峰（task_1798589255167_17），
+        # 与本提示无关。
+        self.assertEqual(args["verificationCommands"], ["npm test -- --max-workers=2"])
 
     def test_tailed_near_relative_prints_no_hint(self):
         code, stderr, _, _ = self._run_assign(
