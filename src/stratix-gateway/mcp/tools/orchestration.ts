@@ -926,6 +926,15 @@ const serializedMerge = serializer(async (
             branch_tip: verdict.branchTip,
             unique_commit_count: verdict.uniqueCommitCount,
             changed_files: verdict.changedFiles === null ? null : [...verdict.changedFiles],
+            // rebase 重写链窄豁免的结论（@since task_1798621012056_77 · R3）—— 与 dry_run 的
+            //   head_tip 段**同一组事实**（两入口同尺）：走到这里 = 不等价（或判不了）⇒ 照旧拒。
+            rebased_chain: verdict.rebasedChain === undefined || verdict.rebasedChain === null
+              ? null
+              : {
+                equivalent: verdict.rebasedChain.equivalent,
+                registered_commit_count: verdict.rebasedChain.registeredCommitCount,
+                tip_commit_count: verdict.rebasedChain.tipCommitCount,
+              },
             error_code: DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
           },
         },
@@ -1343,6 +1352,15 @@ export const deliveryMergeTool: ToolSpec = {
           unique_commit_count: headTip.verdict.uniqueCommitCount,
           changed_files: headTip.verdict.changedFiles === null ? null : [...headTip.verdict.changedFiles],
           blocking: headTip.verdict.blocking,
+          // rebase 重写链窄豁免的结论（@since task_1798621012056_77 · R3）：null = 本次没问；
+          //   equivalent=true ⇒ tip 侧重写链与登记交付**逐提交 patch 等价**（并回不引入新内容）。
+          rebased_chain: headTip.verdict.rebasedChain === undefined || headTip.verdict.rebasedChain === null
+            ? null
+            : {
+              equivalent: headTip.verdict.rebasedChain.equivalent,
+              registered_commit_count: headTip.verdict.rebasedChain.registeredCommitCount,
+              tip_commit_count: headTip.verdict.rebasedChain.tipCommitCount,
+            },
           why: headTip.verdict.why,
         },
         checks,

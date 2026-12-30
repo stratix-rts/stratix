@@ -96,6 +96,18 @@
  *      信封的原始 baseCommit **继续**用于交付线路由与回执（不改写、不伪造）；未并回分叉**仍**阻断
  *      （`alreadyOnBaseline` 豁免没被删、没被同树豁免掩盖）；同树豁免与其它既有形态逐字不变。
  *
+ *  14. **rebase 重写链的窄豁免**（@since task_1798621012056_77 · R3）—— rebase 会**重写**同一交付链的
+ *      sha ⇒ 登记 sha（rebase 前）永远 ≠ tip（rebase 后）⇒ 第 12 条那道闸把「同一条交付的重写链」
+ *      当成「未复核的额外提交」而阻断（实证：父会话收割流程是「worker 分支先 rebase 到最新 master，
+ *      再 `stratix_delivery_merge` 并回」⇒ 并回 master 的是**重写后的链**，而台账记的仍是 rebase 前
+ *      的 sha ⇒ 交割血统探针永远判「不在 master 血统上」）。
+ *      豁免**极窄**，必须用**真实 git 证据**证明：登记交付链与 tip 侧重写链**逐提交 patch 等价**
+ *      （`git patch-id --stable` 链对照 —— rebase 改 sha 不改改动内容），**且** tip 侧
+ *      **不含任何额外未复核提交**（两侧「非基线」提交的枚数相等）。
+ *      明确**不按** changed-files 相同 / 树相同 / 「tip 是登记头后代」放行 —— 那三条都会把
+ *      「多一个没复核过的提交」放过去。判不了（基线拿不到 / 探针崩了 / 空改动提交没有 patch-id）
+ *      ⇒ **不豁免**（不猜）；闸位、既有形态、死因码、拒绝文案逐字不变。
+ *
  * @since task_1797327504494_37
  * @since task_1797523891956_9 · detached HEAD 守卫 + 同树 already_merged 幂等
  * @since task_1798154863587_1 · 幂等门先走 + 拒收信封带回落根变量名与修复线索
@@ -129,7 +141,9 @@ import {
   DELIVERY_HEAD_TIP_DIVERGED_ERROR_CODE,
   DELIVERY_HEAD_TIP_REGUIDE,
   judgeDeliveryHeadTip,
+  type DeliveryChainCommitFact,
   type DeliveryHeadTipVerdict,
+  type DeliveryRebasedChainFacts,
 } from '@stratix-rts/task-engine';
 
 /** 一致性闸的结论、死因码与修复指引从 task-engine 原样透出（调用方据此处置，不复制判定）。 */
@@ -387,6 +401,111 @@ function probeAlreadyOnBaseline(
   if (verdicts.some((item) => item === 'ancestor')) return true;
   if (verdicts.every((item) => item === 'not-ancestor')) return false;
   return null;
+}
+
+/**
+ * `git patch-id --stable` 的**批量**读数（@since task_1798621012056_77 · R3）。
+ *
+ * 输入：`git log --format='commit %H' -p` 的输出（每个提交一段「commit <sha>」+ diff）；
+ * 输出：提交号 → patch-id 的映射（sha1 / sha256 两种摘要长度都认）。
+ * 判不了（探针崩了 / 退出码非 0）⇒ null（不猜）。
+ *
+ * why 用 git 自己的 patch-id：rebase 只改提交 sha、**不改改动内容** ⇒ patch-id 是
+ *   「同一份改动」跨重写的稳定指纹。**明确不按** changed-files 相同 / 树相同放行 ——
+ *   那两条都会把「多一个没复核过的提交」放过去（实证 task_1798598851410_1 的形状）。
+ * 一次 git log + 一次 git patch-id ⇒ **链长不影响进程数**（性能：不做逐提交 spawn）。
+ */
+function parsePatchIds(
+  runner: typeof spawnSync,
+  cwd: string,
+  diffText: string,
+  timeoutMs: number,
+): Map<string, string> | null {
+  const result = runner('git', ['patch-id', '--stable'], {
+    cwd,
+    timeout: timeoutMs,
+    encoding: 'utf8',
+    windowsHide: true,
+    // patch-id 从 **stdin** 读 diff ⇒ 这里必须给 pipe（既有 run() 助手是 ignore stdin）。
+    input: diffText,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  if (result.status === null || result.status !== 0) return null;
+  const patchIds = new Map<string, string>();
+  for (const line of (result.stdout ?? '').split('\n')) {
+    // patch-id 的输出行：<patch-id> <commit-id>。
+    const matched = line.trim().match(/^([0-9a-f]{40}|[0-9a-f]{64})\s+([0-9a-f]{40}|[0-9a-f]{64})$/);
+    if (matched) patchIds.set(matched[2], matched[1]);
+  }
+  return patchIds;
+}
+
+/**
+ * 一侧交付链的**逐提交事实**（提交号 + patch-id；@since task_1798621012056_77 · R3）。
+ *
+ * 范围语义：`git rev-list --reverse --first-parent <range...>` —— 链是**线性**的（旧 → 新）。
+ * patch-id 按**提交号**对照（不按下标）⇒ git log 的列举顺序变化不影响结果。
+ * 判不了（探针崩了 / 范围不合法）⇒ null ⇒ 上层**不豁免**。
+ */
+function probeChainFacts(
+  runner: typeof spawnSync,
+  cwd: string,
+  rangeArgs: readonly string[],
+  timeoutMs: number,
+): readonly DeliveryChainCommitFact[] | null {
+  const listed = run(runner, cwd, ['rev-list', '--reverse', '--first-parent', ...rangeArgs], timeoutMs);
+  if (listed.status !== 0) return null;
+  const commits = listed.stdout
+    .split('\n')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  if (commits.length === 0) return [];
+  const logged = run(
+    runner,
+    cwd,
+    ['log', '--format=commit %H', '-p', '--reverse', '--first-parent', ...rangeArgs],
+    timeoutMs,
+  );
+  if (logged.status !== 0) return null;
+  const patchIds = parsePatchIds(runner, cwd, logged.stdout, timeoutMs);
+  if (patchIds === null) return null;
+  return commits.map((commit) => ({ commit, patchId: patchIds.get(commit) ?? null }));
+}
+
+/**
+ * **rebase 重写链**的只读证据采集（@since task_1798621012056_77 · R3）。
+ *
+ * what：采集两侧「**不在并回落点基线血统上**」的提交链的逐提交 patch-id：
+ *   - 登记侧：`原始分叉点..登记头` 里不在基线血统上的提交 —— **登记过的那份交付**；
+ *   - tip 侧：tip 链上不在基线血统上的提交 —— **并回真正会带进主线的内容**。
+ * 两侧**都在基线血统上**的提交不计入（那是基线自己的历史，并回不引入新内容）。
+ *
+ * 两侧枚数相等且逐提交 patch-id 全等 ⇒ 「同一份交付经 rebase 重写」（sha 变了、内容没变）；
+ * 枚数不等 ⇒ tip 侧**多出**没复核过的提交（实证 task_1798598851410_1 的形状）⇒ 上层不豁免。
+ *
+ * 口径：判不了（并回落点基线拿不到 / 探针崩了 / 空改动提交没有 patch-id）⇒ null
+ *   （**不豁免**，不猜）。只读：不改引用、不并回、不动工作树、不落台账。
+ */
+function probeRebasedChainFacts(
+  runner: typeof spawnSync,
+  cwd: string,
+  baseCommit: string,
+  registeredHead: string,
+  tip: string,
+  timeoutMs: number,
+): DeliveryRebasedChainFacts | null {
+  const baseline = probeCurrentBaseline(runner, cwd, timeoutMs);
+  if (baseline.kind !== 'sha') return null;
+  const registered = probeChainFacts(
+    runner,
+    cwd,
+    [`${baseCommit}..${registeredHead}`, '--not', baseline.sha],
+    timeoutMs,
+  );
+  if (registered === null) return null;
+  const tipChain = probeChainFacts(runner, cwd, [tip, '--not', baseline.sha], timeoutMs);
+  if (tipChain === null) return null;
+  return { registered, tip: tipChain };
 }
 
 /**
@@ -888,6 +1007,13 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
     const alreadyOnBaseline = probeAlreadyOnBaseline(runner, root, tip.sha, input.baseCommit, timeoutMs);
     // 同树事实与门三同款：比对**登记头**的树 vs 并回落点 HEAD 的树（门三判 already_merged 的那一把尺）。
     const sameTree = probeSameTree(runner, root, input, timeoutMs);
+    // **rebase 重写链**的窄豁免证据（@since task_1798621012056_77 · R3）—— 只有「分叉且并回
+    //   不是空动作」这条**异常路径**才问（正常路径零额外探针：并回是低频动作，闸位是热路径）。
+    //   证据 = 两侧「不在并回落点基线血统上」的提交链的**逐提交 patch-id**；判不了 ⇒ null
+    //   （不豁免、不猜）。豁免判定本身在 @stratix-rts/task-engine（判据只有一份）。
+    const rebasedChain = (alreadyOnBaseline === true || sameTree.kind === 'same')
+      ? null
+      : probeRebasedChainFacts(runner, root, input.baseCommit, registeredHead, tip.sha, timeoutMs);
     return judgeDeliveryHeadTip({
       branch,
       registeredHead,
@@ -896,6 +1022,7 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
       changedFiles,
       alreadyOnBaseline,
       sameTreeAsMergePoint: sameTree.kind === 'same' ? true : sameTree.kind === 'different' ? false : null,
+      rebasedChain,
     });
   };
 

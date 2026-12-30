@@ -28,6 +28,49 @@
  *   3. **不改任何既有口径**：G2 / 写范围 / failed_is_truth 一律不放宽，本件只多一道闸。
  */
 
+/**
+ * 交付链上一枚提交的**只读事实**（gateway 只读 git 探针采集；判不了 = null）。
+ *
+ * @since task_1798621012056_77 · R3
+ */
+export interface DeliveryChainCommitFact {
+  /** 提交号（完整 sha）。 */
+  readonly commit: string;
+  /**
+   * 该提交的 **patch-id**（`git patch-id --stable` 的输出）—— rebase 只改提交 sha、
+   * **不改改动内容** ⇒ patch-id 是「同一份改动」跨重写的稳定指纹。
+   * null = 拿不到（空改动提交没有 diff / 探针判不了）⇒ 证不了等价（不猜）。
+   */
+  readonly patchId: string | null;
+}
+
+/**
+ * **rebase 重写链**窄豁免的事实（两侧的「非基线」提交链；@since task_1798621012056_77 · R3）。
+ *
+ * 两侧都只取「**不在并回落点基线血统上**」的提交 ——
+ *   已经在基线上的提交并回**不引入新内容**（那是基线自己的历史），不算交付内容。
+ */
+export interface DeliveryRebasedChainFacts {
+  /** 登记交付链：信封原始分叉点 → 登记头之间、不在基线血统上的提交（旧 → 新）。 */
+  readonly registered: readonly DeliveryChainCommitFact[];
+  /** tip 侧：tip 链上不在基线血统上的提交（旧 → 新）—— 并回真正会带进主线的内容。 */
+  readonly tip: readonly DeliveryChainCommitFact[];
+}
+
+/**
+ * rebase 重写链窄豁免的**结论**（父会话据此核对「为什么没被闸拦住」）。
+ *
+ * @since task_1798621012056_77 · R3
+ */
+export interface DeliveryRebasedChainVerdict {
+  /** true = tip 侧重写链与登记交付链**逐提交 patch 等价**（并回不引入新内容）。 */
+  readonly equivalent: boolean;
+  /** 登记交付链（非基线提交）的枚数。 */
+  readonly registeredCommitCount: number;
+  /** tip 侧非基线提交的枚数。 */
+  readonly tipCommitCount: number;
+}
+
 /** 并回前的一致性事实（由 gateway 组合根的只读 git 探针采集；判不了 = null）。 */
 export interface DeliveryHeadTipFacts {
   /** 交付分支（信封 workspace.branch）。 */
@@ -47,6 +90,12 @@ export interface DeliveryHeadTipFacts {
    * null = 判不了。
    */
   readonly sameTreeAsMergePoint: boolean | null;
+  /**
+   * **rebase 重写链**的窄豁免事实（@since task_1798621012056_77 · R3）：登记交付链与 tip 侧的
+   * 重写链**逐提交 patch 等价**、且 tip 侧**不含任何额外未复核提交**。
+   * null / 缺省 = 判不了（探针缺席 / 证据不足）⇒ **不豁免**（既有形态不变）。
+   */
+  readonly rebasedChain?: DeliveryRebasedChainFacts | null;
   /** 探针侧的补充说明（判不了时写明是哪一项拿不到）；可空。 */
   readonly probeNote?: string | null;
 }
@@ -64,6 +113,12 @@ export interface DeliveryHeadTipVerdict {
   readonly branchTip: string | null;
   readonly uniqueCommitCount: number | null;
   readonly changedFiles: readonly string[] | null;
+  /**
+   * rebase 重写链窄豁免的结论（@since task_1798621012056_77 · R3）：
+   * null = 本次**没问**（登记头 == tip 的快路径 / 判不了的形态）；
+   * equivalent=true ⇒ tip 侧重写链与登记交付**逐提交 patch 等价**（并回不引入新内容）。
+   */
+  readonly rebasedChain?: DeliveryRebasedChainVerdict | null;
   /** 面向人的一句结论（两个完整 sha / 独有提交数 / 改动文件清单 / 修复指引都在这里）。 */
   readonly why: string;
 }
@@ -87,6 +142,39 @@ function renderChangedFiles(changedFiles: readonly string[] | null): string {
 }
 
 /**
+ * 「同一份交付经 rebase 重写」的**唯一判据**（纯函数、零 IO；@since task_1798621012056_77 · R3）。
+ *
+ * 判据：两侧提交**枚数相等**且**逐提交 patch-id 全等**。
+ *
+ * why 这么窄（每一条都对着一个真实的事故形态）：
+ *   - **枚数相等** ⇒ tip 侧**没有多出任何提交** —— 多一个 = 多一份没复核过的内容
+ *     （实证 task_1798598851410_1 的形状）⇒ 照旧阻断；
+ *   - **逐提交 patch-id 全等** ⇒ 每一枚提交都是**同一份改动**（rebase 改 sha，不改内容）；
+ *   - **任一枚拿不到 patch-id**（空改动提交 / 探针判不了）⇒ 证不了 ⇒ **不豁免**（不猜）。
+ *
+ * 明确**不做**的放行（那三条都留着照旧阻断）：按 changed-files 相同、按树相同、
+ * 按「tip 是登记头的后代」—— 它们都会把「多一个没复核过的提交」放过去。
+ */
+export function isRebasedChainEquivalent(facts: DeliveryRebasedChainFacts | null | undefined): boolean {
+  if (!facts) return false;
+  const registered = facts.registered;
+  const tip = facts.tip;
+  // 没有可对照的登记交付 ⇒ 证不了（不豁免）。
+  if (registered.length === 0) return false;
+  // tip 侧多出 / 少出提交 ⇒ 有额外未复核提交（或登记的交付没被带上）⇒ 不豁免。
+  if (tip.length !== registered.length) return false;
+  for (let index = 0; index < registered.length; index += 1) {
+    const registeredPatch = registered[index]?.patchId ?? null;
+    const tipPatch = tip[index]?.patchId ?? null;
+    // 空改动提交 / 探针判不了 ⇒ 证不了（不猜、不豁免）。
+    if (registeredPatch === null || tipPatch === null) return false;
+    // 逐提交不等价 ⇒ 不是同一份交付的重写链。
+    if (registeredPatch !== tipPatch) return false;
+  }
+  return true;
+}
+
+/**
  * 一致性闸的**唯一判据**（纯函数、零 IO）。
  *
  * 判序：登记头缺 ⇒ unknown（不阻断）→ 分支 tip 缺 ⇒ unknown（不阻断）→ 相等 ⇒ consistent
@@ -106,6 +194,7 @@ export function judgeDeliveryHeadTip(facts: DeliveryHeadTipFacts): DeliveryHeadT
       branchTip: null,
       uniqueCommitCount: null,
       changedFiles: null,
+      rebasedChain: null,
       why: `信封没有交付登记头（workspace.headCommit）—— 判不了，不阻断（${facts.probeNote ?? '登记头缺失'}）`,
     };
   }
@@ -118,6 +207,7 @@ export function judgeDeliveryHeadTip(facts: DeliveryHeadTipFacts): DeliveryHeadT
       branchTip: null,
       uniqueCommitCount: null,
       changedFiles: null,
+      rebasedChain: null,
       why: `交付分支 ${branch} 的 tip 在合并根里拿不到 —— 判不了，不阻断（${facts.probeNote ?? '分支引用不在合并根'}）`,
     };
   }
@@ -130,6 +220,7 @@ export function judgeDeliveryHeadTip(facts: DeliveryHeadTipFacts): DeliveryHeadT
       branchTip,
       uniqueCommitCount: facts.uniqueCommitCount,
       changedFiles: facts.changedFiles,
+      rebasedChain: null,
       why: `交付登记头与分支 tip 一致（${registeredHead}）—— 并回的就是登记过的那份`,
     };
   }
@@ -137,14 +228,21 @@ export function judgeDeliveryHeadTip(facts: DeliveryHeadTipFacts): DeliveryHeadT
   // diverged：并回是不是空动作？空动作 ⇒ 既有「已并回」形态不得改变（不阻断）。
   const alreadyOnBaseline = facts.alreadyOnBaseline === true;
   const sameTree = facts.sameTreeAsMergePoint === true;
-  const blocking = !alreadyOnBaseline && !sameTree;
+  // rebase 重写链的**窄豁免**（@since task_1798621012056_77 · R3）：登记交付与 tip 侧的
+  //   重写链**逐提交 patch 等价**、且 tip 侧**不许多出提交** ⇒ 并回不引入新内容 ⇒ 放行。
+  //   判不了（facts.rebasedChain 缺省 / null）⇒ 不豁免（既有形态不变，不猜）。
+  const rebasedChain = facts.rebasedChain ?? null;
+  const rebasedEquivalent = isRebasedChainEquivalent(rebasedChain);
+  const blocking = !alreadyOnBaseline && !sameTree && !rebasedEquivalent;
   const countText = facts.uniqueCommitCount === null ? '提交数判不了' : `${facts.uniqueCommitCount} 个提交`;
   const filesText = renderChangedFiles(facts.changedFiles);
   const emptyAction = alreadyOnBaseline
     ? '分支 tip 已在基线血统上（并回是空动作）'
     : sameTree
       ? '登记头的树与并回点同树（并回是空动作）'
-      : null;
+      : rebasedEquivalent
+        ? `tip 侧的 rebase 重写链与登记交付链逐提交 patch 等价（${rebasedChain?.registered.length ?? 0} 枚提交 patch-id 全等、tip 侧无额外提交）⇒ 并回不引入新内容`
+        : null;
   return {
     kind: 'diverged',
     blocking,
@@ -153,8 +251,13 @@ export function judgeDeliveryHeadTip(facts: DeliveryHeadTipFacts): DeliveryHeadT
     branchTip,
     uniqueCommitCount: facts.uniqueCommitCount,
     changedFiles: facts.changedFiles,
+    rebasedChain: rebasedChain === null ? null : {
+      equivalent: rebasedEquivalent,
+      registeredCommitCount: rebasedChain.registered.length,
+      tipCommitCount: rebasedChain.tip.length,
+    },
     why: blocking
       ? `交付登记头（${registeredHead}）与分支 ${branch} 的 tip（${branchTip}）分叉：tip 相对登记头独有 ${countText}，改动文件：${filesText} —— 并回会把这些未经复核 / 门禁 / 写范围审计的提交带进主线。${DELIVERY_HEAD_TIP_REGUIDE}`
-      : `交付登记头（${registeredHead}）与分支 ${branch} 的 tip（${branchTip}）分叉（tip 相对登记头独有 ${countText}，改动文件：${filesText}），但 ${emptyAction} ⇒ 并回不引入新内容，放行（既有「已并回」形态不变）`,
+      : `交付登记头（${registeredHead}）与分支 ${branch} 的 tip（${branchTip}）分叉（tip 相对登记头独有 ${countText}，改动文件：${filesText}），但 ${emptyAction} ⇒ 放行（并回不引入新内容）`,
   };
 }
