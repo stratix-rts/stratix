@@ -12,6 +12,9 @@ export * from './mission-deferral';
 export * from './decomposition';
 export * from './mission-queue';
 export * from './delivery-gates';
+// @since task_1798616313701_50：交付登记头与交付分支 tip 的**一致性纯判定件**（并回资格门用）——
+//   判定与差异形状只此一份；git 探测留在 gateway 组合根（本包零 IO）。
+export * from './delivery-head-tip';
 // @since task_1798317732446_1：附加仓交付进入统一交付血统事实的纯判据（mission_38：主仓纯报告豁免
 //   不得掩盖附加仓未并回的代码交付）—— 探针 / 台账由服务侧守门闭包注入，本包零 IO。
 export * from './extra-repo-lineage';

@@ -88,6 +88,7 @@ import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot'
 import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, ProjectInstanceId, TaskStatus, WorldState } from '../../core/types';
 import type {
+  DeliveryHeadTipVerdict,
   DeliveryMergeReceipt,
   DeliveryReviewOverrideEvidence,
 } from '../../stratix-gateway/service/delivery-merge-node';
@@ -1991,6 +1992,29 @@ export interface McpHost {
      */
     readonly reviewOverride?: DeliveryReviewOverrideEvidence | null;
   }) => Promise<DeliveryMergeReceipt>;
+  /**
+   * 交付**登记头 ↔ 分支 tip 一致性只读探针**（可选；@since task_1798616313701_50）——
+   *   `stratix_delivery_merge` 的**并回资格门**用它在**动手之前**问一次：
+   *   「并回的那份东西」是不是**恰好**是「复核 / 登记过的那份」（信封 workspace.headCommit vs
+   *   并回落点里交付分支 `refs/heads/<branch>` 的 tip）。
+   *
+   * why 需要它（实证 task_1798598851410_1）：登记 head=0a334e6a、分支 tip=63e5abc2 —— tip 独含
+   *   正式报告与 L0/L3 原始产物；只看登记头的并回闸会把**没复核过**的提交并进主线，而台账与
+   *   复核证据记的却是登记头（账面与实物对不上）。
+   *
+   * 契约：
+   *   - **只读**（零 git 写动作：不并回、不改引用、不动工作树、不落台账）；
+   *   - **判定只有一份**（@stratix-rts/task-engine 的 `judgeDeliveryHeadTip`）—— 本端口只透传
+   *     verdict，不复制判定；
+   *   - **两个入口同尺**：dry_run 预检与真合并拿到的是同一个 verdict；
+   *   - 缺省（undefined）= 本进程没这个探针（stdio 等宿主）⇒ 工具层如实报「判不了」且**不阻断**
+   *     （判不了 ≠ 判没了；既有形态不得改变）。
+   */
+  readonly deliveryHeadTip?: (input: {
+    readonly branch: string;
+    readonly baseCommit: string;
+    readonly headCommit: string | null;
+  }) => DeliveryHeadTipVerdict | null;
   /**
    * 发版部署口（@since task_1797327504494_37，v1.64）—— `stratix_release_deploy` 的唯一落点：
    *   重启本实例（走显式注册的 pid 登记通道；**自己的 pid 永不杀**——重启自己不可能）+

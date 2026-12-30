@@ -1315,6 +1315,15 @@ export async function startGatewayService(
     readonly headCommit?: string | null;
   }) =>
     mergeDeliveryNode.merge(input);
+  // 交付**登记头 ↔ 分支 tip 一致性只读探针**（@since task_1798616313701_50）：stratix_delivery_merge
+  //   的并回资格门在**动手之前**问一次「并回的是不是登记过的那份」—— 零副作用（只读 git 探针 +
+  //   纯判定）；dry_run 预检与真合并**同一把尺子**（同一个 verdict）。公共端点与副驾端点同一个实例。
+  const deliveryHeadTip = (input: {
+    readonly branch: string;
+    readonly baseCommit: string;
+    readonly headCommit: string | null;
+  }) =>
+    mergeDeliveryNode.checkHeadTip(input);
   // 发版部署口（@since task_1797332795253_52 · v1.64）：stratix_release_deploy 的生产实现 ——
   //   重启通道（读显式登记的 dev-processes.json，自己的 pid 永不杀）+ health.commit 预算核对。
   //   ownPid = 本网关进程；pid 登记文件走缺省口径（XDG state 目录，与 scripts/runtime-paths.mjs
@@ -1497,6 +1506,10 @@ export async function startGatewayService(
   //   CoreMcpHostOptions：context.ts 不在本单合同内（options 形状改不了），McpHost 可选键
   //   展开等价（缺省宿主不挂这个键 ⇒ 工具如实报 internal_error 的口径不变）。
   ...{ missionPipelines: service.mission },
+  // 登记头 ↔ 分支 tip 一致性只读探针（@since task_1798616313701_50）：走展开注而不是
+  //   CoreMcpHostOptions（context.ts 不在本单合同内）—— McpHost 可选键展开等价（缺省宿主不挂这个键
+  //   ⇒ 工具层如实报「判不了」且不阻断的口径不变）。
+  ...{ deliveryHeadTip },
   ...runReceiptPorts };
   const processTree = createProcessTree({
     dataDir,
@@ -1620,6 +1633,9 @@ export async function startGatewayService(
     // 「把角色登记到指定副本」口（@since task_1798582816926_20 · 断点②）：副驾端点与公共端点
     //   同一个实例 —— 同一把尺子。
     ...{ registerCharacterInInstance },
+  // 登记头 ↔ 分支 tip 一致性只读探针（@since task_1798616313701_50）：副驾端点与公共端点**同一把尺子**
+  //   （同一个探针实例，dry_run 预检与真合并同尺）。
+  ...{ deliveryHeadTip },
   }), ...runReceiptPorts };
   // /mcp 端点鉴权（A34，可选 Bearer token）：显式入参优先，环境变量 STRATIX_MCP_TOKEN 后备
   //   （systemd 凭据导入的环境同样生效 —— 凭据只走环境，不落配置文件明文）。
