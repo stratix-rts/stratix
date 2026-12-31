@@ -1,0 +1,388 @@
+[jest] pixelfx 源 = /home/hotjp/Work/stratix-world/vendor/pixelfx（来源：STRATIX_WORLD_PATH）
+  console.info
+    [Database] Created schema_version table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Running migrations from version 0 to 22
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added zone_context_id column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added description column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added priority column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added path column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added present_agent_ids column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added started_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added completed_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created zone_tasks table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created zone_messages table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added execution guardrail columns to character_tasks
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added pipeline_id column to character_tasks (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created pipelines table (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created agent_health_events table (task_054)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created custom_agents table (task_056)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created exp_events table (task_061)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created sessions table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created session_events table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Migration complete. Now at version 22
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Initialized at: /tmp/stratix-lobby-read-xJHn2V/stratix.db.sqlite
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.log
+    [service] SecretRef store 后端已注册：libsecret（探测=nonzero_exit）
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [task-execution] 收尾台账已接线（/tmp/stratix-lobby-read-xJHn2V/mission-settlements.jsonl）；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.log
+    [task-execution] 名册归档已接线（/tmp/stratix-lobby-read-xJHn2V/mission-archive.jsonl）；终态迁移那一拍追加一行（补挤出后丢掉的那半）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.log
+    [rate-limit-breaker] 限流熔断无快照可恢复（/tmp/stratix-lobby-read-xJHn2V/rate-limit-breaker.json）：文件不存在
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.info
+    {"kind":"memory-telemetry","level":"info","at":"2026-12-31T12:22:02.964Z","pid":69239,"uptimeMs":6266,"intervalMs":300000,"rssWarnBytes":4294967296,"rss":1244712960,"heapUsed":1072428904,"heapTotal":1090170880,"external":28787073,"arrayBuffers":3107590,"counters":{"driverRegistryEntries":0,"worldMissions":11,"worldTasks":0,"worldSessions":0,"missionCheckpoints":0}}
+
+      at Object.info (src/stratix-gateway/service/memory-telemetry.ts:255:41)
+
+  console.log
+    [service] 副本切换：大厅 → wsp_sandbox；角色 4 → 3，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [service] 副本切换：wsp_sandbox → wsp_world；角色 3 → 1，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [branch-sweep] execute：考察 0，可删 0（已并 A 0 / 链尾取代 B 0），打标 0（落盘 0），失败 0，删支闸关（只出清单不删）
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [workspace-reclaim] 分支清扫：考察 0，自动删 0（已并 A 0 / 链尾取代 B 0），打标 0，跳过 0（原因分布 {}），失败 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [service] 副本切换：wsp_world → wsp_sandbox；角色 1 → 3，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [service] 副本切换：wsp_sandbox → 大厅；角色 3 → 0，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [service] SecretRef store 后端已注册：libsecret（此前已注册，本次未重复注册）
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [task-execution] 收尾台账已接线（/tmp/stratix-lobby-read-xJHn2V/mission-settlements.jsonl）；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.log
+    [task-execution] 名册归档已接线（/tmp/stratix-lobby-read-xJHn2V/mission-archive.jsonl）；终态迁移那一拍追加一行（补挤出后丢掉的那半）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.log
+    [rate-limit-breaker] 限流熔断无快照可恢复（/tmp/stratix-lobby-read-xJHn2V/rate-limit-breaker.json）：文件不存在
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.info
+    {"kind":"memory-telemetry","level":"info","at":"2026-12-31T12:22:03.054Z","pid":69239,"uptimeMs":6356,"intervalMs":300000,"rssWarnBytes":4294967296,"rss":1248968704,"heapUsed":1075724304,"heapTotal":1094103040,"external":28787113,"arrayBuffers":3107590,"counters":{"driverRegistryEntries":0,"worldMissions":11,"worldTasks":0,"worldSessions":0,"missionCheckpoints":0}}
+
+      at Object.info (src/stratix-gateway/service/memory-telemetry.ts:255:41)
+
+  console.log
+    [service] 副本切换：大厅 → wsp_world；角色 4 → 1，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [branch-sweep] execute：考察 0，可删 0（已并 A 0 / 链尾取代 B 0），打标 0（落盘 0），失败 0，删支闸关（只出清单不删）
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [workspace-reclaim] 分支清扫：考察 0，自动删 0（已并 A 0 / 链尾取代 B 0），打标 0，跳过 0（原因分布 {}），失败 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [service] SecretRef store 后端已注册：libsecret（此前已注册，本次未重复注册）
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [task-execution] 收尾台账已接线（/tmp/stratix-lobby-read-xJHn2V/mission-settlements.jsonl）；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.log
+    [task-execution] 名册归档已接线（/tmp/stratix-lobby-read-xJHn2V/mission-archive.jsonl）；终态迁移那一拍追加一行（补挤出后丢掉的那半）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.log
+    [rate-limit-breaker] 限流熔断无快照可恢复（/tmp/stratix-lobby-read-xJHn2V/rate-limit-breaker.json）：文件不存在
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.info
+    {"kind":"memory-telemetry","level":"info","at":"2026-12-31T12:22:03.094Z","pid":69239,"uptimeMs":6395,"intervalMs":300000,"rssWarnBytes":4294967296,"rss":1249951744,"heapUsed":1082279584,"heapTotal":1095151616,"external":28922793,"arrayBuffers":3243270,"counters":{"driverRegistryEntries":0,"worldMissions":11,"worldTasks":0,"worldSessions":0,"missionCheckpoints":0}}
+
+      at Object.info (src/stratix-gateway/service/memory-telemetry.ts:255:41)
+
+  console.log
+    [service] 副本切换：大厅 → wsp_sandbox；角色 4 → 3，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [branch-sweep] execute：考察 0，可删 0（已并 A 0 / 链尾取代 B 0），打标 0（落盘 0），失败 0，删支闸关（只出清单不删）
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [workspace-reclaim] 分支清扫：考察 0，自动删 0（已并 A 0 / 链尾取代 B 0），打标 0，跳过 0（原因分布 {}），失败 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [service] 副本切换：wsp_sandbox → wsp_world；角色 3 → 1，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [service] 副本切换：wsp_world → wsp_sandbox；角色 1 → 3，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [service] 副本切换：wsp_sandbox → 大厅；角色 3 → 0，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [service] SecretRef store 后端已注册：libsecret（此前已注册，本次未重复注册）
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [task-execution] 收尾台账已接线（/tmp/stratix-lobby-read-xJHn2V/mission-settlements.jsonl）；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.log
+    [task-execution] 名册归档已接线（/tmp/stratix-lobby-read-xJHn2V/mission-archive.jsonl）；终态迁移那一拍追加一行（补挤出后丢掉的那半）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.log
+    [rate-limit-breaker] 限流熔断无快照可恢复（/tmp/stratix-lobby-read-xJHn2V/rate-limit-breaker.json）：文件不存在
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:921:69)
+
+  console.info
+    {"kind":"memory-telemetry","level":"info","at":"2026-12-31T12:22:04.066Z","pid":69239,"uptimeMs":7368,"intervalMs":300000,"rssWarnBytes":4294967296,"rss":1251262464,"heapUsed":1083846968,"heapTotal":1095675904,"external":30192153,"arrayBuffers":4512630,"counters":{"driverRegistryEntries":0,"worldMissions":11,"worldTasks":0,"worldSessions":0,"missionCheckpoints":0}}
+
+      at Object.info (src/stratix-gateway/service/memory-telemetry.ts:255:41)
+
+  console.log
+    [service] 副本切换：大厅 → wsp_sandbox；角色 4 → 3，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [branch-sweep] execute：考察 0，可删 0（已并 A 0 / 链尾取代 B 0），打标 0（落盘 0），失败 0，删支闸关（只出清单不删）
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [workspace-reclaim] 分支清扫：考察 0，自动删 0（已并 A 0 / 链尾取代 B 0），打标 0，跳过 0（原因分布 {}），失败 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+  console.log
+    [workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0
+
+      at src/stratix-gateway/service/boot.ts:921:69
+
+FAIL src/stratix-gateway/mcp/__tests__/lobby-scoped-read.test.ts (7.168 s)
+  大厅态 MCP 按副本读面（R3 · task_1798717413810_4）
+    ✕ 主路径：退大厅后 MCP 缺省读面仍返回沙盒那 7 条 pending（真机事故正面） (183 ms)
+    ✕ 显式 instance 读目标副本且不串另一本；界面停在 world 时缺省仍读沙盒 (41 ms)
+    ✓ 读面不改持久事实：快照文件与库里的任务行原样 (973 ms)
+    ✕ stratix_mission_status 的 schema / 错误码回归（instance_id 可选、缺省沙盒） (38 ms)
+
+  ● 大厅态 MCP 按副本读面（R3 · task_1798717413810_4） › 主路径：退大厅后 MCP 缺省读面仍返回沙盒那 7 条 pending（真机事故正面）
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 7
+    Received: 0
+
+      380 |       const readyData = await ready(host);
+      381 |       expect(readyData.instance_id).toBe(SANDBOX);
+    > 382 |       expect(readyData.returned).toBe(SANDBOX_PENDING);
+          |                                  ^
+      383 |       expect(readyData.items.map((item) => item.id).sort()).toEqual(
+      384 |         Array.from({ length: SANDBOX_PENDING }, (_, index) => `mission-s-${index + 1}`).sort()
+      385 |       );
+
+      at Object.<anonymous> (src/stratix-gateway/mcp/__tests__/lobby-scoped-read.test.ts:382:34)
+
+  ● 大厅态 MCP 按副本读面（R3 · task_1798717413810_4） › 显式 instance 读目标副本且不串另一本；界面停在 world 时缺省仍读沙盒
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: "wsp_sandbox"
+    Received: "wsp_world"
+
+      427 |       // 缺省仍是沙盒（界面视图态不进驾驶面读数）。
+      428 |       const defaultReady = await ready(host);
+    > 429 |       expect(defaultReady.instance_id).toBe(SANDBOX);
+          |                                        ^
+      430 |       expect(defaultReady.returned).toBe(SANDBOX_PENDING);
+      431 |
+      432 |       // 显式 world ⇒ 只读 world，不串沙盒。
+
+      at Object.<anonymous> (src/stratix-gateway/mcp/__tests__/lobby-scoped-read.test.ts:429:40)
+
+  ● 大厅态 MCP 按副本读面（R3 · task_1798717413810_4） › stratix_mission_status 的 schema / 错误码回归（instance_id 可选、缺省沙盒）
+
+    expect(received).toBeDefined()
+
+    Received: undefined
+
+      524 |         additionalProperties?: boolean;
+      525 |       };
+    > 526 |       expect(schema.properties?.instance_id).toBeDefined();
+          |                                              ^
+      527 |       expect(schema.properties?.instance_id?.type).toBe('string');
+      528 |       expect(schema.required ?? []).not.toContain('instance_id');
+      529 |       expect(schema.additionalProperties).toBe(false);
+
+      at Object.<anonymous> (src/stratix-gateway/mcp/__tests__/lobby-scoped-read.test.ts:526:46)
+
+Test Suites: 1 failed, 1 total
+Tests:       3 failed, 1 passed, 4 total
+Snapshots:   0 total
+Time:        7.726 s
+Ran all test suites matching /src\/stratix-gateway\/mcp\/__tests__\/lobby-scoped-read.test.ts/i.

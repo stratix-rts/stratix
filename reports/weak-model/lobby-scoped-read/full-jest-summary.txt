@@ -1,0 +1,32 @@
+(node:69857) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:69857) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798717413810_4/worktree/scripts/lib/jest-log-parse.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798717413810_4/worktree/package.json.
+[jest-full-logged] 日志：/tmp/r3-full-jest-3.log
+[jest-full-logged] jest 参数：--testPathIgnorePatterns /node_modules/ /dist/ /tests/texture-management/ --cacheDirectory /tmp/jest-gate-cold-20261231-203208-69857
+[jest-full-logged] worker 堆上限：4096MB
+[jest-full-logged] 缓存：冷缓存模式（全新目录 /tmp/jest-gate-cold-20261231-203208-69857，跑完即删）⇒ 变换缓存不可能命中，套件编译错必重编暴露
+=== jest 全量跑摘要 ===
+日志：/tmp/r3-full-jest-3.log
+退出码：1
+耗时：602.4 s
+jest 参数：--testPathIgnorePatterns /node_modules/ /dist/ /tests/texture-management/ --cacheDirectory /tmp/jest-gate-cold-20261231-203208-69857
+
+Test Suites: 2 failed, 1 skipped, 945 passed, 947 of 948 total
+Tests:       7 failed, 18 skipped, 13320 passed, 13345 total
+Snapshots:   1 passed, 1 total
+Time:        601.924 s
+
+--- FAIL 套件：2 ---
+FAIL src/stratix-gateway/mcp/tools/__tests__/task-baseline-preflight.test.ts
+  ● 派单前验收命令基线预检 › baselinePreflight=fast：typecheck 类命令基线红时拒派，附各条退出码
+  ● 派单前验收命令基线预检 › baselinePreflight=fast：快速档基线绿照常派出，临时基线 worktree 清理
+  ● 派单前验收命令基线预检 › baselinePreflight=all：jest 类命令也被预跑，基线红拒派
+  ● 派单前验收命令基线预检 › baselinePreflight=all：全部实跑基线绿照常派出，临时产物与工作区清理
+  ● 派单前验收命令基线预检 › baseline_command_timeout_ms：慢命令在足够限时下预检通过
+  ● 派单前验收命令基线预检 › baseline_command_timeout_ms：同一慢命令超时，零副作用拒收且 timedOut=true
+FAIL src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts
+  ● runtime：keepalive 不刷新 idle 计时（task_1797595459003_1 · R3 返修） › ③ pending api_retry 行不计入输出预算（上送面 [] 语义不变）
+
+[exited with code 0]

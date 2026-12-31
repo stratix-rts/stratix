@@ -1,3 +1,7 @@
+// 副本口径的补记（@since task_1798717413810_4 · R3）：驾驶面读面**缺省副本改成沙盒**了
+//   （界面切副本 / 退大厅不再改读数 —— 详见 tools/common.ts 的 readScopeInstanceId）。
+//   本文件的夹具数据都在 'project-a' 这一本 ⇒ 涉及副本口径的用例**显式传 instance_id**，
+//   别再依赖「缺省 = 界面当前所在副本」那条旧口径。
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -246,7 +250,7 @@ describe('stratix_mission_ready / stratix_copilot_status', () => {
     const { host, dispatched } = harness(store);
     const before = store.getState();
 
-    const data = await call<ReadyData>(missionReadyTool, host, {});
+    const data = await call<ReadyData>(missionReadyTool, host, { instance_id: 'project-a' });
 
     expect(data).toMatchObject({ instance_id: 'project-a', in_progress: 1, wip_limit: 2, capacity_available: 1 });
     expect(data.items.map((item) => item.id)).toEqual(['p1', 'p2-a', 'p2-b']);
@@ -267,9 +271,9 @@ describe('stratix_mission_ready / stratix_copilot_status', () => {
     const { host, dispatched } = harness(store);
     const before = store.getState();
 
-    const full = await call<ReadyData>(missionReadyTool, host, {});
+    const full = await call<ReadyData>(missionReadyTool, host, { instance_id: 'project-a' });
     expect(full).toMatchObject({ in_progress: 2, wip_limit: 2, capacity_available: 0, returned: 0, items: [] });
-    const raised = await call<ReadyData>(missionReadyTool, host, { wip_limit: 3 });
+    const raised = await call<ReadyData>(missionReadyTool, host, { instance_id: 'project-a', wip_limit: 3 });
     expect(raised.items.map((item) => item.id)).toEqual(['third']);
     expect(store.getState()).toBe(before);
     expect(dispatched).toEqual([]);
@@ -291,7 +295,7 @@ describe('stratix_mission_ready / stratix_copilot_status', () => {
     const { host, dispatched } = harness(store);
     const before = store.getState();
 
-    const data = await call<ReadyData>(missionReadyTool, host, {});
+    const data = await call<ReadyData>(missionReadyTool, host, { instance_id: 'project-a' });
     // 在制只数 confirmed / running（口径不变）—— 待复核不占 WIP 名额。
     expect(data.in_progress).toBe(1);
     // 待复核不在就绪队列里，但如实单列一段。
@@ -302,7 +306,7 @@ describe('stratix_mission_ready / stratix_copilot_status', () => {
     expect(dispatched).toEqual([]);
     expect(store.getState()).toBe(before);
 
-    const status = await call<StatusData>(copilotStatusTool, host, {});
+    const status = await call<StatusData>(copilotStatusTool, host, { instance_id: 'project-a' });
     expect(status.awaiting_review.count).toBe(1);
     expect(status.awaiting_review.items.map((item) => item.id)).toEqual(['awaiting']);
     // 不并进 running（不占在制）、也不并进 done（done 只认显式关单）。
@@ -532,7 +536,7 @@ describe('已拆解的父任务不进就绪队列（task_1796772010500_5）', ()
     const { host, dispatched } = harness(store);
     const before = store.getState();
 
-    const data = await call<ReadyData>(missionReadyTool, host, {});
+    const data = await call<ReadyData>(missionReadyTool, host, { instance_id: 'project-a' });
 
     // parent（已拆解）不列；child-b 的前置 child-a 未完成 ⇒ 仍被依赖挡着；plain 照常在
     expect(data).toMatchObject({ in_progress: 0, returned: 2 });
@@ -551,7 +555,7 @@ describe('已拆解的父任务不进就绪队列（task_1796772010500_5）', ()
     });
     const { host } = harness(store);
 
-    const data = await call<StatusData>(copilotStatusTool, host, {});
+    const data = await call<StatusData>(copilotStatusTool, host, { instance_id: 'project-a' });
 
     expect(data.ready).toMatchObject({ count: 1, items: [{ id: 'child-a' }] });
   });

@@ -317,7 +317,9 @@ describe('代表向量：三件工具的广播键 ⇄ 归一后收键', () => {
   it('下划线拼写真的落到了实现手里（处置过滤按 excluded_task_ids 生效）', async () => {
     const spec = registry.getTool('stratix_unmerged_deliveries')!;
     const host = deliveriesHost(['task-a', 'task-b']);
-    const result = await spec.handler({ excluded_task_ids: ['task-a'] }, host);
+    // 副本口径补记（@since task_1798717413810_4 · R3）：未并回交付的读面**缺省副本是沙盒**
+    //   （不随界面当前所在副本变），而本夹具的交付信封带 instanceId=project-a ⇒ 显式钉到同一本副本上。
+    const result = await spec.handler({ excluded_task_ids: ['task-a'], instance_id: 'project-a' }, host);
     const envelope = result.structuredContent as {
       ok: boolean;
       data: { items: Array<{ task_id: string }>; excluded_count: number };
