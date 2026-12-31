@@ -214,7 +214,7 @@ import { settleExemptDeliveriesOnStatusRead } from './mission-exempt-settle';
 import { appendMissionReopen } from './mission-reopen-ledger';
 import type { McpHost, ToolSpec } from '../types';
 
-import { characterName } from './common';
+import { characterName, readScopeInstanceId, readWorldState } from './common';
 // 编组任务元数据账本（@since mission_1797126419047_14 R2）：priority / labels 的唯一落点
 //   （文件面，不进 WorldState、不走状态机 —— 见 mission-metadata-store.ts 的文件头）。
 import {
@@ -2103,6 +2103,7 @@ export const missionStatusTool: ToolSpec = {
     'R4 起两处口径：① 自动关单的前提是「编组任务名下**全部角色任务已结算**」—— 名下还有活儿在跑就不关单；② 单条模式的回执带 lineage_reevaluation（重评结局码）—— 证据不足（分支未合并 / push 未知）时如实报中间态，相位仍是 awaiting_review（不新造相位）。',
     '边界补记（@since task_1798562094611_11 · R7）：血统重评的第四路证据是**收割回执** —— 守门零证据（内存台账重启失忆 / 任务离场）时追查 delivery-merges-audit.jsonl 的 merged 回执，合并提交经复核探针判基线图可达才算证据（账 + 图双证）；本次查询在重评前读两本账登记读口（无待复核候选不读盘），账本 missing / 读不到一律按「查了没有 / 读不到账」处理、不关单。回执不救越线、不绕其它门；回执也没有 ⇒ 仍报 no-auditable-merge-evidence。',
     '边界补记（@since task_1798573317412_3）：第四个例外是**收编转正** —— task-failed 连坐停在 cancelled 的编组，取消审计链点名的触发任务经 review_override 收编（delivery-merges-audit 台账行带 reviewOverride）且合并提交经复核探针判图可达 ⇒ 在这次查询里受控推进 cancelled → pending → done（复用相位机既有 revive / harvest-complete 两条边；检查点留痕「任务 id ↔ 合并提交 ↔ 复核人 ↔ 理由」，取消审计链原样保留）。人工放弃 / 叫停的单、无收编证据 / 提交不可达 / 有其它未过检查点 ⇒ 相位原样不动，回执 lineage_reevaluation 如实报结局码。待复核与墓碑两类候选共用同一份读口与探针预算。',
+    '读哪本副本（@since task_1798717413810_4）：缺省读**驾驶面沙盒**（wsp_sandbox）—— 界面切副本 / 退大厅不再改这份读数；显式给 instance_id 才读别的副本。',
     '列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
     '相位词表：draft / pending / confirmed（含 token 超阈值的显式等待确认）/ running / awaiting_review（待复核；manual_review_required=true 时为自动重派超限人工评审）/ done / cancelled。',
     '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
@@ -2133,6 +2134,11 @@ export const missionStatusTool: ToolSpec = {
         default: DEFAULT_LIMIT,
         description: '列模式最多返回几条（按创建时间倒序）。',
       },
+      instance_id: {
+        type: 'string',
+        description:
+          '项目实例 id；缺省为驾驶面沙盒（wsp_sandbox）—— 不随界面当前所在副本 / 大厅态变（@since task_1798717413810_4）。',
+      },
     },
     additionalProperties: false,
   },
@@ -2141,7 +2147,13 @@ export const missionStatusTool: ToolSpec = {
   handler: async (args, host) => {
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     const limit = optionalInteger(args, 'limit', { min: 1, max: MAX_LIMIT }) ?? DEFAULT_LIMIT;
+    // 读面按副本取数（@since task_1798717413810_4 · R3）：缺省沙盒、显式 instance 才读别的副本 ——
+    //   界面切副本 / 退大厅不再把名册读空（2026-12-31 真机事故：退大厅后同一 7 条 pending 读成 0）。
+    const instanceId = readScopeInstanceId(args);
 
+    // ★ 写面（血统惰性重评 / 聚合放行 / 豁免并回重评 —— 这三件事都会**改相位**）仍读**活 store**：
+    //   它们落到 core 的相位机上，而相位机只认活 store 当前装的那本副本 ⇒ 若改读别的副本的镜像，
+    //   就会出现「读的是沙盒、改的是 world」这种串副本。写哪本看哪本；读面另走上面那句按副本取数。
     // 收割回执读口接线（@since task_1798562094611_11 · R2）：在血统惰性重评**之前**登记 ——
     //   重评是同步命令总线上的判定，读口必须同步 ⇒ 异步读账在这里做、预热成快照再登记；
     //   没有待复核候选 ⇒ 不读盘（读路径不许变成 IO 热点）。读不到账 ⇒ 读口回 null，一律 fail closed。
@@ -2171,12 +2183,20 @@ export const missionStatusTool: ToolSpec = {
       missionId
     );
 
-    const state = host.getWorldState();
-    const missions = state.missions ?? [];
+    // 读面按副本取数（@since task_1798717413810_4 · R3）：回执读**本次请求的那本副本** ——
+    //   缺省沙盒（不随界面当前所在副本 / 大厅态变），显式 instance 才读别的副本。
+    //   上面三段写面（会改相位的）读的是活 store —— 写面归活 store，读面归本次请求的副本，两者分开。
+    const state = readWorldState(host, instanceId);
+    // **审计面**（跨副本父子树 + 聚合门）读**活 store 的名册** —— 与放行侧（settleParentsOnAggregation）
+    //   同一份：聚合门按设计就要看**跨副本子单**（本工具的 description：「含 cancelled、缺失与跨副本子单」），
+    //   放行侧也按活 store 判 ⇒ 读回与放行同源（不因读面改成按副本取数而漂移）。
+    //   大厅态（活 store 为空）时审计面看到的就是空 —— 与放行侧此刻看到的一样，两边不打架。
+    const auditRoster = host.getWorldState().missions ?? [];
     // 有效值 = 世界态 ⊕ 元数据账本（@since mission_1797126419047_14 R2）：
     //   改过的 priority 与挂上的 labels 在账本里 —— 读面**先合账本再回**，
     //   否则 status 会把改过的优先级报成建单时的旧值（调用方据此判断就绪顺序会被带偏）。
-    const effective = mergeMissionMetadata(missions, readMissionMetadataLedger(host));
+    //   名册本身取**本次请求的那本副本**（读面口径），审计面另用上面那份活 store 名册。
+    const effective = mergeMissionMetadata(state.missions ?? [], readMissionMetadataLedger(host));
 
     if (missionId) {
       const mission = effective.find((item) => item.id === missionId);
@@ -2202,7 +2222,7 @@ export const missionStatusTool: ToolSpec = {
       // 与 completeMission 落库前的守门是同一个函数 —— 读回与放行完全同源，修掉
       // 「读回说挡门、关单却放行」的真机死角；cancelled 子单已结算单列
       // aggregation.cancelled_child_ids，回挂子单按替代单链收敛，不在 MCP 另写一套口径）。
-      const missionById = new Map(missions.map((item) => [item.id, item]));
+      const missionById = new Map(auditRoster.map((item) => [item.id, item]));
       const recordChildren = mission.decomposition?.children;
       const childrenProjection = recordChildren?.map((childRecord) => {
         const child = missionById.get(childRecord.missionId);
@@ -2220,7 +2240,7 @@ export const missionStatusTool: ToolSpec = {
             }
           : { key: childRecord.key, id: childRecord.missionId, missing: true };
       });
-      const aggregation = evaluateParentMissionCompletionWithSettlementRuling(mission, missions);
+      const aggregation = evaluateParentMissionCompletionWithSettlementRuling(mission, auditRoster);
       return toToolResult({
         ok: true,
         data: {
@@ -2352,7 +2372,7 @@ export const missionStatusTool: ToolSpec = {
             //（记录权威），legacy 父任务回名册里 parentId 指向它的条数 —— 都是单值，无界输出零风险。
             const childCount = mission.decomposition
               ? mission.decomposition.children.length
-              : missions.filter((item) => item.parentId === mission.id).length;
+              : auditRoster.filter((item) => item.parentId === mission.id).length;
             return {
               id: mission.id,
               title: mission.title,

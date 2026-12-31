@@ -817,6 +817,7 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 > **边界**：只读。列模式默认返回最近 20 条（`limit` 可调，上限 100），按创建时间倒序；被截断时 `truncated=true`。单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 `brief`（结构化正文）与 `checkpoints`（append-only 记账行，全量，上限 64 条）—— 写进去的契约与记账都读得回来。
 > **父子审计读回面（v1.14）**：单条模式同时回 `parent_id`（作为子任务时）/ `instanceId`（有才出现）/ `decomposition`（core 原样审计记录，有才出现）/ `children`（按记录顺序投影 `key / id / title / phase / dependsOn / instanceId`；记录声明但名册缺失的子任务以 `missing:true` 标出，不静默消失）/ `aggregation`（调 core 的同一份 `evaluateParentMissionCompletion`：`allowed` + 完整 `incomplete_child_ids`，含 cancelled / 缺失 / 跨副本子任务；无子任务恒 `allowed=true`、空数组）。列表模式每条可附 `parent_id` / `child_count`（均为单值，无界输出零风险）。
 > **保留期（v1.53 补齐，task_1797182697845_38）**：名册**每副本 100 条**（`MAX_MISSIONS`，广播体积铁律）—— **在办的一条不丢**，终态历史按**收尾先后**排队，腾位子（建单 / 拆解）时丢的是**最早收尾**的那条。因此：① 刚关单（`done`）的编组任务**立刻可查**（§2.22 回执里的 `poll` 建议成立）；② 早已收尾、被挤出名册的历史查不到，回 `mission_not_found`（错误文案与 `hint` 说清这一条，不让调用方猜）；③ `stratix_world_snapshot` 的 `missions` 段与本工具读的是**同一份名册** ⇒ 可见集合一致（仅排序口径不同：本工具列表模式按创建时间倒序，snapshot 按名册序）。
+> **读哪本副本（R3 · task_1798717413810_4）**：本工具与 `stratix_mission_ready` / `stratix_copilot_status` / `stratix_unmerged_deliveries` **同一口径** —— 缺省读**驾驶面沙盒**（`wsp_sandbox`），**不随界面当前所在副本 / 大厅态变**（界面退大厅那一刻活 store 被整份换空，这份读数照样是沙盒那份；显式给 `instanceId` 才读目标副本）。why：读面若跟着界面视图态走，界面一切副本 / 一退大厅，整份读数就被换空（2026-12-31 真机事故：`stratix_mission_ready` 从 7 条 pending 变 0）。**写面不在这条口径内** —— 会改相位 / 改交付的那些工具仍读活 store（写哪本看哪本）。
 > **错误**：`mission_not_found` / `invalid_arguments`。
 
 **inputSchema**
@@ -825,7 +826,8 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
   "type": "object",
   "properties": {
     "missionId": { "type": ["string", "null"], "description": "缺省 = 列出最近若干条编组任务。" },
-    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+    "instanceId": { "type": "string", "description": "项目实例 id（副本）；缺省为驾驶面沙盒（wsp_sandbox）—— 不随界面当前所在副本 / 大厅态变（R3 · task_1798717413810_4）。" }
   },
   "additionalProperties": false
 }
@@ -3536,7 +3538,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 {
   "type": "object",
   "properties": {
-    "instanceId": { "type": "string", "description": "项目实例 id（副本）；缺省用当前活跃副本。" },
+    "instanceId": { "type": "string", "description": "项目实例 id（副本）；缺省为驾驶面沙盒（wsp_sandbox）—— 不随界面当前所在副本 / 大厅态变（R3 · task_1798717413810_4）。" },
     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50, "description": "单页条数上限。" },
     "cursor": { "type": "string", "description": "上一页返回的 next_cursor，原样传入。" },
     "completedAfter": { "type": "number", "description": "只列完成时间晚于该毫秒时间戳的（不含等于）。" },

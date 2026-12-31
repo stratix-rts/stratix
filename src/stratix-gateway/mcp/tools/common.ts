@@ -13,6 +13,7 @@
 import { scopeOf } from '../../../core/project/entity-scope';
 import type { CharacterView, ProjectInstanceId, WorldState } from '../../../core/types';
 import { DEFAULT_INSTANCE_ID } from '../../../core/types';
+import { optionalString } from '../args';
 import { McpToolError } from '../envelope';
 import type { McpErrorCode, McpHost } from '../types';
 
@@ -34,6 +35,26 @@ export function readWorldState(
   instanceId: ProjectInstanceId = DEFAULT_INSTANCE_ID
 ): WorldState {
   return host.getWorldStateForInstance?.(instanceId) ?? host.getWorldState();
+}
+
+/**
+ * **读面**的副本解析（@since task_1798717413810_4 · R3）—— 读哪本副本由它说了算。
+ *
+ * why 缺省是沙盒、**不是**界面当前所在的副本：MCP 驾驶面不持有界面视图态
+ *   （docs/COMMAND-PARITY.md 的 project.enter / project.exit 裁决 = UI_ONLY）——
+ *   读面若跟着界面走，界面一切副本 / 一退大厅，整份世界态就被换空：
+ *   2026-12-31 真机事故（exit 到大厅后 `stratix_mission_ready` 从 7 条 pending 变 0，
+ *   再 `project.enter` 回来同一 7 条立即恢复 ⇒ 持久事实没丢，是**读面绕过了按副本镜像**）。
+ *   显式传 `instance_id` 才读别的副本 —— 与 `stratix_registry` / `stratix_world_snapshot` 同一口径。
+ *
+ * why 走 scopeOf 归一：缺省 / 空串 ⇒ 默认沙盒（core/project/entity-scope.ts 的 COALESCE 口径，
+ *   三层同源，不在这里另写一份）。
+ *
+ * **写面不走这里**：写落在活 store 当前装的那本副本上，落点回读必须读同一处
+ *   （写面自己的解析口径见各写工具；两处刻意分开，别合并）。
+ */
+export function readScopeInstanceId(args: Readonly<Record<string, unknown>>): ProjectInstanceId {
+  return scopeOf(optionalString(args, 'instance_id') ?? DEFAULT_INSTANCE_ID);
 }
 
 /**

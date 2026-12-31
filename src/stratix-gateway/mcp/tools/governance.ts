@@ -64,7 +64,9 @@ import { McpToolError, ok, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
 // 角色名回查（在制占用明细里的「承接角色」要给人话名字）—— 与 mission.ts 同款取法。
-import { characterName } from './common';
+//   读面的副本解析与按副本取数也在这里（@since task_1798717413810_4 · R3）：
+//   读面一律缺省沙盒（界面切副本 / 退大厅不再改驾驶面读数），写面不走这条路。
+import { characterName, readScopeInstanceId, readWorldState } from './common';
 // 合并台账读口（@since mission_1797805713196_13）：delivery-merges-audit.jsonl 的只读解析
 //   —— stratix_unmerged_deliveries 判「未并回」时要认 stratix_delivery_merge 记下的第二类排除事实。
 // 交付收敛与跨链收编辅助判定（@since task_1797970009553_8）：同 mission 链的 superseded 标记 +
@@ -154,7 +156,16 @@ const OUT_OF_BOUNDS_ITEM_LIMIT = 20;
 // 任务结果存储单页最多 100 条；窗口读口用游标翻页，不把单页上限误当成聚合窗口。
 const TASK_RESULT_PAGE_LIMIT = 100;
 
-function readInstanceId(args: Readonly<Record<string, unknown>>, state: WorldState): string {
+/**
+ * **写面**的副本解析（@since task_1798717413810_4 · R3）—— 显式入参优先，缺省**活 store 装的那本**
+ * （界面当前所在副本；大厅态 = null ⇒ 默认沙盒）。
+ *
+ * why 与读面（common.ts 的 `readScopeInstanceId`）分开：写落在活 store 上，落点回读必须读**同一处**
+ *   （写哪本看哪本）—— 把写面也改成缺省沙盒，会让「界面停在 world、命令落在 sandbox」这类混搭失真。
+ * why 读面不能沿用这一句：读面跟着界面走 ⇒ 界面一切副本 / 一退大厅，整份读数就被换空
+ *   （2026-12-31 真机事故：退大厅后 `stratix_mission_ready` 的 7 条 pending 变 0）。
+ */
+function writeInstanceId(args: Readonly<Record<string, unknown>>, state: WorldState): string {
   return optionalString(args, 'instance_id') ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
 }
 
@@ -481,6 +492,7 @@ export const missionReadyTool: ToolSpec = {
     '何时用：选择下一条应确认的 pending mission，或确认当前在制是否已满。',
     '何时不用：查单条任务详情用 stratix_mission_status；查项目完整进度用 stratix_copilot_status。',
     '边界：只读且按 instance_id 隔离；只返回依赖已满足的 pending，按 P0→P3、createdAt、id 稳定排序。',
+    '读哪本副本（@since task_1798717413810_4）：缺省读**驾驶面沙盒**（wsp_sandbox）—— 界面切副本 / 退大厅不再改这份读数（退大厅那一刻活 store 被整份换空，读数照样是沙盒那份）；显式给 instance_id 才读别的副本。',
     '待复核段（awaiting_review）：活儿干完、等着父会话复核（合并 / 发版验证）的编组任务单列 —— 它们不占在制名额（in_progress 只数 confirmed / running），也不在就绪队列里；复核过了用 stratix_mission_complete 显式关单。',
     '已拆解的父任务（带 decomposition 记录）不在队列里 —— 它的活已分给子任务，自己只做聚合验收；要确认开工的是它的 pending 子任务（用 stratix_mission_status 读 children）。',
     'wip_limit 的缺省值来自调度策略里的在制上限段（missionWip：逐实例覆盖优先于全局 limit；策略里没这一段就是 2）—— 改上限用 stratix_dispatch_policy_set，不用改代码、不用重启；本次调用显式给了 wip_limit 就以入参为准（0..100）。',
@@ -505,7 +517,7 @@ export const missionReadyTool: ToolSpec = {
   inputSchema: {
     type: 'object',
     properties: {
-      instance_id: { type: 'string', description: '项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。' },
+      instance_id: { type: 'string', description: '项目实例 id；缺省为驾驶面沙盒（wsp_sandbox）—— 不随界面当前所在副本 / 大厅态变（@since task_1798717413810_4）。' },
       wip_limit: {
         type: 'integer', minimum: 0, maximum: MAX_MISSION_WIP_LIMIT, default: DEFAULT_MISSION_WIP_LIMIT,
         description: '同时在制的 confirmed/running mission 上限（0..100）。不传时取调度策略里的在制上限段（missionWip：逐实例覆盖优先于全局 limit），策略里没这一段就是 2；传了就以入参为准。',
@@ -516,8 +528,10 @@ export const missionReadyTool: ToolSpec = {
   errors: ['invalid_arguments', 'internal_error'],
   readOnly: true,
   handler: (args, host) => {
-    const state = host.getWorldState();
-    const instanceId = readInstanceId(args, state);
+    // 读面按副本取数（@since task_1798717413810_4 · R3）：缺省沙盒、显式 instance 才读别的副本 ——
+    //   界面切副本 / 退大厅不再把就绪队列读空（2026-12-31 真机事故：退大厅后 7 条 pending 变 0）。
+    const instanceId = readScopeInstanceId(args);
+    const state = readWorldState(host, instanceId);
     // 账本**只读一次**：就绪队列要它的有效优先级，占用明细要它的确认时刻 —— 两处同一份。
     const ledger = readMissionMetadataLedger(host);
     const queue = buildMissionQueue(
@@ -772,6 +786,25 @@ function filterRequirementGates(
     listed.push({ gate, mission });
   }
   return { listed, omittedTerminal, omittedOtherInstance };
+}
+
+/**
+ * 需求门的**查表要跨副本**（@since task_1798717413810_4 · R3）：门按**门记的副本**过滤，
+ *   但相位 / 标题要看那条编组任务 —— 任务住在别的副本时，只看本次请求的那本副本会查不到它，
+ *   门会被误判成「任务没了」⇒ 整段计入 omitted_terminal。
+ * why 用并集（本次请求的那本副本 ⊕ 活 store 的名册）：
+ *   活 store 装的是界面当前那一本；大厅态（界面退了大厅）时活 store 名册是空的，
+ *   这时本次请求的那本副本（按副本镜像）顶上 ⇒ 门不会因为「界面退了大厅」整段消失。
+ *   同一条任务两处都有时以**活 store 为准**（它才是运行中的那一本）。
+ */
+function missionLookupMap(
+  ...rosters: ReadonlyArray<readonly MissionView[] | undefined>
+): Map<string, MissionView> {
+  const map = new Map<string, MissionView>();
+  for (const roster of rosters) {
+    for (const mission of roster ?? []) map.set(mission.id, mission);
+  }
+  return map;
 }
 
 /** 账本里未通过的门按实例过滤；宿主没有账本 ⇒ null（两处据此如实报 not_available）。 */
@@ -1315,6 +1348,7 @@ export const copilotStatusTool: ToolSpec = {
     'awaiting_review 段（@since task_1797009318241_10）：活儿干完、等着父会话复核（合并 / 发版验证）的编组任务 —— 单列一档，不并进 running（不占在制名额）也不并进 done（done 只认复核后的显式关闭）。',
     '何时用：副驾汇报项目进展或定位依赖阻断；何时不用：取完整结果信封用 stratix_task_result。',
     '边界：只读、按 instance_id 隔离；blocked 项带未满足依赖的 id、标题与相位。',
+    '读哪本副本（@since task_1798717413810_4）：缺省读**驾驶面沙盒**（wsp_sandbox）—— 界面切副本 / 退大厅不再改这份读数；显式给 instance_id 才读别的副本。',
     'wip_limit 的缺省值与 stratix_mission_ready 同一口径：调度策略里的在制上限段（missionWip：逐实例覆盖优先于全局 limit；策略里没这一段就是 2）—— 两处读的是同一份策略、同一个实例，所以 ready / wip_occupants / wip_limit 三个数字永远对得上；本次调用显式给了 wip_limit 就以入参为准。',
     'ready 段与 stratix_mission_ready 同口径：已拆解的父任务（带 decomposition 记录）不列，它的活已分给子任务。',
     '在制占用明细（wip_occupants 段）：与 stratix_mission_ready 同口径同一份投影（count === in_progress）—— ' +
@@ -1339,7 +1373,7 @@ export const copilotStatusTool: ToolSpec = {
   inputSchema: {
     type: 'object',
     properties: {
-      instance_id: { type: 'string', description: '项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。' },
+      instance_id: { type: 'string', description: '项目实例 id；缺省为驾驶面沙盒（wsp_sandbox）—— 不随界面当前所在副本 / 大厅态变（@since task_1798717413810_4）。' },
       wip_limit: {
         type: 'integer', minimum: 0, maximum: MAX_MISSION_WIP_LIMIT, default: DEFAULT_MISSION_WIP_LIMIT,
         description: '同时在制的 confirmed/running mission 上限（0..100）。不传时取调度策略里的在制上限段（missionWip：逐实例覆盖优先于全局 limit），策略里没这一段就是 2；传了就以入参为准。',
@@ -1350,8 +1384,10 @@ export const copilotStatusTool: ToolSpec = {
   errors: ['invalid_arguments', 'internal_error'],
   readOnly: true,
   handler: async (args, host) => {
-    const state = host.getWorldState();
-    const instanceId = readInstanceId(args, state);
+    // 读面按副本取数（@since task_1798717413810_4 · R3）：与 stratix_mission_ready 同一口径 ——
+    //   缺省沙盒、显式 instance 才读别的副本；界面切副本 / 退大厅不再把副驾看板读空。
+    const instanceId = readScopeInstanceId(args);
+    const state = readWorldState(host, instanceId);
     // 账本**只读一次**（与 stratix_mission_ready 同一份）：就绪队列要有效优先级、占用明细要确认时刻。
     const ledger = readMissionMetadataLedger(host);
     const queue = buildMissionQueue(
@@ -1371,7 +1407,8 @@ export const copilotStatusTool: ToolSpec = {
     const outOfBounds = await outOfBoundsSection(host, instanceId);
     // 「现在」只取一次：超时风险、缺口账本摘要与 needs_you 共用同一个值。
     const now = Date.now();
-    const missionsById = new Map((state.missions ?? []).map((mission) => [mission.id, mission]));
+    // 需求门查表跨副本（@since task_1798717413810_4 · R3）：本次请求的那本副本 ⊕ 活 store 的名册。
+    const missionsById = missionLookupMap(state.missions, host.getWorldState().missions);
     const scopedGates = scopedRequirementGates(host, missionsById, instanceId);
     const risks = timeoutRisks(filterInstanceScope(state.tasks ?? [], instanceId), now);
     // 在制占用明细（@since task_1797121255183_7）：与 stratix_mission_ready **同一份**投影
@@ -1460,8 +1497,9 @@ export const copilotStatusTool: ToolSpec = {
  *   不能改成调这个函数），两边汇到同一个 needsYouSection、同一套口径。
  *
  * @param host       最小只读端口（见 NeedsYouReadHost）。
- * @param instanceId 副本 id —— **不在这里缺省**：活跃副本的回落（`activeInstanceId ?? DEFAULT_INSTANCE_ID`，
- *   与 MCP 工具的 readInstanceId 同一句）由调用方做。
+ * @param instanceId 副本 id —— **不在这里缺省**：活跃副本的回落（`activeInstanceId ?? DEFAULT_INSTANCE_ID`）
+ *   由调用方做（HTTP 读口 src/stratix-gateway/api/routes/needs-you.ts —— 界面读的是**界面投影**，
+ *   跟界面当前所在的那本副本走，与 MCP 驾驶面缺省沙盒的口径**刻意不同**，两者别混）。
  * @param now        「现在」；缺省取调用那一刻的 Date.now()（每次调用各取一次，不缓存）。
  */
 export async function readNeedsYou(
@@ -1832,8 +1870,9 @@ export const unmergedDeliveriesTool: ToolSpec = {
     },
   },
   async handler(args, host) {
-    const state = host.getWorldState();
-    const instanceId = readInstanceId(args, state);
+    // 读面按副本取数（@since task_1798717413810_4 · R3）：缺省沙盒、显式 instance 才读别的副本 ——
+    //   与 stratix_mission_ready / stratix_copilot_status 同一口径（界面切副本 / 退大厅不改读数）。
+    const instanceId = readScopeInstanceId(args);
     const limit = optionalInteger(args, 'limit', { min: 1, max: UNMERGED_DELIVERIES_MAX_LIMIT })
       ?? UNMERGED_DELIVERIES_DEFAULT_LIMIT;
     const cursor = optionalString(args, 'cursor');
@@ -2503,8 +2542,9 @@ export const deliveryDiscardTool: ToolSpec = {
         hint: '用 stratix_unmerged_deliveries 查清单里的 task_id',
       });
     }
+    // 写面：落在活 store 装的那本副本上（写哪本看哪本）—— 不用读面的缺省沙盒口径。
     const state = host.getWorldState();
-    const instanceId = readInstanceId(args, state);
+    const instanceId = writeInstanceId(args, state);
     if (!inInstanceScope(envelope, instanceId)) {
       throw new McpToolError('task_not_found', `任务 ${taskId} 的交付不在当前副本（${instanceId}）—— 没有可废弃的交付`, {
         hint: '切到那条交付所属的副本再标；本工具不跨副本动手',
