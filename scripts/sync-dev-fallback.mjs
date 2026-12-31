@@ -17,10 +17,27 @@
  *   让主仓相对 import（`../../hud/…` ×86、`../../world/…` ×50 等）原样解析进缓存
  *   ⇒ tsconfig / jest / package.json **零改动**。副本反指主仓活文件的 import 边
  *   （world 副本 → `../core` ×16 / `../app` ×24；根级副本 → ply2d / adapters 等）由
- *   **缓存内反向锚点**闭路：`.dev-fallback/src/{app,core} -> ../../src/<…>`、
- *   `.dev-fallback/{spike,vendor,assets,adapters} -> ../<…>`；目标不在位就不建（按需让位，
- *   不留悬空链）。清单的 `files[].path` 保持 world 相对语义（消费方按 path 豁免/核对的
- *   兼容根基），新增顶层 `cacheRoot` 字段标副本落点。
+ *   **缓存内反向锚点**闭路：`.dev-fallback/src/{app,core} -> ../../src/<…>`；
+ *   目标不在位就不建（按需让位，不留悬空链）。清单的 `files[].path` 保持 world 相对语义
+ *   （消费方按 path 豁免/核对的兼容根基），新增顶层 `cacheRoot` 字段标副本落点。
+ *
+ * 根级锚点的两种形态（@since task_1798702136223_1）：
+ *   - `vendor` / `assets`：**整目录软链** `.dev-fallback/<名> -> ../<名>`（未受影响的根，保持原样）。
+ *   - `spike` / `adapters`：**真实缓存目录 + 子项级反向锚点**
+ *     （`.dev-fallback/<名>/<子项> -> ../../<名>/<子项>`）—— why 不再整目录软链：World 根级
+ *     也有同名的 spike / adapters 子树（babylon / babylon-poc）⇒ 整目录软链会把 World 的同名
+ *     子目录挡在门外（连带撞穿透守卫 ⇒ 一份都物化不出来）。真实目录后：server 自有子项逐链
+ *     回主仓活树，World 物化子项落**并列路径**。
+ *
+ * 根级物化子项的**主仓根并列位**（@since task_1798702136223_1）：
+ *   server 类型程序里，World 副本（`src/world/**`，走 `src/world -> ../.dev-fallback/src/world`
+ *   目录软链）里的相对 import 按**文本路径**解析：tsgo / tsc 5.9 的 `--traceResolution` 实测
+ *   候选位置逐字是 `<仓根>/adapters/babylon/…`、`<仓根>/spike/babylon-poc/…`，**不含
+ *   `.dev-fallback/`**（TS 不把「经软链到达的包含文件」realpath 化再解相对路径）
+ *   ⇒ 只在缓存里放一份，类型程序照样 TS2307。故物化完成后在主仓根建一条**指回缓存**的软链
+ *   （`<仓根>/<根>/<子项> -> ../.dev-fallback/<根>/<子项>`）：字节仍只有缓存那一份（单一事实源），
+ *   主仓活树里只多一条**未跟踪软链**（不落实体文件 ⇒ 不复现旧机制「主仓长出几百份未跟踪副本」
+ *   的老坑）。主仓根级已有**自有**同名子项 ⇒ World 那份不物化、并列位软链不建（主仓优先）。
  *
  * 纪律：
  *   1. **只读**对端仓 —— 本脚本不写 stratix-world 一个字节；
@@ -42,6 +59,11 @@
  *   6. 主仓 src/ 下的四面目录**要么是软链、要么不存在**；旧机制遗留的实体目录迁移路径：
  *      全是未跟踪物化副本 ⇒ 整树换成软链（副本已镜像进缓存，内容不丢）；混进主仓 tracked
  *      源码 ⇒ 中止退出点名（不许静默把主仓源码吞进缓存）。
+ *   7. 根级物化子项的**主仓根并列位软链**（@since task_1798702136223_1）是本脚本建的
+ *      **未跟踪条目**（`<仓根>/adapters/babylon`、`<仓根>/spike/babylon-poc`）：它们指向
+ *      `.dev-fallback/` 缓存里的实体副本，实体字节仍只在缓存里。交付面按「untracked 腿」
+ *      口径单列留痕（observed_untracked / outOfScopeUntracked），**不判越界**；收尾快照的
+ *      暂存范围吃生效写范围 ⇒ 这两条软链不会被卷进 WIP 提交。
  *
  * 用法：
  *   node scripts/sync-dev-fallback.mjs                       # 缺省对端仓 = <本仓父目录>/stratix-world
@@ -106,6 +128,40 @@ const WORLD_EXTRA_DIRS = ['spike/vendor/ply2d/package',
   'assets/fx'];
 
 /**
+ * World **根级**目录里被 server 类型程序真实引用的最小文件集合
+ * （@since task_1798702136223_1，P0 修 dev-fallback 根依赖 / typecheck 基线红：
+ *   实测 12 行错 = 10 条 TS2307 缺模块 + 2 条伴生 implicit any）。
+ *
+ * why 需要「根级」这一层：server 类型程序里，**World 副本**（`src/world/**`，走
+ *   `src/world -> ../.dev-fallback/src/world` 目录软链）里的相对 import 按**文本路径**解析 ——
+ *   tsgo / tsc 5.9 的 `--traceResolution` 实测：候选位置逐字是
+ *   `<worktree>/adapters/babylon/...`、`<worktree>/spike/babylon-poc/...`，
+ *   **不含 `.dev-fallback/`**（TS 不把「含软链的包含文件」realpath 化再解相对路径）。
+ *   ⇒ World 根级内容必须能在**仓根这一层**解析到；只在缓存里放一份 ⇒ 仍然 TS2307。
+ * why 是最小集合（按 import 闭包逐条核对）：
+ *   - `adapters/babylon/{index,gem-palette,scene-runtime}.ts`：`index` 只 re-export 另外两份，
+ *     那两份**零 import**（纯结构化类型声明，引擎由调用方注入）⇒ 闭包 = 3 份 .ts。
+ *     README / GLB / bench 结果 / 公共素材一律不搬。
+ *   - `spike/babylon-poc/knobs.json` 与 `spike/babylon-poc/src/quality-presets.json`：
+ *     分别被 `src/world/perf/knob-order.ts` 与 `src/world/scenes/babylon/quality.ts` 直接 import，
+ *     两份都是**纯数据**（无引用）⇒ 闭包 = 2 份 JSON。POC 的 public/ / results/ / scripts/ 不搬。
+ */
+const WORLD_ROOT_ITEM_FILES = [
+  'adapters/babylon/index.ts',
+  'adapters/babylon/gem-palette.ts',
+  'adapters/babylon/scene-runtime.ts',
+  'spike/babylon-poc/knobs.json',
+  'spike/babylon-poc/src/quality-presets.json',
+];
+
+/**
+ * 上面那批文件按「根级子项」归组（`adapters/babylon`、`spike/babylon-poc`）。
+ * why 归组：物化落点是 `<缓存>/<根>/<子项>/…`，而**主仓根**的并列位（`<仓根>/<根>/<子项>`）
+ *   是 server 类型程序唯一认的解析位置 ⇒ 落点与并列位必须按子项一一对应。
+ */
+const WORLD_ROOT_ITEMS = [...new Set(WORLD_ROOT_ITEM_FILES.map((f) => f.split('/').slice(0, 2).join('/')))];
+
+/**
  * 副本缓存目录（@since task_1798265281839_67）：所有物化副本统一按 world 相对路径镜像到
  *   `<仓根>/.dev-fallback/` 下，主仓 src/ 原路径只留目录软链锚点。
  * why 专用缓存而不是 src/ 原路径：主仓工作树不再长未跟踪实体副本（`git status` 恒净、
@@ -138,11 +194,23 @@ const CACHE_MAIN_ANCHORS = {
  *   等出面 import 的落点）。主仓同名目录不在位时跳过。
  * why 有 vendor/assets：vendored 整包（ply2d / pixelfx / fx 素材）的副本里也有出面 import
  *   （ply2d package → ../../../../vendor/…），锚点让这些边继续解析到主仓快照。
+ *
+ * 两种形态（@since task_1798702136223_1）：
+ *   - `whole-dir`（vendor / assets）：整目录软链，**保持原样**（未受影响的根锚点）。
+ *   - `item-anchored`（spike / adapters）：**真实缓存目录 + 子项级反向锚点**。
+ *     why 不再整目录软链：World 根级也有同名的 spike / adapters 子树（babylon / babylon-poc）
+ *     ⇒ 整目录软链会把 World 的同名子目录**挡在门外**（连带撞穿透守卫 ⇒ 一份都物化不出来）。
+ *     改成真实目录后：server 自有子项逐个软链回主仓活树，World 物化子项落**并列路径**。
  */
-const CACHE_ROOT_ANCHORS = ['spike', 'vendor', 'assets', 'adapters'];
+const CACHE_ROOT_ANCHORS = {
+  vendor: 'whole-dir',
+  assets: 'whole-dir',
+  spike: 'item-anchored',
+  adapters: 'item-anchored',
+};
 
-/** 物化根全集 = 目录面 + 整包面（缓存的清理兜底只清这些根下的非 wanted 残留）。 */
-const COPY_ROOTS = [...WORLD_DIRS, ...WORLD_EXTRA_DIRS];
+/** 物化根全集 = 目录面 + 整包面 + 根级并列位（缓存的清理兜底只清这些根下的非 wanted 残留）。 */
+const COPY_ROOTS = [...WORLD_DIRS, ...WORLD_EXTRA_DIRS, ...WORLD_ROOT_ITEMS];
 
 /**
  * 物化时跳过的文件（用例归 World 仓所有；夹具不跳）。
@@ -333,6 +401,113 @@ function ensureMissingSymlink(linkAbs, targetRel) {
   return true;
 }
 
+/** lstat 的「不存在就是 null」形态（少一处 try/catch，形态统一）。 */
+function lstatOrNull(abs) {
+  try {
+    return lstatSync(abs);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 缓存根级锚点：**真实缓存目录 + 子项级反向锚点**（@since task_1798702136223_1）。
+ * why：整目录软链会把 World 的同名子目录挡在门外（见 CACHE_ROOT_ANCHORS 的 why）。
+ *   真实目录 + 子项级软链 ⇒ server 自有子项逐链回主仓活树，World 物化子项落并列路径。
+ * why 子项级仍逐链回主仓：主仓活树是权威（主仓自有文件字节不能被物化覆盖）。
+ * why 旧的整目录软链要换成真实目录：它是**本脚本建的**（缓存目录，git 不可见）⇒ 只删软链
+ *   本体，主仓活树一个字节都不动。
+ */
+function ensureItemAnchoredRoot(cacheRoot, name) {
+  const abs = join(cacheRoot, name);
+  const st = lstatOrNull(abs);
+  if (st && st.isSymbolicLink()) {
+    // 旧形态（整目录软链）⇒ 换成真实目录。
+    unlinkSync(abs);
+  } else if (st && !st.isDirectory()) {
+    rmSync(abs, { force: true });
+  }
+  mkdirSync(abs, { recursive: true });
+
+  const serverRoot = join(REPO_ROOT, name);
+  if (!existsSync(serverRoot)) return [];
+  const anchored = [];
+  for (const entry of readdirSync(serverRoot, { withFileTypes: true })) {
+    const targetRel = `../../${name}/${entry.name}`;
+    const linkAbs = join(abs, entry.name);
+    const linkSt = lstatOrNull(linkAbs);
+    if (linkSt && linkSt.isSymbolicLink()) {
+      if (readlinkSync(linkAbs) === targetRel) {
+        anchored.push(entry.name);
+        continue;
+      }
+      // 本脚本建的锚点指错目标 ⇒ 重钉（软链本体，删了不伤主仓）。
+      unlinkSync(linkAbs);
+    } else if (linkSt) {
+      // 实体目录/文件 = 上一轮物化进来的 World 副本 ⇒ **主仓自有优先** ⇒ 副本让位、改锚点。
+      rmSync(linkAbs, { recursive: true, force: true });
+    }
+    if (ensureMissingSymlink(linkAbs, targetRel)) anchored.push(entry.name);
+  }
+  return anchored;
+}
+
+/** 主仓根级是否已有**自有**的同名子项（不含本脚本自己建的「指回缓存」的软链）。 */
+function serverOwnsRootItem(root, item) {
+  const abs = join(REPO_ROOT, root, item);
+  const st = lstatOrNull(abs);
+  if (!st) return false;
+  if (st.isSymbolicLink()) return !isOwnCacheLink(abs);
+  return true;
+}
+
+/** 该软链是不是本脚本建的「指回缓存」软链（= 可安全重钉/回收的物化产物）。 */
+function isOwnCacheLink(abs) {
+  const st = lstatOrNull(abs);
+  if (!st || !st.isSymbolicLink()) return false;
+  const target = resolve(dirname(abs), readlinkSync(abs));
+  return target === join(REPO_ROOT, CACHE_ROOT) || target.startsWith(`${join(REPO_ROOT, CACHE_ROOT)}${sep}`);
+}
+
+/**
+ * World 根级物化子项在**主仓根**的并列位软链（@since task_1798702136223_1）。
+ * why 必须有：TS（tsgo / tsc）按**文本路径**解析 World 副本里的相对 import ⇒
+ *   `src/world/scenes/babylon/projection.ts` 的 `../../../../adapters/babylon/gem-palette`
+ *   落点是 `<仓根>/adapters/babylon/gem-palette` ⇒ 只在缓存里放一份，类型程序照样 TS2307。
+ * why 用软链而不是实体副本：实体副本会在主仓活树里长出**未跟踪实体文件**
+ *   （旧机制的老坑：WIP 快照误收 286 份）；软链只有一条未跟踪条目，字节只存在缓存里
+ *   （单一事实源 + 清理面收敛在缓存内）。
+ * why 主仓自有优先：主仓已有同名子项（实体文件/目录/别人的软链）⇒ 一律不动，
+ *   且那份 World 副本也不物化（主仓那份就是权威）。
+ * @returns 'linked' | 'kept' | 'server-owned' | 'no-target'
+ */
+function ensureRootItemLink(root, item) {
+  const abs = join(REPO_ROOT, root, item);
+  const targetRel = `../${CACHE_ROOT}/${root}/${item}`;
+  const st = lstatOrNull(abs);
+  if (st) {
+    if (st.isSymbolicLink() && readlinkSync(abs) === targetRel) return 'kept';
+    if (!isOwnCacheLink(abs)) return 'server-owned';
+    // 本脚本建的软链指错目标 ⇒ 回收后重钉。
+    unlinkSync(abs);
+  }
+  const target = join(REPO_ROOT, CACHE_ROOT, root, item);
+  if (!existsSync(target)) return 'no-target';
+  mkdirSync(dirname(abs), { recursive: true });
+  symlinkSync(targetRel, abs, 'dir');
+  return 'linked';
+}
+
+/** 回收本脚本在主仓根建的并列位软链（World 那份不再被引用时）。 */
+function removeOwnRootItemLink(root, item) {
+  const abs = join(REPO_ROOT, root, item);
+  const st = lstatOrNull(abs);
+  if (!st || !st.isSymbolicLink()) return false;
+  if (!isOwnCacheLink(abs)) return false;
+  unlinkSync(abs);
+  return true;
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
@@ -381,11 +556,17 @@ function main() {
     const inDirs = WORLD_DIRS.some((d) => f === d || f.startsWith(`${d}/`));
     const isExtraFile = WORLD_EXTRA_FILES.includes(f);
     const isExtraDir = WORLD_EXTRA_DIRS.some((d) => f === d || f.startsWith(`${d}/`));
-    if (!inDirs && !isExtraFile && !isExtraDir) return false;
+    // 根级并列位（@since task_1798702136223_1）：World 根级的 babylon / babylon-poc
+    //   是 server 类型程序真实引用的面 ⇒ 进物化集合（详见 WORLD_ROOT_ITEM_FILES 的 why）。
+    const isRootItemFile = WORLD_ROOT_ITEM_FILES.includes(f);
+    if (!inDirs && !isExtraFile && !isExtraDir && !isRootItemFile) return false;
     if (ownTracked.has(f) && !deletedFromWorktree.has(f)) return false;
     if (SKIP_PATTERNS.some((re) => re.test(f))) return false;
     return true;
   });
+  // why 要 Set：清理兜底对每个文件问一次「还 wanted 吗」⇒ 数组线性查是 O(文件数 × wanted)，
+  //   物化面 ~500 份时白烧 CPU（性能纪律：热路径不许无界扫描）。
+  const wantedSet = new Set(wanted);
 
   // ---- 缓存镜像布置（@since task_1798265281839_67）--------------------------
   // ① 缓存内反向锚点先立（副本反指主仓活文件的边）：目标不在位就跳过（守卫临时仓
@@ -397,7 +578,12 @@ function main() {
       console.log(`[sync-dev-fallback] 缓存锚点 src/${face} -> ${target}`);
     }
   }
-  for (const name of CACHE_ROOT_ANCHORS) {
+  for (const [name, mode] of Object.entries(CACHE_ROOT_ANCHORS)) {
+    if (mode === 'item-anchored') {
+      const anchored = ensureItemAnchoredRoot(cacheRoot, name);
+      console.log(`[sync-dev-fallback] 缓存根 ${name}：真实目录 + 子项级锚点（${anchored.length} 项）`);
+      continue;
+    }
     if (ensureMissingSymlink(join(cacheRoot, name), `../${name}`)) {
       console.log(`[sync-dev-fallback] 缓存锚点 ${name} -> ../${name}`);
     }
@@ -409,19 +595,27 @@ function main() {
   //    清理动作碰不到主仓任何自有源码。src/app 的「不清」语义（@since task_1798026126645_10，
   //    isolate-replay 钻孔 src/app/demo/rogue.ts 红触发依赖「sync 清不掉它」）由缓存锚点
   //    天然继承：主仓活树里的 rogue.ts 不归本脚本管，缓存侧是锚点、无可清之物。
+  //    why 还要穿透守卫（@since task_1798702136223_1）：子项级锚点（`.dev-fallback/spike/vendor`
+  //    → 主仓 `spike/vendor`）**下面就是主仓活树** ⇒ listFiles 会顺着软链枚举主仓文件，
+  //    旧形态（整目录软链）同样会摸到主仓的 `spike/vendor/ply2d/package` ⇒ 未跟踪文件
+  //    会被当残留删掉。SPEC 口径：缓存清理只清非 wanted 的 World 物化残留，不得顺软链删主仓文件。
   for (const dir of COPY_ROOTS) {
     const abs = join(cacheRoot, dir);
-    let st = null;
-    try {
-      st = lstatSync(abs);
-    } catch {
-      st = null;
-    }
+    const st = lstatOrNull(abs);
     if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+    if (writesThroughSymlink(abs, cacheRoot)) continue;
     for (const rel of listFiles(abs)) {
       const full = `${dir}/${rel}`;
-      if (!ownTracked.has(full) && !wanted.includes(full)) rmSync(join(abs, rel), { force: true });
+      if (!ownTracked.has(full) && !wantedSet.has(full)) rmSync(join(abs, rel), { force: true });
     }
+  }
+  // 根级并列位的缓存目录：World 那份不再被引用 ⇒ 整棵清掉（不留空壳当残留）。
+  for (const itemRoot of WORLD_ROOT_ITEMS) {
+    const abs = join(cacheRoot, itemRoot);
+    const st = lstatOrNull(abs);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+    if (writesThroughSymlink(abs, cacheRoot)) continue;
+    if (listFiles(abs).length === 0) rmSync(abs, { recursive: true, force: true });
   }
 
   mkdirSync(dirname(MANIFEST_PATH), { recursive: true });
@@ -448,7 +642,21 @@ function main() {
   // why cacheRoot 进清单：消费方（contract-parity-check 等）按它解析副本落点；
   //   files[].path/source 保持 world 相对语义不变（按 path 豁免的消费方零适配）。
   manifest.cacheRoot = CACHE_ROOT;
+  // 主仓根级「自有优先」判定（@since task_1798702136223_1）：主仓根级已有**自有**同名子项
+  //   ⇒ 那份 World 副本不物化（主仓那份就是权威），并列位软链也不建 —— 不覆盖主仓自有文件。
+  const serverOwnedRootItems = new Set(
+    WORLD_ROOT_ITEMS.filter((itemRoot) => {
+      const [root, item] = itemRoot.split('/');
+      return serverOwnsRootItem(root, item);
+    }),
+  );
+  const materialized = [];
   for (const rel of wanted) {
+    const owner = WORLD_ROOT_ITEMS.find((itemRoot) => rel.startsWith(`${itemRoot}/`));
+    if (owner && serverOwnedRootItems.has(owner)) {
+      console.warn(`[sync-dev-fallback] 跳过 ${rel}：主仓根级已有自有子项 ${owner}（主仓那份优先，不覆盖）`);
+      continue;
+    }
     const from = join(worldRoot, rel);
     if (!existsSync(from)) continue;
     const to = join(cacheRoot, rel);
@@ -461,7 +669,33 @@ function main() {
     mkdirSync(dirname(to), { recursive: true });
     cpSync(from, to);
     manifest.files.push({ path: rel, source: rel });
+    materialized.push(rel);
   }
+
+  // ④ 根级并列位软链（@since task_1798702136223_1）：server 类型程序按**文本路径**解析
+  //    World 副本里的相对 import ⇒ 落点是 `<仓根>/<根>/<子项>`（不是缓存路径）⇒
+  //    物化完成后在主仓根建一条指回缓存的软链（字节仍只有缓存那一份）。
+  const rootItemLinks = [];
+  for (const itemRoot of WORLD_ROOT_ITEMS) {
+    const [root, item] = itemRoot.split('/');
+    const active = materialized.some((rel) => rel.startsWith(`${itemRoot}/`));
+    if (!active) {
+      if (removeOwnRootItemLink(root, item)) {
+        console.log(`[sync-dev-fallback] 回收并列位软链 ${root}/${item}（World 那份已不再被引用）`);
+      }
+      continue;
+    }
+    const state = ensureRootItemLink(root, item);
+    if (state === 'server-owned') {
+      console.warn(`[sync-dev-fallback] 主仓根级 ${root}/${item} 是主仓自有 ⇒ 不建并列位软链`);
+      continue;
+    }
+    if (state === 'no-target') continue;
+    rootItemLinks.push(`${root}/${item}`);
+    console.log(`[sync-dev-fallback] 并列位软链 ${root}/${item} -> ../${CACHE_ROOT}/${root}/${item}（${state}）`);
+  }
+  // 清单留痕：并列位软链是本脚本建的物化产物（未跟踪条目）⇒ 写进清单便于交付面核对。
+  manifest.rootItemLinks = rootItemLinks;
 
   // ③ 主面软链（正向锚点）：主仓相对 import（../../hud/* 等）由此解析进缓存。
   //    实体目录（旧机制遗留）：全是未跟踪副本 ⇒ 整树换软链（副本已镜像进缓存）；

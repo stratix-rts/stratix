@@ -173,3 +173,20 @@ reports/release-acceptance/python-selftests-*
 #   src/app、src/core -> 主仓活树），对 git 整体隐形 ⇒ git status 恒净、WIP 快照零误收。
 /.dev-fallback/
 stratix-*.tgz
+
+# 根级并列位软链（@since task_1798703868195_4，R2 返修上一轮 task_1798702136223_1）：
+#   World **根级** Babylon 面（adapters/babylon/*、spike/babylon-poc/*）的物化副本落在
+#   .dev-fallback/ 里；但 TS（tsgo / tsc）按**文本路径**解析 World 副本里的相对 import
+#   （--traceResolution 实测候选落点逐字是 <仓根>/adapters/babylon/…、<仓根>/spike/babylon-poc/…，
+#   **不含 .dev-fallback/**）⇒ 主仓根必须各有一条指回缓存的**目录软链**才能解析到。
+# why 必须被忽略：这两条软链是 scripts/sync-dev-fallback.mjs 生成的**未跟踪物化产物**，
+#   字节只在 .dev-fallback/ 里（单一事实源）⇒ 不该进 commit；但不被忽略时 git status 恒有
+#   `?? adapters/babylon` / `?? spike/babylon-poc` 残留（WIP 快照会误收软链，交付面也会把
+#   它们报成未跟踪越界条目 —— 上一轮 task_1798702136223_1 即因此被 R2 返修）。
+# why 精确到子项、不得放宽：adapters/ 与 spike/ 是**主仓自有**的目录（adapters/phaser 的
+#   SpriteStack 出面 import、spike/bench 的 bench 面、spike/vendor/ply2d/package 的入库 dist）
+#   ⇒ 写成 /adapters/* 或 /spike/* 会把主仓自有的可追踪内容一起吞掉。
+# 形态**无尾斜杠**：gitignore 的「目录条目」（带尾斜杠）匹配不了目录软链（探针实测同款坑，
+#   见上面 /src/{electron,hud,world,spike} 段）⇒ 用无尾斜杠条目匹配软链形态，真目录形态亦生效。
+/adapters/babylon
+/spike/babylon-poc

@@ -1,0 +1,21 @@
+(node:3636) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:3636) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798702136223_1/worktree/scripts/lib/jest-log-parse.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798702136223_1/worktree/package.json.
+[jest-full-logged] 日志：.stratix-scratch/20261231-153939_jest-full.log
+[jest-full-logged] jest 参数：--testPathIgnorePatterns /node_modules/ /dist/ /tests/texture-management/ --cacheDirectory /tmp/jest-gate-cold-20261231-153939-3636
+[jest-full-logged] worker 堆上限：4096MB
+[jest-full-logged] 缓存：冷缓存模式（全新目录 /tmp/jest-gate-cold-20261231-153939-3636，跑完即删）⇒ 变换缓存不可能命中，套件编译错必重编暴露
+=== jest 全量跑摘要 ===
+日志：.stratix-scratch/20261231-153939_jest-full.log
+退出码：0
+耗时：603.2 s
+jest 参数：--testPathIgnorePatterns /node_modules/ /dist/ /tests/texture-management/ --cacheDirectory /tmp/jest-gate-cold-20261231-153939-3636
+
+Test Suites: 1 skipped, 945 passed, 945 of 946 total
+Tests:       18 skipped, 13317 passed, 13335 total
+Snapshots:   1 passed, 1 total
+Time:        602.752 s
+
+--- FAIL 套件：0（本次无失败套件）---
