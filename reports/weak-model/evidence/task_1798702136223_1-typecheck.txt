@@ -1,0 +1,59 @@
+
+> stratix@0.1.5 pretypecheck
+> npm run sync:dev-fallback
+
+
+> stratix@0.1.5 sync:dev-fallback
+> node scripts/sync-dev-fallback.mjs
+
+[sync-dev-fallback] 跳过缓存锚点 .dev-fallback/spike/babylon-poc：目标 ../../spike/babylon-poc 不在位（按需让位，不建悬空链）
+[sync-dev-fallback] 缓存根 spike：真实目录 + 子项级锚点（7 项）
+[sync-dev-fallback] 跳过缓存锚点 .dev-fallback/adapters/babylon：目标 ../../adapters/babylon 不在位（按需让位，不建悬空链）
+[sync-dev-fallback] 缓存根 adapters：真实目录 + 子项级锚点（1 项）
+[sync-dev-fallback] 跳过 src/app/__tests__/helpers/creation-assembly.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/dev/fx-code-dev-main.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/dev/hello-loop-entry.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/dev/hello-loop-panel.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/fx/code-fx-sources.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/fx/fx-code-pixelfx.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/babylon-production-camera.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/babylon-production-dev-flag.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/babylon-production-dev.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/babylon-production-env.d.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/babylon-production-host.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/camera-view-port.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/day-night-preference.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/dev-flags.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/input-focus.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/main-entry.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/onboarding-host.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/onboarding-trigger.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/main/renderer-process-shim.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/services/appearance-environment.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/services/appearance-preview-game.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/services/appearance-preview-service.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/services/character-bake-service.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/services/character-bake-store.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/services/gateway-link.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/services/unit-sprite-source.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/services/world-focus-navigation.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 跳过 src/app/services/world-navigation-preferences.ts：缓存落点穿透锚点软链（不往主仓活树写副本）
+[sync-dev-fallback] 并列位软链 adapters/babylon -> ../.dev-fallback/adapters/babylon（kept）
+[sync-dev-fallback] 并列位软链 spike/babylon-poc -> ../.dev-fallback/spike/babylon-poc（kept）
+[sync-dev-fallback] world 仓 = /home/hotjp/Work/stratix-world @ 41685b19
+[sync-dev-fallback] 已镜像 461 份副本进 .dev-fallback/ 缓存（不进 git）
+[sync-dev-fallback] 物化清单 scripts/repo-split/dev-fallback-manifest.json 已对 git 隐形（skip-worktree）⇒ 不进改动清单 / 不进提交
+[sync-dev-fallback]   要人工改这份清单：git update-index --no-skip-worktree -- scripts/repo-split/dev-fallback-manifest.json
+
+> stratix@0.1.5 typecheck
+> npm run build:task-engine && tsgo -p tsconfig.native.typecheck.json --noEmit
+
+
+> stratix@0.1.5 build:task-engine
+> npm --prefix packages/task-engine run build
+
+
+> @stratix-rts/task-engine@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
+
+[task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798702136223_1/worktree/packages/task-engine/dist/build-manifest.json fingerprint=b298128562b0ae1317ef5ea1b4b347afe43098b5da5b708db728a32ee63b8b1f files=37
