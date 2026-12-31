@@ -233,6 +233,56 @@ export function readInstanceEntities(
 }
 
 /**
+ * 全部副本的镜像实体（按副本分组）。
+ *
+ * why 需要它（@since task_1798705582170_1）：落盘件要写的是**跨副本的恢复事实**，
+ *   不是「当前界面装的那本副本」的投影 —— 后者一换副本就把别的副本从持久事实里抹掉
+ *   （2026-12-31 真机事故：生产 world-snapshot.json 的 missions 被覆盖成 []）。
+ *   各副本的实体只在镜像里齐（store 一次只装一本副本）⇒ 落盘侧按副本分组取数。
+ */
+export function readInstanceEntityGroups(
+  store: CoreStore
+): readonly { readonly instanceId: ProjectInstanceId; readonly entities: EntitySnapshot }[] {
+  const table = mirrors.get(store);
+  if (!table) return [];
+  return [...table.entries()].map(([instanceId, entities]) => ({ instanceId, entities }));
+}
+
+/** 在办相位（与 core 裁决的「活执行」口径同款：running / awaiting_approval）。 */
+function isInFlightStatus(status: CharacterTask['status']): boolean {
+  return status === 'running' || status === 'awaiting_approval';
+}
+
+/**
+ * 某副本的**在办任务 id**（本进程还认得它在办的那几条）。
+ *
+ * why 需要它（@since task_1798705582170_1，导航不许判活任务死）：`project.enter` 的读口
+ *   会对账 running 行 —— 把「进程重启后没人接手的 running」判死（既有语义，不动）。
+ *   但**导航不是重启**：切副本时那条任务可能正在本进程里跑着（2026-12-31 真机事故：
+ *   在途任务被写成 `reconciled_after_restart`）。判据只能是「本进程还认得它在办」，
+ *   而认得它的事实有两份：① 活动 store 的在办面（零漂移）；② 该副本的镜像桶
+ *   （store 装不下第二个副本时，唯一还记得它的地方）。
+ *
+ * why 不用「库里写着 running」当判据：库里那行**分不出**「正在跑」与「重启后没人接手」
+ *   —— 两者都是 running ⇒ 导航若拿它当活证据，就把两类混成了一类（正是事故的成因）。
+ */
+export function readInstanceLiveTaskIds(
+  store: CoreStore,
+  instanceId: ProjectInstanceId
+): ReadonlySet<string> {
+  const target = scopeOf(instanceId);
+  const ids = new Set<string>();
+  const live = store.getState();
+  for (const task of live.tasks ?? []) {
+    if (scopeOf(task.instanceId) === target && isInFlightStatus(task.status)) ids.add(task.id);
+  }
+  for (const task of readInstanceEntities(store, instanceId).tasks) {
+    if (isInFlightStatus(task.status)) ids.add(task.id);
+  }
+  return ids;
+}
+
+/**
  * 按副本读世界态（**驾驶面读数口**）：
  *   - 活动副本 ⇒ 直接给 store 的当前状态（零漂移：不复制、不缓存、不落后）；
  *   - 其它副本 ⇒ 实体取镜像（store 装不下第二个副本时的唯一去处），

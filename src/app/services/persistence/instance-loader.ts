@@ -36,11 +36,31 @@ import {
   type ProjectInstanceView,
 } from '../../../core/types';
 
-import { ensureInstanceMirror, publishInstanceEntities } from './instance-loader-mirror';
+import {
+  ensureInstanceMirror,
+  publishInstanceEntities,
+  readInstanceEntities,
+  readInstanceLiveTaskIds,
+} from './instance-loader-mirror';
 
 // ============================================================================
 // 端口两侧的依赖（都是**窄接口** —— 实现方可以换，端口形状不变）
 // ============================================================================
+
+/**
+ * 按 id 合并两组实体（**前一组赢**，后一组只补缺）。
+ *
+ * why 前一组赢：活动 store 那份是运行期裁决后的最新真相（改名 / 升级都在它身上）；
+ *   镜像桶那份是「上一次装这本副本时的快照」⇒ 冲突时以运行真相为准（不回退状态）。
+ */
+function mergeById<T extends { readonly id: string }>(
+  primary: readonly T[],
+  secondary: readonly T[]
+): T[] {
+  if (secondary.length === 0) return [...primary];
+  const known = new Set(primary.map((item) => item.id));
+  return [...primary, ...secondary.filter((item) => !known.has(item.id))];
+}
 
 /**
  * 实例注册表（一个物理副本 = 一个目录 = 注册表一条记录）。
@@ -98,16 +118,29 @@ export type InstanceCharactersProvider = (
 /**
  * 从 store 的运行态取某 instance 的角色档案（store 是开机恢复 + 运行期裁决的唯一运行真相）。
  *
- * why 按 instance 过滤：与 COALESCE 读侧同款口径 —— `instanceId` 缺省 = 未归属 = 默认沙盒；
- *   缺省不填会把别的副本的角色串进来（副本隔离）。
+ * ★ **两路并集**（@since task_1798705582170_1）：① 活动 store 里按副本过滤的那份；
+ *   ② **该副本的镜像桶**（instance-loader-mirror）里那份。
+ *
+ * why 要并上镜像那份：core 的状态层纪律是「一份 store 一次只装一本副本的实体」——
+ *   切副本时 `replaceEntities` 把上一本整份换掉 ⇒ 只读活动 store 的话，**切走再切回**
+ *   读到的是**空集合**，而那个空集合被当成了「这个副本没有数据」（2026-12-31 真机事故：
+ *   切副本再切回 ⇒ 沙盒的编组任务与名册全没了）。
+ *   镜像桶记着「这份 store 装过那本副本时的内容」⇒ 目标副本的事实从那里读回来，
+ *   而不是把「活动 store 现在没有它」当成权威的空。
+ *
+ * why 口径不变（副本隔离）：两路都按副本归属过滤（缺省归默认沙盒，COALESCE 同款），
+ *   合并时**活动 store 那份优先**（运行真相优先），id 去重。
  */
 export function createStoreCharactersProvider(store: CoreStore): InstanceCharactersProvider {
-  return (instanceId) =>
-    store
+  return (instanceId) => {
+    const live = store
       .getState()
       .characters.filter(
         (character) => (character.instanceId ?? DEFAULT_INSTANCE_ID) === instanceId
       );
+    const mirrored = readInstanceEntities(store, instanceId).characters;
+    return mergeById(live, mirrored);
+  };
 }
 
 export interface InstanceLoaderOptions {
@@ -163,14 +196,39 @@ export function createInMemoryInstanceRegistry(
 /**
  * 从 store 的内存态取某 instance 的 mission（mission 不落库，只能这么取）。
  *
- * why 按 instance 过滤：mission 的 `instanceId` 缺省 = 未归属 = 默认沙盒
- *   （COALESCE 命中口径，design §1.2.1 / §2.4）；缺省不填会把别的副本的编组任务串进来。
+ * ★ **两路并集**（@since task_1798705582170_1）：① 活动 store 里按副本过滤的那份；
+ *   ② **该副本的镜像桶**里那份。why 与 `createStoreCharactersProvider` 同款：
+ *   一份 store 一次只装一本副本的实体 ⇒ 切走再切回时「活动 store 里没有它」
+ *   **不等于**「这个副本没有编组任务」（2026-12-31 真机事故：切副本再切回 ⇒ 看板空）。
+ *   编组任务只活在内存态 ⇒ 镜像桶是它跨切换唯一的去处。
+ *
+ * why 口径不变（副本隔离）：两路都按副本归属过滤（缺省归默认沙盒），合并时活动 store 优先。
  */
 export function createStoreMissionsProvider(store: CoreStore): InstanceMissionsProvider {
-  return (instanceId) =>
-    store
+  return (instanceId) => {
+    const live = store
       .getState()
       .missions.filter((mission) => (mission.instanceId ?? DEFAULT_INSTANCE_ID) === instanceId);
+    const mirrored = readInstanceEntities(store, instanceId).missions;
+    return mergeById(live, mirrored);
+  };
+}
+
+/**
+ * 在办任务的口（**导航判活用**）：这条任务此刻本进程还认得它在办吗？
+ *
+ * why 需要它（@since task_1798705582170_1）：`project.enter` 的读口会对账 running 行
+ *   （把「进程重启后没人接手的 running」判死 —— 既有语义，不动）。但**导航不是重启**：
+ *   切副本时那条任务可能正在本进程里跑着（2026-12-31 真机事故：在途任务被判死）。
+ *   判据 = 本进程还认得它在办（活动 store 的在办面 + 该副本的镜像桶，见镜像模块）。
+ */
+export type InstanceLiveTasksProvider = (
+  instanceId: ProjectInstanceId
+) => ReadonlySet<string>;
+
+/** 造「本进程还认得它在办」的判据（读活动 store + 该副本的镜像桶）。 */
+export function createStoreLiveTasksProvider(store: CoreStore): InstanceLiveTasksProvider {
+  return (instanceId) => readInstanceLiveTaskIds(store, instanceId);
 }
 
 // ============================================================================
