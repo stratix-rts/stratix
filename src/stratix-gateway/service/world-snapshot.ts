@@ -473,9 +473,16 @@ export function buildSnapshotInjection(snapshot: WorldSnapshot): RestoreInjectio
     .filter((view): view is NonNullable<typeof view> => view !== null);
 
   // 单位 id 由角色 id 派生（与建档时同一函数）—— 这里复用 core 的投影。
+  // ★ 归属随角色一起带上（@since task_1798705582170_1）：`toCharacterUnit` 不带归属，
+  //   而单位是**角色的投影** ⇒ 归属丢了就等于「别的副本的单位算成默认沙盒的」。
+  //   档里现在存的是跨副本的事实 ⇒ 恢复出来的单位必须能按原副本读回（副本隔离）。
+  //   缺省（未归属 = 默认沙盒）不写键，老档形状零变化。
   return {
     characters,
-    units: characters.map((character) => toCharacterUnit(character)),
+    units: characters.map((character) => ({
+      ...toCharacterUnit(character),
+      ...(character.instanceId ? { instanceId: character.instanceId } : {}),
+    })),
     positionsByUnitId: new Map(),
   };
 }

@@ -1,0 +1,381 @@
+[jest] pixelfx 源 = /home/hotjp/Work/stratix-world/vendor/pixelfx（来源：STRATIX_WORLD_PATH）
+  console.info
+    [Database] Created schema_version table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Running migrations from version 0 to 22
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added zone_context_id column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added description column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added priority column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added path column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added present_agent_ids column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added started_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added completed_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created zone_tasks table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created zone_messages table
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added execution guardrail columns to character_tasks
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Added pipeline_id column to character_tasks (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created pipelines table (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created agent_health_events table (task_054)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created custom_agents table (task_056)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created exp_events table (task_061)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created sessions table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Created session_events table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Migration complete. Now at version 22
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.info
+    [Database] Initialized at: /tmp/stratix-cross-instance-mhGItS/stratix.db.sqlite
+
+      at log (src/stratix-database/StratixDatabase.ts:272:17)
+
+  console.log
+    [service] SecretRef store 后端已注册：libsecret（探测=nonzero_exit）
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [task-execution] 收尾台账已接线（/tmp/stratix-cross-instance-mhGItS/mission-settlements.jsonl）；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.log
+    [task-execution] 名册归档已接线（/tmp/stratix-cross-instance-mhGItS/mission-archive.jsonl）；终态迁移那一拍追加一行（补挤出后丢掉的那半）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.log
+    [rate-limit-breaker] 限流熔断无快照可恢复（/tmp/stratix-cross-instance-mhGItS/rate-limit-breaker.json）：文件不存在
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.info
+    {"kind":"memory-telemetry","level":"info","at":"2026-12-31T09:18:03.378Z","pid":46858,"uptimeMs":5522,"intervalMs":300000,"rssWarnBytes":4294967296,"rss":1207648256,"heapUsed":1039743016,"heapTotal":1054384128,"external":28898311,"arrayBuffers":3218828,"counters":{"driverRegistryEntries":0,"worldMissions":11,"worldTasks":0,"worldSessions":0,"missionCheckpoints":0}}
+
+      at Object.info (src/stratix-gateway/service/memory-telemetry.ts:255:41)
+
+  console.log
+    [branch-sweep] execute：考察 0，可删 0（已并 A 0 / 链尾取代 B 0），打标 0（落盘 0），失败 0，删支闸关（只出清单不删）
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [workspace-reclaim] 分支清扫：考察 0，自动删 0（已并 A 0 / 链尾取代 B 0），打标 0，跳过 0（原因分布 {}），失败 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [task-artifact-rescue] 保存失败（task-boot-orphan//tmp/stratix-cross-instance-mhGItS）：Error: Command failed: git status --porcelain
+    致命错误：不是 Git 仓库（或者直至挂载点 / 的任何父目录）
+    停止在文件系统边界（未设置 GIT_DISCOVERY_ACROSS_FILESYSTEM）。
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.log
+    [service] 启动孤儿任务对账：1 条 running 任务已落 failed（task-boot-orphan）
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [service] SecretRef store 后端已注册：libsecret（此前已注册，本次未重复注册）
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [task-execution] 收尾台账已接线（/tmp/stratix-cross-instance-mhGItS/mission-settlements.jsonl）；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.log
+    [task-execution] 名册归档已接线（/tmp/stratix-cross-instance-mhGItS/mission-archive.jsonl）；终态迁移那一拍追加一行（补挤出后丢掉的那半）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.log
+    [rate-limit-breaker] 限流熔断无快照可恢复（/tmp/stratix-cross-instance-mhGItS/rate-limit-breaker.json）：文件不存在
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.info
+    {"kind":"memory-telemetry","level":"info","at":"2026-12-31T09:18:03.443Z","pid":46858,"uptimeMs":5587,"intervalMs":300000,"rssWarnBytes":4294967296,"rss":1210761216,"heapUsed":1041634144,"heapTotal":1057529856,"external":28848966,"arrayBuffers":3169443,"counters":{"driverRegistryEntries":0,"worldMissions":11,"worldTasks":0,"worldSessions":0,"missionCheckpoints":0}}
+
+      at Object.info (src/stratix-gateway/service/memory-telemetry.ts:255:41)
+
+  console.log
+    [service] 副本切换：大厅 → wsp_sandbox；角色 4 → 3，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [task-service] 探测器尚未就 claude-code 出结论：任务 task_1798708683458_1 留在队列里等（不判死、不失败）
+
+      at src/stratix-gateway/service/boot.ts:919:69
+          at Array.map (<anonymous>)
+
+  console.log
+    [service] 副本切换：wsp_sandbox → wsp_world；角色 3 → 1，在办任务 1 → 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [branch-sweep] execute：考察 0，可删 0（已并 A 0 / 链尾取代 B 0），打标 0（落盘 0），失败 0，删支闸关（只出清单不删）
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [workspace-reclaim] 分支清扫：考察 0，自动删 0（已并 A 0 / 链尾取代 B 0），打标 0，跳过 0（原因分布 {}），失败 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [task-artifact-rescue] 保存失败（task_1798708683458_1//tmp/stratix-cross-instance-mhGItS）：Error: Command failed: git status --porcelain
+    致命错误：不是 Git 仓库（或者直至挂载点 / 的任何父目录）
+    停止在文件系统边界（未设置 GIT_DISCOVERY_ACROSS_FILESYSTEM）。
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.log
+    [service] 副本切换：wsp_world → wsp_sandbox；角色 1 → 3，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [task-service] 服务关停：排队任务 1 条不收（无执行现场，且开机由 requeueOnBoot 交还任务泵）—— 留 queued，重启后接着跑
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [service] SecretRef store 后端已注册：libsecret（此前已注册，本次未重复注册）
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [task-execution] 收尾台账已接线（/tmp/stratix-cross-instance-mhGItS/mission-settlements.jsonl）；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.log
+    [task-execution] 名册归档已接线（/tmp/stratix-cross-instance-mhGItS/mission-archive.jsonl）；终态迁移那一拍追加一行（补挤出后丢掉的那半）
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.log
+    [rate-limit-breaker] 限流熔断无快照可恢复（/tmp/stratix-cross-instance-mhGItS/rate-limit-breaker.json）：文件不存在
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:919:69)
+
+  console.info
+    {"kind":"memory-telemetry","level":"info","at":"2026-12-31T09:18:03.528Z","pid":46858,"uptimeMs":5672,"intervalMs":300000,"rssWarnBytes":4294967296,"rss":1214177280,"heapUsed":1049397824,"heapTotal":1060937728,"external":28984812,"arrayBuffers":3305289,"counters":{"driverRegistryEntries":0,"worldMissions":11,"worldTasks":0,"worldSessions":0,"missionCheckpoints":0}}
+
+      at Object.info (src/stratix-gateway/service/memory-telemetry.ts:255:41)
+
+  console.log
+    [service] 副本切换：大厅 → wsp_sandbox；角色 4 → 3，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [service] 副本切换：wsp_sandbox → wsp_empty；角色 3 → 0，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+          at Set.forEach (<anonymous>)
+
+  console.log
+    [branch-sweep] execute：考察 0，可删 0（已并 A 0 / 链尾取代 B 0），打标 0（落盘 0），失败 0，删支闸关（只出清单不删）
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [workspace-reclaim] 分支清扫：考察 0，自动删 0（已并 A 0 / 链尾取代 B 0），打标 0，跳过 0（原因分布 {}），失败 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+
+  console.log
+    [service] 副本切换：wsp_empty → wsp_sandbox；角色 0 → 3，在办任务 0 → 0
+
+      at src/stratix-gateway/service/boot.ts:919:69
+          at Set.forEach (<anonymous>)
+
+FAIL src/stratix-gateway/service/__tests__/cross-instance-navigation.test.ts (5.484 s)
+  跨副本导航：不清看板、不判在途任务死活（task_1798705582170_1）
+    ✕ 事故主路径 A：切副本再切回，看板与落盘档都不许被清 (152 ms)
+    ✕ 事故主路径 B：在途任务跨副本往返不被判死（对照：开机孤儿仍按既有口径判死） (88 ms)
+    ✕ 落盘档是跨副本恢复事实：第二个真实服务从同一份档重启，两本副本都读得回
+    ✕ 空副本不抹掉沙盒；重复进入 / 快切 / 非法副本保持既有语义 (63 ms)
+
+  ● 跨副本导航：不清看板、不判在途任务死活（task_1798705582170_1） › 事故主路径 A：切副本再切回，看板与落盘档都不许被清
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 0
+    + Received  + 1
+
+      Array [
+        "unit_ch-s1",
+        "unit_ch-s2",
+        "unit_ch-s3",
+    +   "unit_ch-w1",
+      ]
+
+      295 |       expect(
+      296 |         readInstanceWorldState(store, SANDBOX).units.map((u) => u.id).sort()
+    > 297 |       ).toEqual(['unit_ch-s1', 'unit_ch-s2', 'unit_ch-s3']);
+          |         ^
+      298 |       expect(readInstanceWorldState(store, WORLD).units.map((u) => u.id)).toEqual([
+      299 |         'unit_ch-w1',
+      300 |       ]);
+
+      at Object.<anonymous> (src/stratix-gateway/service/__tests__/cross-instance-navigation.test.ts:297:9)
+
+  ● 跨副本导航：不清看板、不判在途任务死活（task_1798705582170_1） › 事故主路径 B：在途任务跨副本往返不被判死（对照：开机孤儿仍按既有口径判死）
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: "running"
+    Received: "failed"
+
+      423 |       const backState = store.getState();
+      424 |       const liveInStore = (backState.tasks ?? []).find((t) => t.id === liveTaskId);
+    > 425 |       expect(liveInStore?.status).toBe('running');
+          |                                   ^
+      426 |       expect(liveInStore?.endedAt).toBeNull();
+      427 |       const liveRow = loadTaskById(db, liveTaskId);
+      428 |       expect(liveRow?.status).toBe('running');
+
+      at Object.<anonymous> (src/stratix-gateway/service/__tests__/cross-instance-navigation.test.ts:425:35)
+
+  ● 跨副本导航：不清看板、不判在途任务死活（task_1798705582170_1） › 落盘档是跨副本恢复事实：第二个真实服务从同一份档重启，两本副本都读得回
+
+    expect(received).toHaveLength(expected)
+
+    Expected length: 9
+    Received length: 0
+    Received array:  []
+
+      449 |       missions?: { id: string; instanceId?: string }[];
+      450 |     };
+    > 451 |     expect(missionsOf(written.missions ?? [], SANDBOX)).toHaveLength(
+          |                                                         ^
+      452 |       SANDBOX_MISSION_COUNT
+      453 |     );
+      454 |
+
+      at Object.<anonymous> (src/stratix-gateway/service/__tests__/cross-instance-navigation.test.ts:451:57)
+
+  ● 跨副本导航：不清看板、不判在途任务死活（task_1798705582170_1） › 空副本不抹掉沙盒；重复进入 / 快切 / 非法副本保持既有语义
+
+    expect(received).toHaveLength(expected)
+
+    Expected length: 9
+    Received length: 0
+    Received array:  []
+
+      524 |       // ===== 快切 A→B→A =====
+      525 |       await enter(store, SANDBOX);
+    > 526 |       expect(store.getState().missions).toHaveLength(SANDBOX_MISSION_COUNT);
+          |                                         ^
+      527 |       await enter(store, WORLD);
+      528 |       expect(store.getState().missions).toHaveLength(2);
+      529 |       await enter(store, SANDBOX);
+
+      at Object.<anonymous> (src/stratix-gateway/service/__tests__/cross-instance-navigation.test.ts:526:41)
+
+Test Suites: 1 failed, 1 total
+Tests:       4 failed, 4 total
+Snapshots:   0 total
+Time:        6.06 s
+Ran all test suites matching /src\/stratix-gateway\/service\/__tests__\/cross-instance-navigation.test.ts/i.
