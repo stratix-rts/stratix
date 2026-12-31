@@ -135,6 +135,8 @@ import {
   type TargetRepo,
 } from '../../core/dispatch/target-repo';
 import { probeWorktreeGitDirForm } from '../../app/services/task-workspace-lifecycle-node';
+// world 线的主分支名（并回落点必须在那条分支上；与 docs 线的 DOCS_LINE_BRANCH 同款口径）。
+import { WORLD_LINE_BRANCH } from './target-repo-resolver';
 // 登记头 / 分支 tip 的**一致性纯判定件**（@since task_1798616313701_50）—— 判据只有一份：
 //   本包（gateway 组合根）只负责**只读 git 探测**，判定与差异形状在 task-engine（零 IO 纯件）。
 import {
@@ -204,6 +206,16 @@ export interface MergeDeliveryInput {
    */
   readonly targetRepo?: TargetRepo | null;
   /**
+   * **承接副本 id**（@since task_1798740693928_4）—— 这条交付登记在哪个项目副本里
+   *   （信封 instanceId = 落库那份 `character_tasks.instance_id`）。
+   *
+   *   why 落盘侧要它：并回根按「**任务登记的目标仓事实**」选 —— 任务行上持久化的
+   *   目标仓事实就是承接 instance（显式 `target_repo` 声明没落任务记录）。
+   *   组合根用它经项目注册表反推目标仓与那份登记检出（world ⇒ 并回 world 检出）。
+   *   缺省（undefined / null）⇒ 没有登记事实 ⇒ 照既有口径走（既有行为逐字不变）。
+   */
+  readonly instanceId?: string | null;
+  /**
    * **supersede 快速放行道**（可选；@since task_1798560169407_3）—— 调用方显式裁决
    * 「这份交付不做真合并，直接记已收编/superseded 终态」（典型：adoption 判定
    * partially_adopted、内容已随其它交付落库，重放陈年 diff 只会撞冲突）。
@@ -258,6 +270,19 @@ export interface MergeDeliveryNodeOptions {
    * 组合根用 app/services/docs-line-path 的 resolveDocsLinePath 解析（env → 兄弟目录回退链）。
    */
   readonly docsCwd?: string | null | (() => string | null);
+  /**
+   * **world 线检出根解析钩子**（@since task_1798740693928_4）—— **按入参**解析，
+   *   不是全局一份：world 检出由「这条交付自己登记的承接 instance」决定
+   *   （组合根经项目注册表反推：instance → 项目 → checkoutPath）。
+   *
+   *   why 不用全局 getter：并回是**逐条交付**的动作 —— 同一次服务进程里，server 交付与
+   *   world 交付都可能被并回，各并各的仓。全局一份根 = world 交付被并进 server 集成根
+   *   （真机症状：scene=/home/hotjp/Work/stratix-autopilot + 「分支不是可合并物」）。
+   *
+   *   返回 null = **判不出 world 检出**（实例未登记 / 检出不可用）⇒ world 线交付
+   *   **结构化拒收**，绝不回退 server 根（回退 = 把 world 的提交并进 server 主线）。
+   */
+  readonly worldCwdFor?: ((input: MergeDeliveryInput) => string | null) | null;
   /**
    * 声明解析钩子（可选；@since task_1798427409286_5）—— 入参没带 `targetRepo` 时，从这里取
    * 派单面声明（组合根接线信封 / 任务登记处用）。返回 null / undefined = 此刻没有声明。
@@ -896,6 +921,17 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
     return trimmed.length > 0 ? trimmed : null;
   };
   /**
+   * **world 线检出根**（@since task_1798740693928_4）—— 按入参解析（逐条交付逐条仓）。
+   * 判不出（钩子缺席 / 返回 null / 空白）⇒ null = **world 线交付不回退主根**。
+   */
+  const worldCwdOf = (input: MergeDeliveryInput): string | null => {
+    if (options.worldCwdFor === undefined || options.worldCwdFor === null) return null;
+    const value = options.worldCwdFor(input);
+    if (value === null) return null;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+  /**
    * 交付线声明解析（@since task_1798427409286_5）：入参优先，其次组合根钩子；都没有 ⇒ null（无声明）。
    * 词表外的值**不算声明**（不猜它指哪条线）：留痕一行后照无声明走 git 事实探测 —— 与 fallbackCwd /
    * docsCwd 的「空白 = 没配」同一形态，声明通道不引入第二个口径。
@@ -928,15 +964,33 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
    *   why 要分根：闸问的是「并回落点眼里，这份交付登记的是哪一份」—— tip 与并回点 HEAD 树
    *   都是**根相关**的事实；拿别的根的 HEAD 比 ⇒ 同树豁免会误判（把没过的闸放过去）。
    */
-  const gateRootOf = (input: MergeDeliveryInput): { readonly root: string; readonly docsLine: boolean } => {
+  const gateRootOf = (input: MergeDeliveryInput): {
+    readonly root: string;
+    readonly docsLine: boolean;
+    readonly worldLine: boolean;
+    /** world 线但**判不出 world 检出**（承接实例未登记 / 检出不可用）⇒ 闸判不了（不拿主根比）。 */
+    readonly worldRootMissing: boolean;
+  } => {
     const cwd = cwdOf();
     const declared = declaredTargetRepoOf(input);
-    if (declared === 'docs') return { root: docsCwdOf() ?? cwd, docsLine: true };
-    if (declared === 'server' || declared === 'world') return { root: cwd, docsLine: false };
+    if (declared === 'docs') return { root: docsCwdOf() ?? cwd, docsLine: true, worldLine: false, worldRootMissing: false };
+    if (declared === 'world') {
+      // world 线：并回落点 = **world 检出**（逐条交付逐条仓）。
+      //   判不出 world 检出 ⇒ 闸判不了（worldRootMissing）—— 绝不拿主根的 HEAD 去比
+      //   world 的 tip（那是拿错仓的事实当并回落点的事实 ⇒ 同树豁免会误判）。
+      const worldRoot = worldCwdOf(input);
+      return {
+        root: worldRoot ?? cwd,
+        docsLine: false,
+        worldLine: true,
+        worldRootMissing: worldRoot === null,
+      };
+    }
+    if (declared === 'server') return { root: cwd, docsLine: false, worldLine: false, worldRootMissing: false };
     const deliveryLine = probeDeliveryLine(runner, cwd, input.baseCommit, timeoutMs);
     return deliveryLine === 'docs'
-      ? { root: docsCwdOf() ?? cwd, docsLine: true }
-      : { root: cwd, docsLine: false };
+      ? { root: docsCwdOf() ?? cwd, docsLine: true, worldLine: false, worldRootMissing: false }
+      : { root: cwd, docsLine: false, worldLine: false, worldRootMissing: false };
   };
 
   /**
@@ -1257,6 +1311,77 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
     };
   };
 
+  /**
+   * **world 线交付的路由**（@since task_1798740693928_4 · 与 docs 路由同款纪律）：
+   *   world 交付并回 **world 检出**，绝不在 server 集成根里 merge
+   *   （把 world 的整条分叉并进 server master = 落错仓的事故本身；
+   *   真机症状：scene=/home/hotjp/Work/stratix-autopilot + 「分支不是可合并物」——
+   *   因为 world 的分支引用在 server 仓里根本不存在）。
+   *
+   *   ① world 检出判不出（承接实例未登记 / 检出不可用）⇒ **结构化拒收**（不回退主根）；
+   *   ② world 检出不在 master 上 / 判不了分支态 ⇒ 拒收（不猜意图，与 docs 路由同尺）；
+   *   ③ 成立 ⇒ 在该检出里跑**同一套**守卫 + no-ff 合并流（mergeIn，不存在第二把尺子），
+   *      回执 scene 写实际合并根。
+   */
+  const routeWorldLineDelivery = async (
+    input: MergeDeliveryInput,
+    whyWorld: string,
+  ): Promise<DeliveryMergeReceipt> => {
+    const base: Pick<DeliveryMergeReceipt, 'branch' | 'baseCommit'> = {
+      branch: input.branch,
+      baseCommit: input.baseCommit,
+    };
+    const worldRoot = worldCwdOf(input);
+    if (worldRoot === null) {
+      // 判不出 world 检出 ⇒ **不回退 server 集成根**（回退 = 把 world 的提交并进 server 主线）。
+      return {
+        ...base,
+        outcome: 'failed',
+        mergeCommit: null,
+        detail:
+          `${whyWorld}；world 检出判不出（承接实例未在项目注册表登记 / 登记检出不可用）—— `
+          + '不并回 server 集成根（world 的提交并进 server 主线 = 落错仓）',
+        scene: null,
+      };
+    }
+    const worldHead = probeHeadState(runner, worldRoot, timeoutMs);
+    if (worldHead.onBranch === null) {
+      return {
+        ...base,
+        outcome: 'failed',
+        mergeCommit: null,
+        detail: `${whyWorld}；world 检出判不了分支态（${worldRoot}）：${worldHead.detail ?? '不猜'}`,
+        scene: null,
+      };
+    }
+    if (worldHead.onBranch === false) {
+      return {
+        ...base,
+        outcome: 'failed',
+        mergeCommit: null,
+        detail: `${whyWorld}；world 检出不在分支上（detached at ${worldHead.sha ?? 'unknown'}，${worldRoot}），不并`,
+        scene: worldRoot,
+      };
+    }
+    // 分支名逐字核对：world 的并回目标只有 master 这一条线（检出门在别的分支上 ⇒ 不猜意图）。
+    if (worldHead.ref !== `refs/heads/${WORLD_LINE_BRANCH}`) {
+      return {
+        ...base,
+        outcome: 'failed',
+        mergeCommit: null,
+        detail: `${whyWorld}；world 检出（${worldRoot}）当前在 ${worldHead.ref ?? '未知分支'} 上，不在 ${WORLD_LINE_BRANCH} 上，不并`,
+        scene: worldRoot,
+      };
+    }
+    const receipt = await mergeIn(worldRoot, input);
+    const via = `${whyWorld} → 并回 world 检出 ${worldRoot}`;
+    return {
+      ...receipt,
+      scene: receipt.scene ?? worldRoot,
+      detail: receipt.detail === null ? via : `${via}：${receipt.detail}`,
+    };
+  };
+
   return {
     /**
      * 交付**登记头 ↔ 分支 tip 一致性检查**（@since task_1798616313701_50）—— **只读、零副作用**。
@@ -1272,13 +1397,33 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
       readonly branch: string;
       readonly baseCommit: string;
       readonly headCommit: string | null;
+      readonly instanceId?: string | null;
     }): DeliveryHeadTipVerdict {
       const mergeInput: MergeDeliveryInput = {
         branch: input.branch,
         baseCommit: input.baseCommit,
         headCommit: input.headCommit,
+        ...(typeof input.instanceId === 'string' && input.instanceId.trim().length > 0
+          ? { instanceId: input.instanceId.trim() }
+          : {}),
       };
-      return evaluateHeadTipIn(gateRootOf(mergeInput).root, mergeInput);
+      const gate = gateRootOf(mergeInput);
+      // world 线但**判不出 world 检出** ⇒ 闸判不了（不拿主根比 world 的 tip）：
+      //   「拿别的根的 HEAD 比」= 拿错仓的事实当并回落点的事实 ⇒ 同树豁免会误判。
+      if (gate.worldRootMissing) {
+        return {
+          kind: 'unknown',
+          blocking: false,
+          branch: input.branch,
+          registeredHead: input.headCommit,
+          branchTip: null,
+          uniqueCommitCount: null,
+          changedFiles: null,
+          rebasedChain: null,
+          why: 'world 检出判不出（承接实例未登记 / 登记检出不可用）—— 判不了并回资格，不拿主根比',
+        };
+      }
+      return evaluateHeadTipIn(gate.root, mergeInput);
     },
 
     /**
@@ -1330,15 +1475,33 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
             : 'git 事实探测判不了，以声明为准';
         return await routeDocsLineDelivery(input, `docs 线交付（派单声明 target_repo=docs；${probeNote}）`);
       }
-      if (declared === 'server' || declared === 'world') {
+      if (declared === 'world') {
+        // world 线（@since task_1798740693928_4）：并回 **world 检出**，绝不并回 server 集成根。
+        //   git 事实探测在**主根**里问（world 的 baseCommit 在 server 仓里根本不存在 ⇒
+        //   探测多半判不了）—— 声明赢过探测（与 docs 线同一款纪律），冲突留痕不静默。
         if (deliveryLine === 'docs') {
           console.warn(
             `[Stratix][gateway] 交付线声明与 git 事实冲突（以声明为准）：branch=${input.branch} `
-            + `declared=${declared} probe=docs（baseCommit=${input.baseCommit.slice(0, 12)}）`
+            + `declared=world probe=docs（baseCommit=${input.baseCommit.slice(0, 12)}）`
+            + '—— 照 world 线路由并回，请人工核对这条单是否派错了仓',
+          );
+        }
+        const probeNote = deliveryLine === 'docs'
+          ? 'git 事实探测同判 docs（以声明为准）'
+          : deliveryLine === 'main'
+            ? 'git 事实探测判 main（在主根里问，跨仓多半判不出来），以声明为准'
+            : 'git 事实探测判不了，以声明为准';
+        return await routeWorldLineDelivery(input, `world 线交付（登记事实 / 派单声明 target_repo=world；${probeNote}）`);
+      }
+      if (declared === 'server') {
+        if (deliveryLine === 'docs') {
+          console.warn(
+            `[Stratix][gateway] 交付线声明与 git 事实冲突（以声明为准）：branch=${input.branch} `
+            + `declared=server probe=docs（baseCommit=${input.baseCommit.slice(0, 12)}）`
             + '—— 照主线路径并回，请人工核对这条单是否派错了仓',
           );
         }
-        // 声明 server / world ⇒ 不走 docs 路由，落回下面的既有主线路径（门零 / mergeIn）。
+        // 声明 server ⇒ 不走 docs 路由，落回下面的既有主线路径（门零 / mergeIn）。
       } else if (deliveryLine === 'docs') {
         return await routeDocsLineDelivery(
           input,
