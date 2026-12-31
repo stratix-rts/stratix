@@ -186,6 +186,7 @@ import {
 //   **world 解析不出 ⇒ 结构化拒绝，绝不回退主仓**（那正是本单要修的静默回退事故）。
 import {
   resolveTargetRepoCheckout,
+  resolveTargetRepoOfInstance,
   sameCheckoutPath,
   WORLD_LINE_BASE_REF,
   type TargetRepoResolution,
@@ -3153,6 +3154,21 @@ const taskAssignToolBase: ToolSpec = {
     // world 线解析失败 ⇒ 基线预检**整段跳过**（预检跑主仓的命令 = 拿错仓验错东西；
     //   预检是"注定失败的合同不必真跑命令"那一档，与续 WIP 解析失败同款处理）。
     const targetRepoUnresolved = targetRepo !== undefined && targetRepoCheckout === null;
+    // ── 本单**将要物化在哪个仓根**（跨仓 WIP 闸的比对对象 · @since task_1798751677513_7）──
+    //   跨仓续 WIP 的判据是「被续任务的工作区在哪个仓」vs「本单要物化在哪个仓」——
+    //   两边都得是**同一份检出**，否则基点落在另一份仓的提交上（那儿的工作区建不出来）。
+    //   · 显式声明 target_repo ⇒ 上面已解析出的目标检出（world 恒非空；server / docs = 主仓或 null）；
+    //   · 未声明 ⇒ 按**承接副本**经项目注册表反推那份登记检出（**物化面同款解析**：
+    //     物化根 = resolveDispatchRoot(characterId, instanceId) = 该副本登记项目的 checkoutPath）；
+    //     判不出（宿主没注册表 / 该副本没登记为 active 项目）⇒ null ⇒ **闸不比对**
+    //     （判不了 ≠ 判没了 ⇒ 既有 server 单的续 WIP 语义逐字不变）。
+    const expectedMaterializationRoot =
+      targetRepoCheckout
+      ?? resolveTargetRepoOfInstance(
+        host.projectRegistry ?? null,
+        targetRepoExplicitInstance ?? targetRepoCharacterHome ?? DEFAULT_INSTANCE_ID,
+      ).checkoutPath
+      ?? null;
     // ── 续 WIP 派单（continueFromTaskId · @since task_1797841741629_8）──
     //   语义：新任务的基点 = **被续任务登记处的 WIP 快照提交**；分支名照常
     //   stratix/<新任务号>（缺省），交付门禁 G2 的有效基点也随之变成那个 WIP 提交。
@@ -3185,7 +3201,7 @@ const taskAssignToolBase: ToolSpec = {
           },
         );
       }
-      const outcome = await resolveContinueBase(host, continueFromTaskId, targetRepoCheckout);
+      const outcome = await resolveContinueBase(host, continueFromTaskId, expectedMaterializationRoot);
       if (outcome.ok) {
         workspace = { ...workspace, baseRef: outcome.baseRef };
       } else {

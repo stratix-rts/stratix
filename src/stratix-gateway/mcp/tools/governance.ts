@@ -1633,7 +1633,12 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
       discardedExcluded += 1;
       continue;
     }
-    const judged = judgeDeliveryEnvelope(result, probe);
+    // 逐条按**它自己的仓根**问血统（R3 补 · @since task_1798751677513_7）——
+    //   上面那把 `probeFor` 是按任务号取仓根的读口；**首次血统判定也必须走它**：
+    //   拿缺省 server 探针问 world 交付 ⇒ 探针返 null（提交不在 server 仓里）
+    //   ⇒ verdict 先落 unknown，压根进不了后面的台账判读 —— World 交付在未并回看板上
+    //   既不算未并回也不算已并回（看板为零的假闭环）。
+    const judged = judgeDeliveryEnvelope(result, probeFor(result.taskId));
     if (judged.verdict === 'merged') {
       mergedTaskIds.add(result.taskId);
       continue;
@@ -2576,7 +2581,17 @@ export const deliveryDiscardTool: ToolSpec = {
       );
     }
     // 并回判定：已并回 ⇒ 没有可废弃的东西（拒收）；判不了 ⇒ 照标，回执里如实标 verdict=unknown。
-    const judged = judgeDeliveryEnvelope(envelope, host.deliveryLineage);
+    //   血统事实要问**这条交付自己的仓根**（R3 补 · @since task_1798751677513_7）——
+    //   world 交付的提交在 world 仓里，拿 server 仓问 merge-base ⇒ 探针返 null ⇒ 判不了
+    //   （本工具「判不了 ⇒ 按未判成已并回处理」）⇒ 一条**已在 world 并回**的交付照样能被
+    //   宣告作废 —— 与未并回读面（collectUnmergedDeliveries）两处口径漂移。
+    //   仓根事实源 = 工作区登记条目的 sourceRoot（那条工作区物化时的仓）；没有登记仓根的
+    //   照缺省口径问（活跃实例的项目根）—— 既有行为逐字不变。
+    const discardLineageProbe = host.deliveryLineage;
+    const discardSourceRoots = await readWorkspaceSourceRoots(host.dataDir, new Set([taskId]));
+    const discardProbe: DeliveryLineageProbe = (head: string, base: string) =>
+      discardLineageProbe(head, base, discardSourceRoots.get(taskId) ?? null);
+    const judged = judgeDeliveryEnvelope(envelope, discardProbe);
     if (judged.verdict === 'merged') {
       throw new McpToolError(
         'illegal_transition',
