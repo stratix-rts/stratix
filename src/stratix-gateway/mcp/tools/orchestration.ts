@@ -563,7 +563,18 @@ function judgeHeadTipGate(
   if (branch === null || baseCommit === null) return { passed: true, verdict: null };
   let verdict: DeliveryHeadTipVerdict | null = null;
   try {
-    verdict = probe({ branch, baseCommit, headCommit });
+    // 承接副本透传（@since task_1798740693928_4）：闸的并回落点按**这条交付登记的事实**选 ——
+    //   world 交付拿 server 仓比 tip = 拿错仓的事实当并回落点的事实（同树豁免会误判）。
+    const envelopeInstanceId =
+      typeof envelope.instanceId === 'string' && envelope.instanceId.trim().length > 0
+        ? envelope.instanceId.trim()
+        : null;
+    verdict = probe({
+      branch,
+      baseCommit,
+      headCommit,
+      ...(envelopeInstanceId !== null ? { instanceId: envelopeInstanceId } : {}),
+    });
   } catch {
     // 探针崩了 ⇒ 判不了，不阻断（不猜、不误杀）。
     return { passed: true, verdict: null };
@@ -945,10 +956,21 @@ const serializedMerge = serializer(async (
   //   没给就是端点缺省身份 —— 留痕要看出是谁并的，不能只记端点。
   const actor = driver;
   const reviewOverride = options.reviewOverride;
+  // **承接副本 / 目标仓声明透传**（@since task_1798740693928_4）—— 并回根按「**任务登记的
+  //   目标仓事实**」选：任务行上持久化的是承接 instance（信封 instanceId = 落库那份
+  //   `character_tasks.instance_id`），显式 `target_repo` 声明没落任务记录 ⇒ 下游面靠
+  //   instance + 项目注册表反推目标仓与那份登记检出（world ⇒ 并回 world 检出）。
+  //   不透传 ⇒ 落盘侧只能按「活跃实例的项目根」选根 ⇒ world 交付被并回 server 集成根
+  //   （真机症状：scene=/home/hotjp/Work/stratix-autopilot + 「分支不是可合并物」）。
+  const envelopeInstanceId =
+    typeof envelope.instanceId === 'string' && envelope.instanceId.trim().length > 0
+      ? envelope.instanceId.trim()
+      : null;
   const receipt = await mergePort({
     branch,
     baseCommit,
     headCommit,
+    ...(envelopeInstanceId !== null ? { instanceId: envelopeInstanceId } : {}),
     ...(options.supersede ? { supersede: true } : {}),
     ...(reviewOverride ? { reviewOverride } : {}),
   });
@@ -1130,6 +1152,13 @@ export async function judgeFailedRescue(
   // 探针缺席（stdio 等宿主）= 两梯都开不了 ⇒ null（调用方照旧拒）。
   if (!host.deliveryLineage) return null;
   const probe = host.deliveryLineage;
+  // **这条交付自己的仓根**（@since task_1798740693928_4）—— 血统事实问的是「这个提交在
+  //   **它自己那条线**的基线上吗」：world 交付的提交在 world 仓里，拿 server 仓问 merge-base
+  //   ⇒ 探针返 null ⇒ **rescue 永远打不开**（真机：World PR#12 已真实合并，rescue 仍报
+  //   「证不出并回」）。仓根事实源 = 工作区登记条目的 sourceRoot（就是那条工作区物化时的仓）。
+  const repoRoot = host.dataDir
+    ? (await readWorkspaceSourceRoots(host.dataDir, new Set([taskId]))).get(taskId) ?? null
+    : null;
   // 梯一（台账）：台账读不动 = degraded = 整档坏 ⇒ 没有可信的账，不拿坏账当「没账」。
   //   有账才走台账梯；台账没账（missing 或该任务无记录）落到梯二 —— 手工并回的 failed 交付
   //   全宇宙没有产生首行账的路径（台账写口只通 completed 主路与 rescue 成功后），只认台账
@@ -1143,7 +1172,7 @@ export async function judgeFailedRescue(
         // 探针第二参 = 交付自己的 baseCommit（与未并回扫描的 mergeSubject 同款取法）—— 生产探针
         //   对照**当前基线**判「已并回」，不取第二参当基线（delivery-merge-node.ts 口径修正段：
         //   第二参只是契约形状位）；测试替身探针按 (head, base) 键判。
-        const merged = probe(record.mergeCommit, baseCommit);
+        const merged = probe(record.mergeCommit, baseCommit, repoRoot);
         return merged === true ? { branch, baseCommit, mergeCommit: record.mergeCommit } : null;
       }
     }
@@ -1154,7 +1183,7 @@ export async function judgeFailedRescue(
   //   证不出（false / null）照旧 null —— 拒收文案逐字不变。
   const headCommit = typeof ws.headCommit === 'string' && ws.headCommit.trim().length > 0 ? ws.headCommit.trim() : null;
   if (!headCommit) return null;
-  return probe(headCommit, baseCommit) === true
+  return probe(headCommit, baseCommit, repoRoot) === true
     ? { branch, baseCommit, mergeCommit: headCommit }
     : null;
 }
@@ -1303,12 +1332,17 @@ export const deliveryMergeTool: ToolSpec = {
       const workspaceOk = branch !== null && baseCommit !== null && headCommit !== null;
       const gate = envelope.status === 'failed' ? judgeFailedGateEvidence(record) : judgeGateEvidence(record);
       const probe = host.deliveryLineage;
+      // **这条交付自己的仓根**（@since task_1798740693928_4）—— 血统事实要在**它自己那条线**
+      //   的仓里问（world 交付拿 server 仓问 ⇒ 恒判不出 ⇒ 预检永远说「不在基线上」）。
+      const dryRunRepoRoot = host.dataDir
+        ? (await readWorkspaceSourceRoots(host.dataDir, new Set([taskId]))).get(taskId) ?? null
+        : null;
       // 探针缺席（stdio 等宿主）或快照没成形（拿不到 head / base）都如实报 unknown —— 判不了 ≠ 判没了。
       const lineage = !probe || !headCommit || !baseCommit
         ? 'unknown'
-        : probe(headCommit, baseCommit) === true
+        : probe(headCommit, baseCommit, dryRunRepoRoot) === true
           ? 'on_baseline'
-          : probe(headCommit, baseCommit) === false
+          : probe(headCommit, baseCommit, dryRunRepoRoot) === false
             ? 'off_baseline'
             : 'unknown';
       // 登记头 ↔ 分支 tip 一致性闸（@since task_1798616313701_50）—— 与真合并**同一把尺子**

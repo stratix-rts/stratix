@@ -1127,6 +1127,14 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
   //   degraded ⇒ 空集降级、照旧按分支实况报（判不了 ≠ 判没了，降级原因如实带出）。
   const mergeLedger = await readUnmergedDeliveryMergeLedger(host);
   const probe = host.deliveryLineage;
+  // **每条交付自己的仓根**（@since task_1798740693928_4）—— 同 stratix_unmerged_deliveries：
+  //   血统事实问的是「这个提交在**它自己那条线**的基线上吗」。world 交付拿 server 仓问 ⇒
+  //   判不出（null）⇒ 既不算未并回也不算已并回（看板为零的假闭环）。
+  const needsYouSourceRoots = host.dataDir
+    ? await readWorkspaceSourceRoots(host.dataDir, new Set(windowResults.map((result) => result.taskId)))
+    : new Map<string, string>();
+  const probeFor = (taskId: string): DeliveryLineageProbe =>
+    (head: string, base: string) => probe(head, base, needsYouSourceRoots.get(taskId) ?? null);
   const deliveries: NeedsYouUnmergedDeliveryInput[] = [];
   let unknown = 0;
   let discardedExcluded = 0;
@@ -1139,7 +1147,7 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
       discardedExcluded += 1;
       continue;
     }
-    const judged = judgeDeliveryEnvelope(result, probe);
+    const judged = judgeDeliveryEnvelope(result, probeFor(result.taskId));
     if (judged.verdict !== 'unmerged') {
       if (judged.verdict === 'unknown') unknown += 1;
       // 'no_delivery'（failed 任务没留快照）：压根没有交付 → 不进清单、也不混进 unknown 账。
@@ -1158,7 +1166,7 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
         headCommit: mergeRecord.mergeCommit,
         baseCommit: result.workspace?.baseCommit ?? null,
       };
-      if (hasDeliveryLineageSubject(mergeSubject) && probeDeliveryLineage(mergeSubject, probe) === 'merged') {
+      if (hasDeliveryLineageSubject(mergeSubject) && probeDeliveryLineage(mergeSubject, probeFor(result.taskId)) === 'merged') {
         mergedExcluded += 1;
         continue;
       }
@@ -1595,6 +1603,18 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
     ...await readFailedResultsWindow(host, options.instanceId, UNMERGED_DELIVERY_SCAN_LIMIT),
   ];
   const probe = host.deliveryLineage!;
+  // **每条交付自己的仓根**（@since task_1798740693928_4）：血统事实问的是「这个提交在
+  //   **它自己那条线**的基线上吗」—— world 交付的提交在 world 仓里，拿 server 仓问
+  //   merge-base ⇒ 探针判不出（null）⇒ 未并回清单里它既不算未并回也不算已并回，只进
+  //   unknown_count —— **看板为零的假闭环**（真机：World PR#12 已真实合并，两本副本里都没列它）。
+  //   仓根事实源 = 工作区登记条目的 sourceRoot（那条工作区物化时的仓）；没有登记仓根的
+  //   照缺省口径问（活跃实例的项目根）—— 既有行为逐字不变。
+  const lineageSourceRoots = options.resolveSourceRoots
+    ? await options.resolveSourceRoots(windowResults.map((result) => result.taskId))
+    : new Map<string, string>();
+  /** 逐条按**它自己的仓根**问血统（同一条链上的两处问法共用这一份口径）。 */
+  const probeFor = (taskId: string): DeliveryLineageProbe =>
+    (head: string, base: string) => probe(head, base, lineageSourceRoots.get(taskId) ?? null);
   const all: UnmergedDeliveryEntry[] = [];
   let unknown = 0;
   let discardedExcluded = 0;
@@ -1633,7 +1653,7 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
         headCommit: mergeRecord.mergeCommit,
         baseCommit: result.workspace?.baseCommit ?? null,
       };
-      if (hasDeliveryLineageSubject(mergeSubject) && probeDeliveryLineage(mergeSubject, probe) === 'merged') {
+      if (hasDeliveryLineageSubject(mergeSubject) && probeDeliveryLineage(mergeSubject, probeFor(result.taskId)) === 'merged') {
         mergedExcluded += 1;
         mergedTaskIds.add(result.taskId);
         continue;

@@ -111,6 +111,26 @@ export interface TargetRepoResolutionFail {
 
 export type TargetRepoResolution = TargetRepoResolutionOk | TargetRepoResolutionFail;
 
+/**
+ * **world 线的缺省基点**（本地分支 tip）—— 与 docs 线的 `DOCS_LINE_BASE_REF` 同一款口径：
+ *   缺省 HEAD 是「检出当前停在哪」，不是「这条线的主线在哪」—— 显式 base_ref 优先，
+ *   没给才落这里（基点**在目标检出里**解析，见派单面 base_ref 段）。
+ *
+ * why 不放 core：core/dispatch/target-repo.ts 是本仓**禁改目录**（本单写域只含
+ *   src/stratix-gateway/** 等），docs 线的基点常量在 core、world 线的落在这里 ——
+ *   两边各有一份，但**消费方只有一处**（派单面的 base_ref 缺省解析）。
+ */
+export const WORLD_LINE_BASE_REF = 'master';
+
+/**
+ * **world 线的主分支名** —— world 仓的主线（并回落点就在这条分支上）。
+ *
+ * 与 `WORLD_LINE_BASE_REF` 同值但**不同职责**：那一条是「派单基点钉在哪」，
+ * 这一条是「并回落点必须在哪条分支上」（world 检出不在 master 上 ⇒ 不并，不猜意图）——
+ * 与 docs 线的 `DOCS_LINE_BRANCH`（基点分支 + 并回落点分支同一条）同一款口径。
+ */
+export const WORLD_LINE_BRANCH = 'master';
+
 /** 缺省检出探针：目录存在 **且** 是 git 仓（`.git` 文件或目录都算 —— linked worktree 的 .git 是文件）。 */
 export const defaultTargetRepoCheckoutProbe: TargetRepoCheckoutProbe = (checkoutPath: string): boolean => {
   try {
@@ -129,6 +149,21 @@ function sameCheckout(left: string, right: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * **两份检出是不是同一份**（对外读口）—— 派单面 / 合并面 / 续 WIP 面共用这一把尺：
+ *   「这条单声明的仓」与「登记的检出」必须逐字同一份，否则就是落错仓。
+ *
+ * why 导出：三条链各自抄一份 `path.resolve` 比对会漂（尾斜杠、符号链接、相对路径），
+ *   且「同 sha 不等于同一份检出」这条硬纪律需要一个**单点**可引。
+ */
+export function sameCheckoutPath(left: string | null | undefined, right: string | null | undefined): boolean {
+  if (typeof left !== 'string' || typeof right !== 'string') return false;
+  const a = left.trim();
+  const b = right.trim();
+  if (a.length === 0 || b.length === 0) return false;
+  return sameCheckout(a, b);
 }
 
 /**
@@ -300,25 +335,73 @@ export function resolveTargetRepoCheckout(
 }
 
 /**
- * **按承接 instance 反推目标仓**（合并面 / 续 WIP 面的读口）——
- *   登记检出 == 主仓 ⇒ server；登记检出是**另一份仓** ⇒ world；查不到 ⇒ null（判不了）。
+ * **按承接 instance 解析「目标仓 + 登记检出」**（合并面 / 血统面 / 续 WIP 面的**唯一**读口）。
  *
  * why 需要这条读口：任务行上**持久化**的是承接 instance（`character_tasks.instance_id`），
  *   显式 `target_repo` 声明没有落进任务记录（task-engine 的 `TaskWorkspaceSpec` 禁改）——
- *   所以下游面（合并 / 续 WIP）能拿到的**持久化事实**就是 instance ⇒ 由它反推目标仓。
+ *   所以下游面（合并 / 续 WIP / 交付读面）能拿到的**持久化事实**就是 instance
+ *   ⇒ 由它 + 项目注册表反推目标仓与那份登记检出。
+ *
+ * 判定口径（三条）：
+ *   1. instance 查不到登记条目 / 条目不是 active ⇒ **判不了**（targetRepo=null）——
+ *      调用方按「判不了 ≠ 判没了」处置（world 线不许回退主仓 ⇒ 调用方零副作用拒收）；
+ *   2. 命中的条目就是**默认项目**（`stratix` = 宿主仓）⇒ targetRepo='server'；
+ *   3. 命中的是**另一个项目** ⇒ 它的登记检出就是另一份仓 ⇒ targetRepo='world'。
+ *
+ * 附一条硬校验：world 的登记检出**就是主仓本身** ⇒ 判不了（targetRepo=null）——
+ *   那正是「静默回退 server」的形态，不许当成一条正常的 world 线放行。
+ */
+export interface TargetRepoInstanceResolution {
+  /** 目标仓（null = 判不了）。 */
+  readonly targetRepo: TargetRepo | null;
+  /** 登记检出（null = 判不了）。 */
+  readonly checkoutPath: string | null;
+  /** 命中的项目 id（null = 没命中）。 */
+  readonly projectId: string | null;
+  /** 承接 instance（归一后；null = 没给）。 */
+  readonly instanceId: string | null;
+}
+
+export function resolveTargetRepoOfInstance(
+  registry: TargetRepoRegistryReader | null | undefined,
+  instanceId: string | null | undefined,
+  serverRoot?: string | null,
+): TargetRepoInstanceResolution {
+  const normalizedInstance =
+    typeof instanceId === 'string' && instanceId.trim().length > 0 ? instanceId.trim() : null;
+  if (normalizedInstance === null) {
+    return { targetRepo: null, checkoutPath: null, projectId: null, instanceId: null };
+  }
+  const project = registeredProjectForInstance(registry, normalizedInstance);
+  if (project === null || project.status !== 'active') {
+    return { targetRepo: null, checkoutPath: null, projectId: project?.projectId ?? null, instanceId: normalizedInstance };
+  }
+  const checkoutPath = project.checkoutPath.trim();
+  if (checkoutPath.length === 0) {
+    return { targetRepo: null, checkoutPath: null, projectId: project.projectId, instanceId: normalizedInstance };
+  }
+  // 默认项目 = 宿主仓（server 线）；其它项目 = 另一份仓（world 线）。
+  if (project.projectId === DEFAULT_PROJECT_ID) {
+    return { targetRepo: 'server', checkoutPath, projectId: project.projectId, instanceId: normalizedInstance };
+  }
+  // world 线的登记检出**就是主仓本身** ⇒ 判不了（落错仓的形态，不许当正常 world 放行）。
+  const host = serverCheckoutPath(registry, serverRoot);
+  if (host !== null && sameCheckout(checkoutPath, host)) {
+    return { targetRepo: null, checkoutPath: null, projectId: project.projectId, instanceId: normalizedInstance };
+  }
+  return { targetRepo: 'world', checkoutPath, projectId: project.projectId, instanceId: normalizedInstance };
+}
+
+/**
+ * **按承接 instance 反推目标仓**（合并面 / 续 WIP 面的读口）——
+ *   登记检出 == 主仓 ⇒ server；登记检出是**另一份仓** ⇒ world；查不到 ⇒ null（判不了）。
  */
 export function targetRepoOfInstance(
   registry: TargetRepoRegistryReader | null | undefined,
   instanceId: string | null | undefined,
   serverRoot?: string | null,
 ): TargetRepo | null {
-  const project = registeredProjectForInstance(registry, instanceId);
-  if (project === null || project.status !== 'active') return null;
-  const checkout = project.checkoutPath.trim();
-  if (checkout.length === 0) return null;
-  const host = serverCheckoutPath(registry, serverRoot);
-  if (host !== null && sameCheckout(checkout, host)) return 'server';
-  return 'world';
+  return resolveTargetRepoOfInstance(registry, instanceId, serverRoot).targetRepo;
 }
 
 /**
@@ -328,8 +411,5 @@ export function checkoutPathOfInstance(
   registry: TargetRepoRegistryReader | null | undefined,
   instanceId: string | null | undefined,
 ): string | null {
-  const project = registeredProjectForInstance(registry, instanceId);
-  if (project === null || project.status !== 'active') return null;
-  const checkout = project.checkoutPath.trim();
-  return checkout.length > 0 ? checkout : null;
+  return resolveTargetRepoOfInstance(registry, instanceId).checkoutPath;
 }

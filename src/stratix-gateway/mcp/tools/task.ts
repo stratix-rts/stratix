@@ -181,6 +181,15 @@ import {
   validateOwnershipAgainstTarget,
   type TargetRepo,
 } from '../../service/repo-ownership';
+// **目标仓解析的共享单源**（@since task_1798740693928_4）—— (声明, 承接 instance) → 一份登记检出。
+//   受理面（基点 / 物化根 / 续 WIP 可达性）、合并面（集成根）、交付读面（血统基线）共用这一份；
+//   **world 解析不出 ⇒ 结构化拒绝，绝不回退主仓**（那正是本单要修的静默回退事故）。
+import {
+  resolveTargetRepoCheckout,
+  sameCheckoutPath,
+  WORLD_LINE_BASE_REF,
+  type TargetRepoResolution,
+} from '../../service/target-repo-resolver';
 import {
   MAX_TASK_STEER_INSTRUCTION_LEN,
   MAX_TASK_TIMEOUT_EXTENSION_MS,
@@ -985,7 +994,11 @@ type ContinueBaseOutcome =
  * why 返回结果而不是直接抛：幂等重放要能拿回**首次**那条单（哪怕源任务的登记条目后来被回收），
  *   抛错的时机交给调用方（重放检查之后）。
  */
-async function resolveContinueBase(host: McpHost, sourceTaskId: string): Promise<ContinueBaseOutcome> {
+async function resolveContinueBase(
+  host: McpHost,
+  sourceTaskId: string,
+  expectedRepoRoot?: string | null,
+): Promise<ContinueBaseOutcome> {
   const probe = host.wipBase;
   if (!probe) {
     return {
@@ -1010,6 +1023,39 @@ async function resolveContinueBase(host: McpHost, sourceTaskId: string): Promise
           retryable: false,
           hint: '登记处读不出来或 git 不可用时判不了续接基点：改用 workspace.base_ref 自指定基点',
           details: { reason: 'continue_from_unresolvable', sourceTaskId },
+        },
+      ),
+    };
+  }
+  // ── 跨仓 WIP 闸（@since task_1798740693928_4）──
+  //   被续任务那条工作区物化在**哪个仓**（登记条目的 sourceRoot），本单要物化在**哪个仓**
+  //   （本单的目标检出）—— 两者必须是同一份检出。跨仓续接 = 基点落在另一份仓的提交上，
+  //   新工作区建不出来（基点在目标检出里不可达）⇒ 零副作用拒收并点名两份路径。
+  //   判不了（登记条目没带仓根 / 本单没声明目标检出）⇒ 放行（既有语义逐字不变）。
+  if (
+    typeof expectedRepoRoot === 'string'
+    && expectedRepoRoot.trim().length > 0
+    && typeof resolved.sourceRoot === 'string'
+    && resolved.sourceRoot.trim().length > 0
+    && !sameCheckoutPath(resolved.sourceRoot, expectedRepoRoot)
+  ) {
+    return {
+      ok: false,
+      error: new McpToolError(
+        'invalid_arguments',
+        `跨仓续 WIP：被续任务「${sourceTaskId}」的工作区在「${resolved.sourceRoot}」，`
+        + `本单要物化在「${expectedRepoRoot}」—— 两份不是同一份检出，本次不派单`,
+        {
+          retryable: false,
+          hint:
+            '续接的基点只认**同一份检出**里的提交：把承接实例改成被续任务那一本，'
+            + '或改用 workspace.base_ref 自指定基点',
+          details: {
+            reason: 'continue_from_cross_repo',
+            sourceTaskId,
+            source_repo_root: resolved.sourceRoot,
+            target_repo_root: expectedRepoRoot,
+          },
         },
       ),
     };
@@ -2071,8 +2117,12 @@ export async function runBaselinePreflight(
   commands: readonly string[],
   baseRef: string,
   timeoutMs: number,
+  baselineRootOverride?: string | null,
 ): Promise<void> {
-  const baselineRoot = process.cwd();
+  const baselineRoot =
+    typeof baselineRootOverride === 'string' && baselineRootOverride.trim().length > 0
+      ? baselineRootOverride.trim()
+      : process.cwd();
   const headroom = await judgeTmpfsInodeHeadroom({ root: os.tmpdir() });
   if (headroom.verdict === 'short') {
     throw new McpToolError(
@@ -2178,8 +2228,12 @@ async function preflightVerificationCommands(
   baselinePreflight: BaselinePreflightMode,
   baseRef: string,
   timeoutMs: number,
+  baselineRootOverride?: string | null,
 ): Promise<void> {
-  const baselineRoot = process.cwd();
+  const baselineRoot =
+    typeof baselineRootOverride === 'string' && baselineRootOverride.trim().length > 0
+      ? baselineRootOverride.trim()
+      : process.cwd();
   for (let commandIndex = 0; commandIndex < commands.length; commandIndex += 1) {
     const command = commands[commandIndex];
     for (const rule of STATIC_VERIFICATION_COMMAND_RULES) {
@@ -2214,7 +2268,9 @@ async function preflightVerificationCommands(
   if (baselinePreflight === 'off') return;
   const preflightCommands =
     baselinePreflight === 'all' ? commands : commands.filter(isFastBaselineCommand);
-  if (preflightCommands.length > 0) await runBaselinePreflight(preflightCommands, baseRef, timeoutMs);
+  if (preflightCommands.length > 0) {
+    await runBaselinePreflight(preflightCommands, baseRef, timeoutMs, baselineRoot);
+  }
 }
 
 /**
@@ -3062,6 +3118,41 @@ const taskAssignToolBase: ToolSpec = {
     // 附加仓的写域声明（@since task_1797886639168_12 · m4）：不进任务合同的 spec，
     //   走 sidecar 承载（与基线同落点）—— 交付时的附加仓审计据此判越界。
     const extraRwScope = workspaceParsed.extraRwScope;
+    // ── 目标仓 × 承接 instance 的**登记检出**解析（@since task_1798740693928_4）──
+    //   归属清单只判「写范围属于哪份仓」；**物化到哪一份检出**是另一件事，且此前**无人判**：
+    //   声明 target_repo=world + 承接实例没登记在 world 项目上时，派单根解析按旧别名映射落到
+    //   `stratix`（主仓）⇒ **静默回退 server**（真机 task_1798616054113_37/_39）。
+    //   本段用**共享单源**（service/target-repo-resolver.ts）把 (声明, 承接 instance)
+    //   解析成一份登记检出；world 解析不出 ⇒ **结构化拒收**（零副作用：不建单、不建工作区、
+    //   不占角色、不起 CLI），**绝不回退主仓**。
+    //
+    //   承接 instance 取**承接角色的归属副本**（core 盖章落库的那一份 = `character_tasks.instance_id`），
+    //   角色查不到时才退回显式给的 instance —— 与下面的副本落点校验（character_instance_mismatch）
+    //   同一把尺：显式 instance 与角色归属不一致时，那道闸照旧拒收（错误码逐字不变）。
+    //
+    //   why 排在**基点 / 基线预检 / 续 WIP 之前**：这三样都得在**目标检出**里解析
+    //   （另一个仓的同名 ref 不是同一个基点；预检要跑目标仓的命令；WIP 提交要在目标仓可达）。
+    //   解析失败**不当场抛**（与续 WIP 同款纪律）：归属清单的越界裁决更靠前那道闸先说，
+    //   两道闸的次序与既有错误码逐字不变；本段的失败只让预检**跳过**（不拿主仓冒充目标仓）。
+    const targetRepo = workspaceParsed.targetRepo;
+    const targetRepoCharacterHome = resolveCharacterInstanceOrNull(host, characterId);
+    const targetRepoExplicitInstance =
+      typeof args.instance === 'string' && args.instance.trim().length > 0 ? args.instance.trim() : null;
+    const targetRepoInstance = targetRepoCharacterHome ?? targetRepoExplicitInstance;
+    let targetRepoResolution: TargetRepoResolution | null = null;
+    if (targetRepo !== undefined) {
+      targetRepoResolution = resolveTargetRepoCheckout({
+        targetRepo,
+        instanceId: targetRepoInstance,
+        registry: host.projectRegistry ?? null,
+      });
+    }
+    // 目标仓解析出来的**登记检出**（world 恒非空；server / docs 恒为主仓或 null）。
+    //   null 且声明了 world ⇒ 解析失败（后面那道闸会拒）；此时**绝不**拿主仓当目标仓用。
+    const targetRepoCheckout = targetRepoResolution?.ok === true ? targetRepoResolution.checkoutPath : null;
+    // world 线解析失败 ⇒ 基线预检**整段跳过**（预检跑主仓的命令 = 拿错仓验错东西；
+    //   预检是"注定失败的合同不必真跑命令"那一档，与续 WIP 解析失败同款处理）。
+    const targetRepoUnresolved = targetRepo !== undefined && targetRepoCheckout === null;
     // ── 续 WIP 派单（continueFromTaskId · @since task_1797841741629_8）──
     //   语义：新任务的基点 = **被续任务登记处的 WIP 快照提交**；分支名照常
     //   stratix/<新任务号>（缺省），交付门禁 G2 的有效基点也随之变成那个 WIP 提交。
@@ -3094,7 +3185,7 @@ const taskAssignToolBase: ToolSpec = {
           },
         );
       }
-      const outcome = await resolveContinueBase(host, continueFromTaskId);
+      const outcome = await resolveContinueBase(host, continueFromTaskId, targetRepoCheckout);
       if (outcome.ok) {
         workspace = { ...workspace, baseRef: outcome.baseRef };
       } else {
@@ -3109,6 +3200,14 @@ const taskAssignToolBase: ToolSpec = {
     const resolvedLineBaseRef = defaultBaseRefForTargetRepo(workspaceParsed.targetRepo, workspace.baseRef);
     if (resolvedLineBaseRef !== undefined) {
       workspace = { ...workspace, baseRef: resolvedLineBaseRef };
+    }
+    // ── world 线缺省基点（@since task_1798740693928_4）──
+    //   缺省 HEAD 是「检出当前停在哪」，不是「这条线的主线在哪」—— world 单没给 base_ref
+    //   （也没续 WIP）⇒ 钉**目标仓**的 master（与 docs 线钉分支 tip 同一款口径：
+    //   基点必须落在目标仓里解析；另一个仓的同名 ref 不是同一个基点）。
+    //   显式 base_ref / 续 WIP 基点都优先（基点只有一个说法）。
+    if (workspaceParsed.targetRepo === 'world' && workspace.baseRef === undefined) {
+      workspace = { ...workspace, baseRef: WORLD_LINE_BASE_REF };
     }
     // ── 派单合同一致性预检（@since task_1797528857056_6 · mission_1797528823832_9）──
     //   合同面读两样东西：验收命令原文 + 生效的 allowedPaths（已归一，含组合根缺省写域）。
@@ -3273,12 +3372,15 @@ const taskAssignToolBase: ToolSpec = {
       optionalEnum(args, 'baselinePreflight', BASELINE_PREFLIGHT_MODES) ?? DEFAULT_BASELINE_PREFLIGHT_MODE;
     // 续接单的基点解析已经失败 ⇒ 这单注定被拒（抛错推迟到幂等重放之后）⇒
     //   基线预检不必真跑命令（基点都不存在，跑它验的是错的东西）。
-    if (continueFailure === null) {
+    // 目标仓解析不出（world 未登记 / 检出不可用）⇒ 同样整段跳过：预检要跑**目标仓**的
+    //   命令与基点；拿主仓冒充目标仓 = 验了错的东西（而且会顺手把主仓当成"可用基线"）。
+    if (continueFailure === null && !targetRepoUnresolved) {
       await preflightVerificationCommands(
         workspace.delivery?.verificationCommands ?? [],
         baselinePreflight,
         workspace.baseRef ?? 'HEAD',
         baselineCommandTimeoutMs,
+        targetRepoCheckout,
       );
     }
     const idempotencyKey = optionalString(args, 'idempotencyKey');
@@ -3316,7 +3418,6 @@ const taskAssignToolBase: ToolSpec = {
     // ── 目标仓受理校验（@since task_1798354347777_3 · world-源任务交付形态）──
     //   显式声明 workspace.target_repo 的单才进这段（缺省 server 单零行为变化：
     //   不读清单、不做归属判定 —— 回执形状也与引入前逐字相同）。
-    const targetRepo = workspaceParsed.targetRepo;
     if (targetRepo !== undefined) {
       // 归属清单在**组合根所在仓**（service 进程的检出）里 —— resolveRepoRootForMcpBin
       //   同款三层回退（service/task-execution.ts）再深一层：本文件在 mcp/tools/ 下，
@@ -3348,23 +3449,19 @@ const taskAssignToolBase: ToolSpec = {
             + `target_repo=${targetRepo} 的归属交叉校验跳过（清单判不了，派单链照走）`,
         );
       }
-      // ── 目标仓 × 承接 instance 的**登记检出**解析（@since task_1798687985493_76）──
+      // ── 目标仓 × 承接 instance 的**登记检出**解析（@since task_1798740693928_4）──
       //   归属清单只判「写范围属于哪份仓」；**物化到哪一份检出**是另一件事，且此前**无人判**：
-      //   声明 target_repo=world + instance=wsp_sandbox 时，派单根解析按旧别名映射落到
+      //   声明 target_repo=world + 承接实例没登记在 world 项目上时，派单根解析按旧别名映射落到
       //   `stratix`（主仓）⇒ **静默回退 server**（真机 task_1798616054113_37/_39）。
       //   本段用**共享单源**（service/target-repo-resolver.ts）把 (声明, 承接 instance)
       //   解析成一份登记检出；world 解析不出 ⇒ **结构化拒收**（零副作用：不建单、不建工作区、
       //   不占角色、不起 CLI），**绝不回退主仓**。
-      //   承接 instance 取「显式给的 instance」；没给时取**承接角色的归属副本**
-      //   （角色住在 world 那本副本里时，声明 world 却不给 instance 也该落到 world 检出）。
-      const targetRepoInstance =
-        requestedInstance ?? resolveCharacterInstanceOrNull(host, characterId) ?? null;
-      const resolution = resolveTargetRepoCheckout({
-        targetRepo,
-        instanceId: targetRepoInstance,
-        registry: host.projectRegistry ?? null,
-      });
-      if (!resolution.ok) {
+      //
+      //   解析**在上面**（基点 / 基线预检 / 续 WIP 之前）已经算过 —— 那里才知道该在哪个仓里
+      //   解析基点、跑预检、问 WIP 可达性。这里只把结论**说出来**（抛错），顺序在归属
+      //   交叉校验之后（两道闸的先后与既有错误码逐字不变：写范围落错仓先说）。
+      if (targetRepoResolution !== null && !targetRepoResolution.ok) {
+        const resolution = targetRepoResolution;
         throw new McpToolError('invalid_arguments', resolution.reason, {
           retryable: false,
           hint:
@@ -3382,9 +3479,6 @@ const taskAssignToolBase: ToolSpec = {
           },
         });
       }
-      // 解析出来的登记检出（world 恒非空）：基线预检 / 基点解析都要落在这份检出里
-      //   —— 基点必须在**目标仓**解析（另一个仓的同名 ref 不是同一个基点）。
-      targetRepoCheckout = resolution.checkoutPath;
     }
     // 目标仓回执段（显式声明才非 null；缺省单不带键，回执形状逐字不变）。
     const targetReceipt = targetRepo === undefined ? null : { target_repo: targetRepo };
@@ -3762,6 +3856,14 @@ const taskAssignToolBase: ToolSpec = {
     guardCharacter(drivingState, characterId, 'assign', host.findCharacterRecord);
     let character = drivingState.characters.find((item) => item.id === characterId);
     let agentKind = character?.agentKind ?? null;
+    // ── 承接副本**钉死**（@since task_1798740693928_4 · mission_1798697507419_60）──
+    //   这一条就是「这条单落在哪本副本 / 哪份仓」的**唯一事实**：
+    //   `character_tasks.instance_id` ⇒ 项目注册表 ⇒ 登记检出（物化根、合并根、血统探针同一份）。
+    //   why 必须在**改道之前**钉：按池均衡会把 `character` 换成**另一个**角色（见下），
+    //   而后续的 driver 授权 / 物化根 / 合并根都读 `character?.instanceId` ——
+    //   改道顺手换副本 = 顺手换仓（world 单改道到沙盒角色 ⇒ 落回主仓 = 落错仓）。
+    //   改道只准换**执行体**（谁跑），不准换**副本 / 仓**（在哪跑、落哪个仓）。
+    const pinnedInstanceId = explicitInstance ?? (character?.instanceId ?? characterInstance);
 
     // ── 按池均衡（@since task_1797497594922_5 · mission_1797470205184_134）──
     //   点名单位的**在办深度**（名下未终态的活）到了上限 ⇒ 挪到别的空闲单位：
@@ -3840,7 +3942,7 @@ const taskAssignToolBase: ToolSpec = {
     if (balanceLimit !== null) {
       // 均衡面按**副本**读在办深度（@since task_1798051473178_18）——
       //   与容量守门同一把尺（每副本各算各的）：别的副本的任务不占本副本角色的队列。
-      const balanceScope = scopeOf(explicitInstance ?? character?.instanceId ?? characterInstance);
+      const balanceScope = scopeOf(pinnedInstanceId);
       const balanceState: WorldState = {
         ...drivingState,
         tasks: filterInstanceScope(drivingState.tasks ?? [], balanceScope),
@@ -3848,8 +3950,29 @@ const taskAssignToolBase: ToolSpec = {
       const balanceFacts = unitBalanceFacts(balanceState, characterPools);
       const balanceExcluded: string[] = [];
       const balanceGateExcluded: SpreadExclusion[] = [];
+      // ── 改道候选的**副本闸**（@since task_1798740693928_4 · mission_1798697507419_60）──
+      //   改道只准换**执行体**（谁跑），不准换**副本 / 仓**（在哪跑、落哪个仓）。
+      //   候选角色若不属承接副本 ⇒ 不作候选（挪过去 = 把这条单换到别的仓里跑 = 落错仓）。
+      //   判据 = 候选角色**自己声明的归属副本**（core 盖章落库那份口径：角色声明
+      //   instance_id ⇒ 任务就跟着那份归属；角色没声明 ⇒ 落库按默认沙盒算）——
+      //   所以这里直接按候选角色的声明比，**不**拿承接副本兜底（兜底会把
+      //   「没声明归属」的角色误判成同副本 ⇒ 改道过去 ⇒ 落库落到默认沙盒 = 落错仓）。
+      //   排除后无候选 ⇒ 走既有 fail-open（留在点名单位 / 按 queue 档排队）—— 不新造错误码。
+      const undertakingScope = scopeOf(pinnedInstanceId);
       for (const fact of balanceFacts) {
         if (!fact.runnable || fact.kind === null) continue;
+        const candidateCharacter = drivingState.characters.find((item) => item.id === fact.id);
+        const candidateScope = scopeOf(candidateCharacter?.instanceId);
+        if (candidateScope !== undertakingScope) {
+          balanceExcluded.push(fact.id);
+          balanceGateExcluded.push({
+            id: fact.id,
+            reason:
+              `cross_instance_candidate：候选角色归属副本「${candidateScope}」≠ 承接副本「${undertakingScope}」`
+              + ' —— 改道只换执行体，不换副本 / 不换仓',
+          });
+          continue;
+        }
         // 通道在熔断冷却 ⇒ 挪过去必被守门拒（白派一次）：不作候选。
         if (breakerGateBlock(breakerSnapshot, fact.kind) !== null) {
           balanceExcluded.push(fact.id);
@@ -4101,7 +4224,9 @@ const taskAssignToolBase: ToolSpec = {
     // driver 作用域 = **角色归属副本**（缺省沙盒）—— 不再跟着界面当前装的那本副本走：
     //   界面切副本 / 退大厅不该把「这个副本的 driver 是不是活跃」的判定改掉（路线 B 的读数分层）。
     //   显式 instance 时 = 那一本副本（写路径参数化：驱动权跟着「这条单要落在哪本」走）。
-    const instanceId = explicitInstance ?? (character?.instanceId ?? characterInstance);
+    // ★ 读**改道前钉住**的那一份（@since task_1798740693928_4）：改道换了执行体，
+    //   但承接副本 / 仓**不换** —— 落点副本是合同的一部分，不是改道可以顺手带走的东西。
+    const instanceId = pinnedInstanceId;
     const driverRejection = host.drivers?.authorize(instanceId, driver);
     if (driverRejection) {
       throw new McpToolError('driver_not_active', driverRejection, {

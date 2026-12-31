@@ -175,6 +175,10 @@ import {
 } from './service/extra-repo-audit';
 import { createHealthRoutes } from './service/health-routes';
 import { createProcessTree } from './service/process-tree';
+// **目标仓解析的共享单源**（@since task_1798740693928_4）—— 组合根用它把「任务登记的
+//   承接 instance」反推成目标仓与那份登记检出（合并根 / 血统事实都按这一份选）。
+import { resolveTargetRepoOfInstance } from './service/target-repo-resolver';
+import type { TargetRepo } from '../core/dispatch/target-repo';
 // 停机事故件的配置接线（@since task_1798511292814_76）。
 // why 排在这两行之间（不在字母序位）：本组 import 存量乱序（`work-routes` 提前），
 //   新 import 若排在它后面会多引一条同款 import/order 存量红 ⇒ 插在这两行之间 = 零新增红，
@@ -1221,10 +1225,42 @@ export async function startGatewayService(
   //   公共端点与副驾端点**同一个探针实例**（正结论缓存跨调用存活）；探针只读，
   //   探不出来（git 不在 / 基线不可达 / 超时）⇒ null ⇒ 判不了，不猜（needs_you 的
   //   task_results 源与 stratix_unmerged_deliveries 都按如实说明，不冒充「没有」）。
-  const deliveryLineage = createGitDeliveryLineageProbeNode({
+  const deliveryLineageDefault = createGitDeliveryLineageProbeNode({
     cwd: () => booted.resolveDispatchRoot(),
     logger: (message) => console.warn(`[Stratix][gateway] ${message} —— 判不了的按 unknown 如实报，不猜`),
   });
+  // 交付血统探针（@since task_1797175679268_3）：未并回交付只读判定的生产实现 ——
+  //   git merge-base --is-ancestor（超时 + 正结论缓存），cwd 问 booted.resolveDispatchRoot
+  //   （与分支可用性探针同一个解析口：活跃实例的项目根，回落进程 cwd）。
+  //   公共端点与副驾端点**同一个探针实例**（正结论缓存跨调用存活）；探针只读，
+  //   探不出来（git 不在 / 基线不可达 / 超时）⇒ null ⇒ 判不了，不猜（needs_you 的
+  //   task_results 源与 stratix_unmerged_deliveries 都按如实说明，不冒充「没有」）。
+  //
+  //   **逐条交付的仓根**（@since task_1798740693928_4）：血统事实问的是「这个提交在**它
+  //   自己那条线**的基线上吗」—— world 交付的提交在 world 仓里，拿 server 仓问 merge-base
+  //   ⇒ 判不出（探针返 null）⇒ 未并回清单里它既不算未并回也不算已并回，只进 unknown_count
+  //   —— **看板为零的假闭环**（真机：World PR#12 已真实合并，两本副本里都没列它）。
+  //   ⇒ 第三个入参 repoRoot 给的是**这条交付自己的仓根**（工作区登记条目的 sourceRoot）；
+  //   给了就在那份检出里问，没给照缺省口径（活跃实例的项目根）。
+  //   按仓根缓存探针实例（正结论缓存按仓根分桶 ⇒ 跨仓不串结论）。
+  const deliveryLineageProbes = new Map<string, (head: string, base: string) => boolean | null>();
+  const deliveryLineage = (
+    headCommit: string,
+    baseCommit: string,
+    repoRoot?: string | null,
+  ): boolean | null => {
+    const root = typeof repoRoot === 'string' ? repoRoot.trim() : '';
+    if (root.length === 0) return deliveryLineageDefault(headCommit, baseCommit);
+    let probe = deliveryLineageProbes.get(root);
+    if (!probe) {
+      probe = createGitDeliveryLineageProbeNode({
+        cwd: () => root,
+        logger: (message) => console.warn(`[Stratix][gateway] ${message} —— 判不了的按 unknown 如实报，不猜`),
+      });
+      deliveryLineageProbes.set(root, probe);
+    }
+    return probe(headCommit, baseCommit);
+  };
   // 续 WIP 触点探针（@since task_1797257833770_50）：派单受理前的「续 WIP 预检」生产实现 ——
   //   枚举同一 baseCommit 上本角色续用范围的未提交改动（登记处里目录还在的保留 worktree）与
   //   已提交未合并改动（同名分支视角），cwd 问 booted.resolveDispatchRoot（与分支探针
@@ -1301,6 +1337,26 @@ export async function startGatewayService(
     //   主仓兄弟目录 stratix-docs → 主仓下子目录），每次调用现探（不缓存，目录 / env 可在两次调用之间变）。
     //   解析不中 ⇒ null ⇒ 文档线交付不并回 master（幂等识别 / 明确拒收，见 delivery-merge-node 文件头 10）。
     docsCwd: () => resolveDocsLinePath({ repoRoots: [booted.resolveDispatchRoot()] }),
+    // **world 线检出**（@since task_1798740693928_4）：按**这条交付登记的承接 instance**
+    //   经项目注册表反推（instance → 项目 → 登记检出）—— 逐条交付逐条仓：
+    //   world 交付并回 world 检出，绝不并回 server 集成根（真机症状：scene=/home/hotjp/Work/
+    //   stratix-autopilot + 「分支不是可合并物」—— world 的分支引用在 server 仓里不存在）。
+    //   判不出（实例未登记 / 检出不可用）⇒ null ⇒ world 线交付**结构化拒收**，不回退主根。
+    worldCwdFor: (input) => {
+      const instanceId = input.instanceId;
+      if (typeof instanceId !== 'string' || instanceId.trim().length === 0) return null;
+      const resolution = resolveTargetRepoOfInstance(projectRegistry, instanceId);
+      return resolution.targetRepo === 'world' ? resolution.checkoutPath : null;
+    },
+    // **目标仓声明解析**（@since task_1798740693928_4）：登记事实优先（任务行上持久化的
+    //   目标仓事实 = 承接 instance + 项目注册表）—— 显式 `target_repo` 声明没落任务记录
+    //   （task-engine 的 TaskWorkspaceSpec 是禁改区），所以下游面能拿到的持久化事实只有 instance。
+    //   入参里的显式声明（`input.targetRepo`）在落盘侧优先于本钩子（既有优先级不变）。
+    declaredTargetRepo: (input) => {
+      const instanceId = input.instanceId;
+      if (typeof instanceId !== 'string' || instanceId.trim().length === 0) return null;
+      return resolveTargetRepoOfInstance(projectRegistry, instanceId).targetRepo;
+    },
     resolveBranchWorktree: async (input: { readonly branch: string }) => {
       const entries = await readTaskWorkspaceRegistry(dataDir);
       const hit = entries.find((entry) => entry.branch === input.branch && entry.state === 'active');
@@ -1313,6 +1369,8 @@ export async function startGatewayService(
     readonly branch: string;
     readonly baseCommit: string;
     readonly headCommit?: string | null;
+    readonly instanceId?: string | null;
+    readonly targetRepo?: TargetRepo | null;
   }) =>
     mergeDeliveryNode.merge(input);
   // 交付**登记头 ↔ 分支 tip 一致性只读探针**（@since task_1798616313701_50）：stratix_delivery_merge
@@ -1322,6 +1380,7 @@ export async function startGatewayService(
     readonly branch: string;
     readonly baseCommit: string;
     readonly headCommit: string | null;
+    readonly instanceId?: string | null;
   }) =>
     mergeDeliveryNode.checkHeadTip(input);
   // 发版部署口（@since task_1797332795253_52 · v1.64）：stratix_release_deploy 的生产实现 ——

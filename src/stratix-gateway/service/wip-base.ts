@@ -13,8 +13,10 @@
  *   2. 条目没有收尾提交（任务没落终态 / 零改动）⇒ 没有 WIP；
  *   3. 条目的收尾提交主题**不是** `chore(stratix): WIP <taskId>`（worker 自己提交过）
  *      ⇒ 那不是 WIP 快照，不当 WIP 基点用（与结果信封的 `wipCommit` 判定同尺）；
- *   4. WIP 提交在**当前派单根**里解析不出 commit（换了检出 / 对象已被回收）
+ *   4. WIP 提交在**那条工作区自己的仓根**里解析不出 commit（换了检出 / 对象已被回收）
  *      ⇒ 拿它当基点必然建不出工作区 ⇒ 如实说不可达，不替派单方猜别的基点。
+ *      仓根事实源 = 登记条目的 `sourceRoot`（@since task_1798740693928_4：老口径恒问「当前派单根」
+ *      ⇒ world 的 WIP 在 server 仓里查 ⇒ 恒判不可达）；老条目没带仓根 ⇒ 回落派单根。
  *
  * 禁止事项：**只读** —— 只读登记处 + 只问 git（rev-parse / show）；不 checkout、不 stash、
  *   不 commit、不建引用、不写登记处。判不了时如实说判不了（`available: false`），
@@ -90,6 +92,10 @@ export function createWipBaseResolverNode(options: WipBaseOptions): WipBaseProbe
 
   const resolve = async (input: { readonly taskId: string }): Promise<McpWipBase> => {
     const sourceTaskId = input.taskId;
+    // 被续任务那条工作区**实际物化在哪个仓根**（登记条目的 sourceRoot）——
+    //   可达性必须在**那个仓**里问（world 的 WIP 在 world 仓里可达，问 server 仓必误判不可达；
+    //   真机 task_1798636927069_4 → task_1798646299638_4）。老条目没带仓根 ⇒ 回落派单根。
+    let sourceRoot: string | null = null;
     const reject = (
       reasonCode: McpWipBase['reasonCode'],
       reason: string,
@@ -100,6 +106,7 @@ export function createWipBaseResolverNode(options: WipBaseOptions): WipBaseProbe
       reasonCode,
       reason,
       sourceTaskId,
+      sourceRoot,
     });
 
     // ── 第 1 步：登记处里有没有这条任务的工作区条目 ──
@@ -117,20 +124,22 @@ export function createWipBaseResolverNode(options: WipBaseOptions): WipBaseProbe
           `任务「${sourceTaskId}」的登记条目没有收尾提交（还没落终态 / 零改动）`,
         );
       }
+      const entryRoot = typeof entry.sourceRoot === 'string' ? entry.sourceRoot.trim() : '';
+      sourceRoot = entryRoot.length > 0 ? entryRoot : null;
     } catch (error) {
       const reason = `登记处读取失败：${describe(error)}`;
       log(`[wip-base] ${reason}`);
       return reject('registry_unreadable', reason, false);
     }
 
-    // ── 第 2 步：收尾提交在当前派单根里解析得出吗（解析不出 ⇒ 建不出工作区）──
-    const repoCwd = options.repoCwd();
+    // ── 第 2 步：收尾提交在**那条工作区自己的仓**里解析得出吗（解析不出 ⇒ 建不出工作区）──
+    const repoCwd = sourceRoot ?? options.repoCwd();
     const resolved = runGit(
       ['rev-parse', '--verify', '--end-of-options', `${headCommit}^{commit}`],
       repoCwd
     );
     if (resolved.status !== 0 || resolved.stdout.trim().length === 0) {
-      const reason = `任务「${sourceTaskId}」的收尾提交 ${headCommit.slice(0, 8)} 在当前派单根里解析不出 commit`;
+      const reason = `任务「${sourceTaskId}」的收尾提交 ${headCommit.slice(0, 8)} 在仓根「${repoCwd}」里解析不出 commit`;
       log(`[wip-base] ${reason}`);
       return reject('wip_commit_unreachable', reason);
     }
@@ -158,6 +167,7 @@ export function createWipBaseResolverNode(options: WipBaseOptions): WipBaseProbe
       reasonCode: 'resolved',
       reason: null,
       sourceTaskId,
+      sourceRoot,
     };
   };
 

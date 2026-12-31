@@ -81,6 +81,7 @@ import type {
   ExtraRepoAudit,
   ExtraRepoScopeDeclaration,
 } from '../../core/dispatch/extra-repo-audit';
+import type { TargetRepo } from '../../core/dispatch/target-repo';
 import type { LabelReferenceCount } from '../../core/labels';
 import type { MissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
@@ -673,6 +674,18 @@ export interface McpWipBase {
   readonly reason: string | null;
   /** 源任务号（被续接的那一条）。 */
   readonly sourceTaskId: string;
+  /**
+   * **被续任务那条工作区实际物化在哪个仓根**（@since task_1798740693928_4）——
+   *   事实源 = 工作区登记条目的 `sourceRoot`（就是 `git worktree add` 当初用的那个仓）。
+   *   null = 登记条目没带仓根（老条目 / 判不了）。
+   *
+   *   why 要它：可达性判定必须在**那条工作区自己的仓**里问 ——
+   *   「这个提交在本进程当前活跃实例的仓里解析不出」不等于「它不可达」
+   *   （真机 task_1798636927069_4 → task_1798646299638_4：world 的 WIP 在 world 仓里可达，
+   *   当时问的是 server 仓 ⇒ 误报 wip_commit_unreachable）。
+   *   派单面拿它与**本单的目标检出**比对 ⇒ 跨仓 WIP 零副作用拒收（可审计）。
+   */
+  readonly sourceRoot?: string | null;
 }
 
 /**
@@ -1460,8 +1473,20 @@ export interface McpHost {
    *     不是全局 master —— 调用方（stratix_unmerged_deliveries / needs_you 的 task_results 路）负责传对；
    *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 未并回判定整路 not_available，
    *     工具报 internal_error、needs_you 的 task_results 源如实 not_available（行为逐字不变）。
+   *   - **第三个入参 `repoRoot`（@since task_1798740693928_4）= 这条交付自己的仓根**
+   *     （工作区登记条目的 sourceRoot —— 就是 `git worktree add` 当初用的那个仓）。
+   *     给了 ⇒ 血统事实在那份检出里问；不给 ⇒ 落盘侧用缺省口径（活跃实例的项目根）。
+   *
+   *     why 必须逐条给：血统判定问的是「这个提交在**它自己那条线**的基线上吗」。
+   *     world 交付的提交在 world 仓里，拿 server 仓问 merge-base ⇒ 判不出（探针返 null）
+   *     ⇒ 未并回清单里它既不算未并回也不算已并回，只进 unknown_count —— **看板为零的假闭环**
+   *     （真机：World PR#12 已真实合并，stratix_unmerged_deliveries 在两本副本里都没列它）。
    */
-  readonly deliveryLineage?: (headCommit: string, baseCommit: string) => boolean | null;
+  readonly deliveryLineage?: (
+    headCommit: string,
+    baseCommit: string,
+    repoRoot?: string | null,
+  ) => boolean | null;
   /** 项目级单活跃驱动者；生产 gateway 与 core manager 注入同一实例。 */
   readonly drivers?: TaskDriverService;
   /**
@@ -1970,6 +1995,22 @@ export interface McpHost {
     readonly branch: string;
     readonly baseCommit: string;
     /**
+     * **承接副本 id**（@since task_1798740693928_4）—— 这条交付**登记在哪个项目副本**里
+     *   （信封 instanceId = 落库那份 `character_tasks.instance_id`）。
+     *
+     *   why 必须透传：并回根按「**任务登记的目标仓事实**」选（world 交付并回 world 检出，
+     *   绝不并回 server 集成根）—— 而任务行上持久化的目标仓事实就是**承接 instance**
+     *   （显式 `target_repo` 声明没落任务记录；task-engine 的 TaskWorkspaceSpec 是禁改区）。
+     *   缺省（undefined / null）⇒ 落盘侧照既有口径走（活跃实例的项目根），既有行为逐字不变。
+     */
+    readonly instanceId?: string | null;
+    /**
+     * **派单面显式声明的目标仓**（@since task_1798740693928_4；可选）——
+     *   只作**声明校验 / 兼容补充**：登记事实（instance ⇒ 注册表 ⇒ 目标仓）仍是默认。
+     *   缺省 ⇒ 落盘侧按登记事实解析。词表外的值不算声明（与落盘侧既有口径一致）。
+     */
+    readonly targetRepo?: TargetRepo | null;
+    /**
      * 交付头提交（信封 workspace.headCommit）—— 透传给落盘侧做**同树幂等**判定
      *   （@since task_1797523891956_9：交付头树 == 当前 HEAD 树 ⇒ already_merged）。
      *   判定逻辑只在落盘侧一份，工具层只透传（不复制判定）。
@@ -2014,6 +2055,12 @@ export interface McpHost {
     readonly branch: string;
     readonly baseCommit: string;
     readonly headCommit: string | null;
+    /**
+     * 承接副本（@since task_1798740693928_4）—— 闸的**并回落点**按这条交付登记的事实选：
+     *   world 交付 ⇒ 拿 world 检出比 tip（拿 server 仓比 = 拿错仓的事实当并回落点的事实）。
+     *   缺省 / null ⇒ 沿缺省口径（活跃实例的项目根）。
+     */
+    readonly instanceId?: string | null;
   }) => DeliveryHeadTipVerdict | null;
   /**
    * 发版部署口（@since task_1797327504494_37，v1.64）—— `stratix_release_deploy` 的唯一落点：
