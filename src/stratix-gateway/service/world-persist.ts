@@ -24,9 +24,9 @@
 import fs from 'fs';
 import path from 'path';
 
-import type { CoreStore } from '../../core/store';
 import type { MissionPipeline } from '../../core/mission';
 import { scopeOf } from '../../core/project/entity-scope';
+import type { CoreStore } from '../../core/store';
 import {
   DEFAULT_INSTANCE_ID,
   type CharacterView,
