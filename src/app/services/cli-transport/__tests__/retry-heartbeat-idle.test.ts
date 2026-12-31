@@ -201,7 +201,13 @@ describe('runtime：keepalive 不刷新 idle 计时（task_1797595459003_1 · R3
     const pumping = collect(
       transport.spawn('预算面钉子', {
         timeoutMs: 5_000,
-        idleTimeoutMs: 50,
+        // idle 窗放宽到与 timeoutMs 同级：本用例只测「输出预算」这一件事。
+        //   前导的 5 条 pending api_retry 按口径**不产生活动**（不刷新 idle 计时），
+        //   50ms 的 idle 窗在并行全量负载下会被无关的事件循环/计时器调度延迟抢先触发
+        //   ⇒ idle 看门狗先以 idle_timeout 杀树（本用例还没进入要测的输出预算段）。
+        //   idle 判死语义已由①（40ms 首拍判死）与①b（活跃子进程顺延到墙钟兜底）单独钉住，
+        //   这里把无关看门狗隔离掉，避免并行负载下的无关误杀污染预算面的断言。
+        idleTimeoutMs: 5_000,
         maxOutputEvents: 2,
       })
     );
