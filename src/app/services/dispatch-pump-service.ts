@@ -288,6 +288,12 @@ export type DispatchPumpWake = (
   ticket: IssuedWakeTicket
 ) => void | { readonly channel: string } | Promise<void | { readonly channel: string }>;
 
+/**
+ * 任务流水线写口（@since task_1798725039410_7 · 跨副本合同修订回路）——
+ *   「把这份 pipeline 落到这条任务上」（哪本副本由写口自己按任务归属判）。
+ */
+export type PipelineWriter = (task: CharacterTask, pipeline: TaskPipeline) => void;
+
 /** 泵依赖的外部读口 / 写口（都可注入；带缺省的三项由数据目录推出来）。 */
 export interface DispatchPumpPorts {
   /** 世界态里的任务（排队 + 在办）与编组任务。 */
@@ -420,6 +426,28 @@ export interface DispatchPumpSettings {
    * 注入它是为了让单测不碰进程级环境变量（同 wiring 测试的 withPumpSwitch 先例）。
    */
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * **跨副本任务读口**（@since task_1798725039410_7 · 合同修订回路的跨副本闭环）——
+   *   按各副本镜像聚合取任务（live store 之外的那条任务只在这里）。
+   *
+   * why 需要它：泵的合同修订回路要处理「worker 在**world 工作区**里提问」这件事，
+   *   而 world 那条任务不在活动副本的 live store 里（store 一次只装一本副本的实体）
+   *   ⇒ 泵只读 live store 就永远看不见这条提问（worker 等回执等到超时）。
+   *
+   * why 放在**设置**而不是端口：端口那组是组合根在 service 侧现搭的（那张单子里
+   *   组合根文件不在合同内）；设置这一组由 boot 侧递进来，跨副本读口在这里接得上。
+   *   缺省 = 不挂 ⇒ 泵只看 live store（既有行为逐字不变）。
+   */
+  readonly readInstanceTasks?: () => readonly CharacterTask[];
+  /**
+   * **跨副本任务流水线写口**（@since task_1798725039410_7）：那条任务不在活动副本的
+   *   live store 里时，把 pipeline（提问位 / 清位）写到**它所属副本的镜像桶**。
+   *
+   * why 必须有：提问位（needs_copilot + question）是「父会话看没看见提问」「裁决过没有」
+   *   两处判据的**唯一**事实源（pendingBlockingQuestionOfTask）—— 写不进它所属副本，
+   *   跨副本的提问就永远挂着、回执也永远收不了口。
+   */
+  readonly writeInstanceTaskPipeline?: (taskId: string, pipeline: TaskPipeline) => void;
   /**
    * 真唤醒用的子进程工厂（SAC B05b；缺省 = Linux bwrap PID namespace 包裹的直接 spawn，
    * 非 Linux 可见降级直跑 —— 与执行环同一回收边界）。开关关或显式给了 `wake` 时不起作用。
@@ -904,14 +932,47 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
    * 失败处置一律**不打断这一拍**（旁路口径，与副驾事件包落盘同款）：读不到登记册 / 文件读不出来 /
    * 抬升被拒 ⇒ 告警 + 留痕，下一拍再来。
    */
+  /**
+   * 合同修订回路的**任务读面**（跨副本 @since task_1798725039410_7）：
+   *   live store 的任务 + 各副本镜像桶里的任务（**live 赢** —— 活动副本零漂移）。
+   *
+   * why 需要它：world 工作区里那条任务不在活动副本的 live store 里 ⇒ 泵只读 live store
+   *   就看不见那条提问（worker 等回执等到超时）。跨副本取数**不切副本**（不用 project.enter）。
+   */
+  const readContractTasks = (): readonly CharacterTask[] => {
+    const live = options.ports.getState().tasks ?? [];
+    const extra = options.readInstanceTasks?.() ?? [];
+    if (extra.length === 0) return live;
+    const liveIds = new Set(live.map((task) => task.id));
+    return [...live, ...extra.filter((task) => !liveIds.has(task.id))];
+  };
+
   const pollContractQuestions = async (at: number): Promise<void> => {
     const ask = options.ports.askPullTaskQuestion;
     const patchPipeline = options.ports.patchTaskPipeline;
-    // 回路没接线（两个口都没有）⇒ 一拍都不多做（零行为变更：不读盘、不抬升、不告警）。
-    // why 看两个口而不是一个：拉取式任务走 worker 协议那条口，派单式任务走 pipeline 写口 ——
-    //   只接了一个也照样能服务对应形态的任务。
-    if (ask === undefined && patchPipeline === undefined) return;
-    const tasks = options.ports.getState().tasks ?? [];
+    // 回路没接线（三个口都没有）⇒ 一拍都不多做（零行为变更：不读盘、不抬升、不告警）。
+    // why 看三个口而不是一个：拉取式任务走 worker 协议那条口，派单式任务走 pipeline 写口，
+    //   跨副本任务走「按副本写 pipeline」那条口 —— 只接了一个也照样能服务对应形态的任务。
+    if (ask === undefined && patchPipeline === undefined && options.writeInstanceTaskPipeline === undefined) {
+      return;
+    }
+    /**
+     * 任务流水线写口（跨副本 @since task_1798725039410_7）：
+     *   任务在活动副本的 live store 里 ⇒ 走既有端口（落库同源）；
+     *   不在（别的副本那条）⇒ 写**它所属副本的镜像桶**（组合根接的跨副本写口）。
+     */
+    const writePipeline: PipelineWriter | undefined =
+      patchPipeline === undefined && options.writeInstanceTaskPipeline === undefined
+        ? undefined
+        : (task, pipeline) => {
+            const live = options.ports.getState().tasks?.some((item) => item.id === task.id) ?? false;
+            if (!live && options.writeInstanceTaskPipeline !== undefined) {
+              options.writeInstanceTaskPipeline(task.id, pipeline);
+              return;
+            }
+            patchPipeline?.(task.id, pipeline);
+          };
+    const tasks = readContractTasks();
     if (tasks.length === 0) return;
     const byId = new Map(tasks.map((task) => [task.id, task]));
     let entries: readonly TaskWorkspaceRegistryEntry[];
@@ -926,7 +987,7 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       if (entry.state !== 'active') continue;
       const task = byId.get(entry.taskId);
       if (task === undefined || task.status !== 'running') continue;
-      await pollOneContractQuestion(entry, task, ask, patchPipeline, at);
+      await pollOneContractQuestion(entry, task, ask, writePipeline, at);
     }
   };
 
@@ -950,7 +1011,7 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     task: CharacterTask,
     question: ContractQuestion,
     ask: DispatchPumpPorts['askPullTaskQuestion'],
-    patchPipeline: DispatchPumpPorts['patchTaskPipeline'],
+    writePipeline: PipelineWriter | undefined,
     at: number,
   ): { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message: string } => {
     if (isPullTask(task)) {
@@ -979,15 +1040,15 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
         ...(question.assumption !== undefined ? { assumption: question.assumption } : {}),
       });
     }
-    if (patchPipeline === undefined) {
+    if (writePipeline === undefined) {
       return {
         ok: false,
         code: 'internal_error',
         message: '本进程没有任务流水线写口（合同修订回路没接线）',
       };
     }
-    patchPipeline(
-      task.id,
+    writePipeline(
+      task,
       pipelineAfterQuestion(
         task.pipeline,
         {
@@ -1006,7 +1067,7 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     entry: TaskWorkspaceRegistryEntry,
     task: CharacterTask,
     ask: DispatchPumpPorts['askPullTaskQuestion'],
-    patchPipeline: DispatchPumpPorts['patchTaskPipeline'],
+    writePipeline: PipelineWriter | undefined,
     at: number,
   ): Promise<void> => {
     const read = await readContractQuestion(entry.directory, task.id);
@@ -1051,7 +1112,7 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
 
     // ② 抬升（新提问，或同一条还没抬成功）。
     if (!alreadyRaised && !exhausted) {
-      const outcome = raiseContractQuestion(task, question, ask, patchPipeline, at);
+      const outcome = raiseContractQuestion(task, question, ask, writePipeline, at);
       if (outcome.ok) {
         contractQuestions.set(task.id, {
           signature,
@@ -1109,7 +1170,10 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     //     任务表），开拍抓的 task 引用是旧的，判据要对准父会话看到的那份事实。
     //   alreadyRaised 本身就含「这条提问抬升成功过」⇒ 没抬成功的提问位从没置上，
     //   「位不在」只是没置过，不造 rejected（守门③的双保险长在 positionRuled 的前提里）。
-    const raisedTask = options.ports.getState().tasks?.find((item) => item.id === task.id);
+    // 跨副本（@since task_1798725039410_7）：判据读**任务表的本拍现值** —— 跨副本那条任务
+    //   不在 live store 里 ⇒ 从各副本镜像聚合面取（live 赢）。读不到 ⇒ 判据按「位不在」处理
+    //   （= 没置过 / 不是这条任务），不编「裁决过」。
+    const raisedTask = readContractTasks().find((item) => item.id === task.id);
     const positionRuled = alreadyRaised ? pendingBlockingQuestionOfTask(raisedTask) === null : false;
     // 守门①：blocking + 缺路径 + 还没裁决 ⇒ 整段 no-op：回执不写、提问不归档、pipeline 不动
     //   （提问保持挂起、stage 停 needs_copilot，「需要你」继续看得到），下一拍再看。
@@ -1134,9 +1198,9 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       // 收口同时把 pipeline 上的阻塞提问挪出去（stage 回 implementing、question 键剔除）——
       //   补授权是经 stratix_task_steer 落的，裁决即回答：worker 读到回执就继续原 run，
       //   父会话的「需要你」不该再挂这条（mission_status 的 pending_question 同口径）。
-      //   patchPipeline 端口可能没接（回路只接了 ask 那条口）⇒ 防空，接线了才写。
-      if (missing.length === 0 && patchPipeline !== undefined) {
-        patchPipeline(task.id, pipelineAfterSteerAnswer(task.pipeline));
+      //   流水线写口可能没接（回路只接了 ask 那条口）⇒ 防空，接线了才写。
+      if (missing.length === 0 && writePipeline !== undefined) {
+        writePipeline(task, pipelineAfterSteerAnswer(task.pipeline));
       }
     }
   };

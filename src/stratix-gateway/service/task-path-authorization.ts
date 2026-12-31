@@ -7,12 +7,17 @@ import {
   type TaskDeliveryReview,
 } from '@stratix-rts/task-engine';
 
+// 各副本的实体镜像（@since task_1798725039410_7 · 跨副本补授权）：非活动副本的实体只在这里。
+import { readInstanceWorldState } from '../../app/services/persistence/instance-loader-mirror';
 import { createNodeTaskDeliveryReviewer } from '../../app/services/task-delivery-node';
 import {
   mergeAcceptedAllowedPaths,
   readAcceptedPathAuthorizations,
 } from '../../app/services/task-path-authorization-ledger';
-import { MAX_TASK_TIMEOUT_REASON_LEN } from '../../app/services/task-service';
+import {
+  MAX_TASK_TIMEOUT_REASON_LEN,
+  writeTaskRowInInstanceView,
+} from '../../app/services/task-service';
 import {
   resolveTaskTimeoutRenewalPort,
   type TaskTimeoutRenewalPort,
@@ -25,14 +30,22 @@ import {
   normalizeMaterializedOwnedFiles,
   readTaskWorkspaceRegistry,
 } from '../../app/services/task-workspace-lifecycle-node';
+import { scopeOf } from '../../core/project/entity-scope';
 import type { CoreStore } from '../../core/store';
-import type { CharacterTask, TaskStatus } from '../../core/types';
+import type { CharacterTask, ProjectInstanceId, TaskStatus } from '../../core/types';
 
 export interface TaskPathAuthorizationInput {
   readonly taskId: string;
   readonly allowedPaths: readonly string[];
   readonly reason: string;
   readonly by: string;
+  /**
+   * 目标副本（@since task_1798725039410_7 · 跨副本补授权）：给了 ⇒ 任务与编组相位都按**那一本
+   * 副本**读，写回也只写那一本（不把 world 的任务插进 sandbox 的 live store）。
+   *
+   * 缺省 = 旧口径（live store；零参数老调用逐字不变）。
+   */
+  readonly instanceId?: ProjectInstanceId;
 }
 
 /**
@@ -300,9 +313,25 @@ export function createTaskPathAuthorizationService(
   const authorizeNow = async (
     input: TaskPathAuthorizationInput,
   ): Promise<TaskPathAuthorizationOutcome> => {
-    const state = options.store.getState();
+    // 副本口径（@since task_1798725039410_7 · 跨副本补授权）：
+    //   缺省 = 旧口径（live store；零参数老调用逐字不变）；
+    //   显式 instance_id ⇒ 任务与编组相位都按**那一本副本**读
+    //   （活动副本给 live store、其它副本给该副本的镜像桶 —— 不切副本、不改界面）。
+    const targetInstance = input.instanceId === undefined ? null : scopeOf(input.instanceId);
+    const state =
+      targetInstance === null
+        ? options.store.getState()
+        : readInstanceWorldState(options.store, targetInstance);
     const task = state.tasks?.find((item) => item.id === input.taskId);
     if (!task) return { ok: false, code: 'not-found', message: `任务「${input.taskId}」不存在` };
+    // 归属判据：那一本副本里的那一条（借显式副本越权补授权 ⇒ not-found）。
+    if (targetInstance !== null && scopeOf(task.instanceId) !== targetInstance) {
+      return {
+        ok: false,
+        code: 'not-found',
+        message: `任务「${input.taskId}」不在副本（${targetInstance}）里`,
+      };
+    }
 
     const registry = await readTaskWorkspaceRegistry(options.dataDir);
     const entry = registry.find((item) => item.taskId === input.taskId);
@@ -360,10 +389,10 @@ export function createTaskPathAuthorizationService(
       ...task,
       workspace: { ...task.workspace, delivery: contract },
     };
-    options.store.setState((current) => ({
-      ...current,
-      tasks: current.tasks?.map((item) => item.id === task.id ? nextTask : item),
-    }));
+    // 写回**那条任务所在的那本副本**（@since task_1798725039410_7）：
+    //   活动副本 ⇒ live store（既有口径逐字不变）；非活动副本 ⇒ 该副本的镜像桶
+    //   （绝不把 world 的任务插进 sandbox 的 live store —— 那会让界面串副本）。
+    writeTaskRowInInstanceView(options.store, task.id, () => nextTask);
     options.persistTask(nextTask);
 
     let nextEntry: TaskWorkspaceRegistryEntry = { ...entry, delivery: contract };
