@@ -3348,6 +3348,43 @@ const taskAssignToolBase: ToolSpec = {
             + `target_repo=${targetRepo} 的归属交叉校验跳过（清单判不了，派单链照走）`,
         );
       }
+      // ── 目标仓 × 承接 instance 的**登记检出**解析（@since task_1798687985493_76）──
+      //   归属清单只判「写范围属于哪份仓」；**物化到哪一份检出**是另一件事，且此前**无人判**：
+      //   声明 target_repo=world + instance=wsp_sandbox 时，派单根解析按旧别名映射落到
+      //   `stratix`（主仓）⇒ **静默回退 server**（真机 task_1798616054113_37/_39）。
+      //   本段用**共享单源**（service/target-repo-resolver.ts）把 (声明, 承接 instance)
+      //   解析成一份登记检出；world 解析不出 ⇒ **结构化拒收**（零副作用：不建单、不建工作区、
+      //   不占角色、不起 CLI），**绝不回退主仓**。
+      //   承接 instance 取「显式给的 instance」；没给时取**承接角色的归属副本**
+      //   （角色住在 world 那本副本里时，声明 world 却不给 instance 也该落到 world 检出）。
+      const targetRepoInstance =
+        requestedInstance ?? resolveCharacterInstanceOrNull(host, characterId) ?? null;
+      const resolution = resolveTargetRepoCheckout({
+        targetRepo,
+        instanceId: targetRepoInstance,
+        registry: host.projectRegistry ?? null,
+      });
+      if (!resolution.ok) {
+        throw new McpToolError('invalid_arguments', resolution.reason, {
+          retryable: false,
+          hint:
+            resolution.code === 'target_repo_instance_required'
+              ? 'world 单必须同时给 instance（projectRegistry 里登记了 world 项目的那本副本 id）'
+              : resolution.code === 'target_repo_instance_unregistered'
+                ? '先用 stratix_project_register 把该 world 项目登记进项目注册表（登记它的检出路径），再派这条单'
+                : '把承接 instance 改成登记了目标检出的那本副本；声明与承接副本对不上时不按声明硬派',
+          details: {
+            reason: resolution.code,
+            target_repo: targetRepo,
+            instance_id: resolution.instanceId,
+            project_id: resolution.projectId,
+            checkout_path: resolution.checkoutPath,
+          },
+        });
+      }
+      // 解析出来的登记检出（world 恒非空）：基线预检 / 基点解析都要落在这份检出里
+      //   —— 基点必须在**目标仓**解析（另一个仓的同名 ref 不是同一个基点）。
+      targetRepoCheckout = resolution.checkoutPath;
     }
     // 目标仓回执段（显式声明才非 null；缺省单不带键，回执形状逐字不变）。
     const targetReceipt = targetRepo === undefined ? null : { target_repo: targetRepo };
