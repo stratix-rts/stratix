@@ -2989,26 +2989,33 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 | `invalid_arguments` | `programId` 缺失；未知字段 |
 | `internal_error` | 本进程没接 program 口 |
 
-### 2.44 `stratix_task_steer`（v1.46 新增；v1.50 增补 G2 补授权复验）
+### 2.44 `stratix_task_steer`（v1.46 新增；v1.50 增补 G2 补授权复验；v1.118 增补跨副本 instanceId）
 
 > **排序位**：第 50 位（排序位 4.1，紧跟 `stratix_task_cancel`）。
 > **v1.46 新增**：**运行中追加指令**（steer）—— 给一条**正在跑**的任务追加一条新指令：中止当前那一轮，按新指令再跑一轮；任务全程仍是 `running`（**不新增状态词**）。落点 = app 层 `TaskService.steerTask`（经宿主端口 `McpHost.steerTask`）—— 与 `stratix_task_cancel` 的受控停止同一纪律：中止当前轮 + 接一轮要真的**杀进程 / 换会话**，那是 app 层执行环的事（core 零 IO，碰不到进程）。
 > **v1.50 增补**：同一工具新增 **G2 补授权复验**分路（`allowedPaths + reason`，与 `instruction` 互斥）：父会话可对 `running`、所属编组 `awaiting_review`，或因 `write_scope_violation` 失败的任务增量增补 `allowedPaths`；不删既有条目、不改 `forbiddenPaths`。已有交付审计时，在原登记工作区复跑同一套 G2，不重派任务、不新建 worktree、不改任务相位或原失败历史。落点 = `TaskPathAuthorizationService`（经宿主端口 `McpHost.authorizeTaskPaths`）。
 > **v1.97 增补（行为变更 · 工具面不变）**：补授权受理成功后，**`running` 任务的墙钟按剩余工作量续期**（下限 = 该任务既有 timeout-ms ⇒ 受理那一刻起至少还有一个完整合同预算）。why：扩域只改合同、不刷新墙钟 ⇒ worker「批了也做不完」（实证 `task_1798078110915_12`：11:05:15 扩域受理、11:08:31 墙钟到点杀进程，扩域后只剩 3.5 分钟）。续期走既有 `extendTaskTimeout`（与兜底巡检共用同一拍绝对到期时刻，在飞轮次同一时刻重排 —— 不另起计时器）；续期失败（任务不在 `running` / 本进程没有执行环）**不阻断受理**，只在授权审计行留痕（`timeoutRenewal` 栏）。**工具回执形状不变**（不新增键）：续期事实看 `<dataDir>/task-artifacts/<taskId>/path-authorizations.jsonl`（补授权行带 `timeoutRenewal` 栏，墙钟延长另起一行 `kind: 'timeout_extension'`）。**无补授权时墙钟行为逐字不变**。
+> **v1.118 增补（行为变更 · 工具面不变）**：新增**跨副本**分路 —— 入参多一个选填的 `instanceId`（任务归属的那本副本）。
+> **why 需要它（事故）**：`wsp_world` 工作区里的任务在 sandbox 侧补授权报 `task_not_found` —— 旧 steer 只认「界面当前站的那本副本」，跨副本那条任务它**根本看不见**；而绕过去的旧路子（切副本 `project.enter`）**曾诱发 P0**（PR#241 / #242 已修快照、活任务与大厅读面）⇒ **禁止再切 UI 副本绕过**，只能让工具按副本取数。
+> **语义（逐条）**：① 缺省（不传 `instanceId`）⇒ **旧口径逐字不变**（当前活跃副本；零参数老调用零变化）；② 传了 ⇒ 对**那一本副本**里的那条任务动手，**三条分路**（`instruction` / `allowedPaths` / `timeoutMs`）都按那一本副本来；③ **不切界面**、**不改当前活跃副本**、**不把别的副本的任务插进当前 live store**（写回只写它所属副本的镜像桶）；④ **driver 按任务归属副本鉴权**（sandbox 的 driver 不能操作 world 的任务 —— driver 不是全局通行证）；⑤ 显式副本里查不到那条任务 ⇒ `task_not_found`（不能借显式副本越权查别本副本的任务）；⑥ 本进程没接跨副本执行环 ⇒ `internal_error`（**结构化拒收**，不「先受理再 not-found」）。
+> **入参面**：只多一个选填的 `instanceId`（广播面 camelCase；下划线拼写 `instance_id` 由 §2.0.1 的拼写归一层收下）—— 工具件数、注册顺序、错误码总表**均未动**。
 
 **description**
 
-> 给任务追加一条指令，或为 G2 写范围合同增补 allowedPaths。
+> 给任务追加一条指令、为 G2 写范围合同增补 allowedPaths，或延长运行中任务的墙钟（timeoutMs）。
+> 必填 taskId、by；instruction 与 allowedPaths+reason 二选一不可同给 —— 写错时 invalid_arguments 的 hint 会一次性带全参数契约，照它改一轮就能对，不用试错。
 > 普通追加（instruction）：中止当前那一轮，按新指令再跑一轮（同会话续一轮 resume / 重发原合同 restart），任务全程仍是 running。
 > 补授权（allowedPaths + reason）：只增量合并允许写入的 repo-relative 路径，不删除既有条目、不修改 forbiddenPaths；落授权审计。已有 G2 审计时，在同一 worktree 重跑全部 verificationCommands 与写范围门禁。
-> 何时用：运行中改口径用 instruction；SPEC 漏授权导致或可能导致 write_scope_violation 时用 allowedPaths。
-> 何时不用：两种字段不能同时给；任务还没开跑（queued）或已经收尾且不是 G2 写范围失败 —— 不接追加（task_not_steerable）；要停一条任务用 stratix_task_cancel；要新派一条用 stratix_task_assign。
-> 边界：只对当前副本生效；普通追加还要求本进程有执行现场。补授权接受 running、所属编组 awaiting_review，或已有 write_scope_violation 审计的 failed 交付；其它失败不能借补授权翻绿。
+> 墙钟延长（timeoutMs + reason）：只延不缩 —— 收的是增量，合同期限只会更晚；延限 1..3600000ms，只认运行中且算得出绝对到期时刻的任务；受理即落授权审计（与补授权同一写口）。
+> 何时用：运行中改口径用 instruction；SPEC 漏授权导致或可能导致 write_scope_violation 时用 allowedPaths；worker 快到墙钟还在干活时用 timeoutMs。
+> 何时不用：三种字段不能同时给；任务还没开跑（queued）或已经收尾且不是 G2 写范围失败 —— 不接追加（task_not_steerable）；要停一条任务用 stratix_task_cancel；要新派一条用 stratix_task_assign。
+> 边界：缺省只对当前副本生效（给了 instanceId 才按那一本副本动手 —— 见下面「跨副本」那条）；普通追加还要求本进程有执行现场。补授权接受 running、所属编组 awaiting_review，或已有 write_scope_violation 审计的 failed 交付；其它失败不能借补授权翻绿。
 > 门禁不放宽：增补只覆盖列出的 allowedPaths；清单外路径、forbiddenPaths 命中、验证命令失败或证据不完整仍然 failed。复验不改写任务相位或原失败历史，只更新最新 G2 审计。
 > 追加指令最长 8000 码点；补授权理由最长 2000 码点；同一时刻只受理一条普通追加指令。
-> 自循环（评估-优化循环）任务不接普通追加；任务已受理停止时也不接（task_not_steerable）。
-> 归属：两种操作都需要当前副本的活跃 driver 身份（driver_not_active）与副本归属（不在当前副本按 task_not_found 拒）。
-> 错误：task_not_found / task_not_steerable / driver_not_active / invalid_arguments / internal_error（本进程没有对应执行环）。
+> 自循环任务不接普通追加；任务已受理停止时也不接（task_not_steerable）。
+> 归属：三种操作都需要**任务归属副本**的活跃 driver 身份（driver_not_active）与副本归属（缺省口径下不在当前副本按 task_not_found 拒）。
+> 跨副本（@since task_1798725039410_7）：给 instanceId 就对**那一本副本**里的任务动手 —— 不切界面、不改当前活跃副本；driver 按**任务归属副本**鉴权（sandbox 的 driver 不能操作 world 的任务）；查不到那条任务按 task_not_found 拒。三条分路（instruction / allowedPaths / timeoutMs）都按那一本副本动手；底层取不到 ⇒ 结构化拒收，不先受理再 not_found。缺省不传 instanceId ⇒ 沿用旧口径（当前活跃副本），零参数老调用逐字不变。
+> 错误：task_not_found / task_not_steerable / driver_not_active / invalid_arguments / internal_error（本进程没有对应执行环 / 没有按副本取数的读面）。
 
 **inputSchema**
 
@@ -3022,7 +3029,9 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
       "description": "G2 补授权路径；与 instruction 二选一。只增量合并，禁止绝对路径、..、反斜杠和 .git。"
     },
     "reason": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "补授权理由（allowedPaths 必填，会写进授权审计）；最长 2000 码点。" },
-    "by": { "type": "string", "minLength": 1, "maxLength": 100, "description": "发起方 driver，会写进审计；不含空白与控制字符，最长 100 字。" }
+    "by": { "type": "string", "minLength": 1, "maxLength": 100, "description": "追加者标识（= 发起方 driver，会写进审计）；不含空白与控制字符，最长 100 字。" },
+    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000, "description": "墙钟延长毫秒数（增量，只延不缩）；与 instruction / allowedPaths 三选一，必带 reason。1..3600000。" },
+    "instanceId": { "type": "string", "minLength": 1, "description": "任务归属的副本 id（@since task_1798725039410_7 · 跨副本 steer）：给了就对那一本副本里的任务动手（不切界面、不改当前活跃副本）；缺省沿用旧口径（当前活跃副本）。driver 按**任务归属副本**鉴权。" }
   },
   "required": ["taskId", "by"],
   "additionalProperties": false
@@ -3054,7 +3063,11 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 `running` 且尚无交付审计时 `g2 = null`：只增补合同，不伪造尚未发生的复验结果。已有交付审计时，`g2.status = failed` 仍是一次成功受理的补授权（工具回 `ok: true`），表示复验如实完成但门禁没有通过；`violations` 列出仍未授权或命中 `forbiddenPaths` 的路径。
 
-**裁决（唯一实现）**：普通追加 = `TaskService.steerTask`（app 层 `src/app/services/task-service.ts`）；补授权 = `createTaskPathAuthorizationService`（`src/stratix-gateway/service/task-path-authorization.ts`）。工具只做**归属闸**（副本 / driver）、两种入参互斥与结果映射，**不在工具侧另写一套相位或 G2 判定**。
+**裁决（唯一实现）**：普通追加 = `TaskService.steerTask`（app 层 `src/app/services/task-service.ts`）；补授权 = `createTaskPathAuthorizationService`（`src/stratix-gateway/service/task-path-authorization.ts`）；墙钟延长 = `TaskService.extendTaskTimeout`。工具只做**归属闸**（副本 / driver）、几种入参互斥与结果映射，**不在工具侧另写一套相位或 G2 判定**。
+
+- **跨副本的三个落点**（@since task_1798725039410_7）：live store 一次只装一本副本的实体 ⇒ 别的副本的任务**不在** live store 里（只在 app 层各副本镜像桶里）⇒ 跨副本要经三个按副本的口：**读**（`readWorldState(host, instance)` / app 层 `readTaskRowInInstance`）、**写**（app 层 `writeTaskRowInInstanceView` —— 活动副本写 live store，非活动副本写**该副本的镜像桶**，绝不把别的副本的任务插进当前 live store）、**执行环**（`McpHost.steerTaskInInstance` / `McpHost.extendTaskTimeoutInInstance`；组合根没接 ⇒ 工具结构化拒收 `internal_error`，**不先受理再 not-found**）。
+- **driver 按任务归属副本鉴权**：`driver_not_active` 的判据是「发起方是不是**那条任务所属副本**的活跃 driver」—— driver 不是全局通行证（sandbox 的 driver 不能操作 world 的任务）。
+- **补授权写回也按副本**：`TaskPathAuthorizationInput.instanceId` ⇒ 任务与编组相位都按**那一本副本**读（活动副本给 live store、其它副本给镜像桶），写回只写那一本；跨副本补授权的 G2 复验仍在**原 worktree** 复跑同一套 `verificationCommands`（不改判据、不改 forbiddenPaths）。
 
 - **resume**（= 同会话短指令）：这条任务**有会话 id**（S1 落库）⇒ 续轮在同一会话上下文里只发追加指令（**不重发原合同** —— 同会话里已有原合同，重发会重复注入）；原合同仍是交付依据。
 - **restart**（= 重发原合同 + 追加段 + 半成品尾部）：这条任务**没有会话 id** ⇒ 续轮重发原合同 + 「追加指令」段 + 【任务工作区】块；首轮被中止时已产出的文本**不丢**（带尾部，上限 2000 字）。
@@ -3067,11 +3080,11 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 | 错误码 | 触发 |
 |--------|------|
-| `task_not_found` | 任务不存在；或不在当前副本（`scopeOf` 归属闸，与 `stratix_task_cancel` 同一口径） |
+| `task_not_found` | 任务不存在；或不在当前副本（`scopeOf` 归属闸，与 `stratix_task_cancel` 同一口径）；**跨副本口径**（给了 `instanceId`）：那条任务不在**那一本副本**里（借显式副本越权查别本副本的任务 ⇒ 同样 not-found） |
 | `task_not_steerable` | 普通追加不接：`not-running` / `no-active-run` / `already-steering` / `stopping` / `evaluation-active`；补授权不接：`not-authorizable`（相位不符）/ `workspace-unavailable`（无托管工作区交付合同）/ `not-write-scope-violation`（failed 但不是 G2 写范围失败）—— 失败信封带 `details`（`code` = 拒因原文，`reason` = 服务给的原话） |
-| `driver_not_active` | 追加方（`by`）不是该项目的活跃 driver |
-| `invalid_arguments` | `taskId` / `by` 缺失或非法；普通追加的 `instruction` 缺失、空白或超 8000 码点；补授权的 `allowedPaths` 为空或路径非法、`reason` 缺失或超 2000 码点；两种操作混用；`by` 含空白或控制字符 |
-| `internal_error` | 本进程没有对应执行环（普通追加没接 `steerTask`，或补授权没接 `authorizeTaskPaths` 端口） |
+| `driver_not_active` | 追加方（`by`）不是该项目的活跃 driver（**跨副本口径**：不是**那条任务所属副本**的活跃 driver —— driver 不是全局通行证） |
+| `invalid_arguments` | `taskId` / `by` 缺失或非法；普通追加的 `instruction` 缺失、空白或超 8000 码点；补授权的 `allowedPaths` 为空或路径非法、`reason` 缺失或超 2000 码点；三种操作混用；`by` 含空白或控制字符；`instanceId` 给了空串 |
+| `internal_error` | 本进程没有对应执行环（普通追加没接 `steerTask`，或补授权没接 `authorizeTaskPaths` 端口；**跨副本口径**：没接 `steerTaskInInstance` / `extendTaskTimeoutInInstance` ⇒ 结构化拒收，不先受理再 not-found） |
 
 
 ### 2.45 `stratix_mission_halt`（v1.48 新增）
@@ -4952,7 +4965,7 @@ why 撤回不是撤掉也不是叫停：`remove` 一律拒绝已开工相位、`
 |----------|------|------|
 | `stratix_task_assign` | `HudCommand.task.assign` | app 层 `task-service` 出队执行 |
 | `stratix_task_cancel` | `queued` → `HudCommand.task.cancel`；`running` / `awaiting_approval` → app 层注入端口 `TaskService.stopTask` | core 状态机裁决排队取消；受控停止由 app 层执行环裁决（中止那一轮 → 既有 `failed` 收尾） |
-| `stratix_task_steer`（v1.46；v1.50 增补） | 普通追加：`HudCommand.task.steer` → app 层注入端口 `TaskService.steerTask`；补授权：`McpHost.authorizeTaskPaths` → `TaskPathAuthorizationService` | 普通追加中止当前轮 + 接一轮；补授权只增量改交付合同、落审计并在原 worktree 复跑 G2。两者都不新增状态词，见 §2.44 |
+| `stratix_task_steer`（v1.46；v1.50 增补；v1.118 增补跨副本） | 普通追加：`HudCommand.task.steer` → app 层注入端口 `TaskService.steerTask`（**跨副本**：给了 `instanceId` ⇒ 走 `McpHost.steerTaskInInstance` → `TaskService.steerTask(taskId, instruction, by, instanceId)`）；补授权：`McpHost.authorizeTaskPaths` → `TaskPathAuthorizationService`（**跨副本**：入参带 `instanceId` ⇒ 任务与编组相位按那一本副本读、写回只写那一本）；墙钟延长：`TaskService.extendTaskTimeout`（**跨副本**：`McpHost.extendTaskTimeoutInInstance`） | 普通追加中止当前轮 + 接一轮；补授权只增量改交付合同、落审计并在原 worktree 复跑 G2；墙钟延长只延不缩。都不新增状态词。跨副本三路都按**任务归属副本**动手（不切界面、不改当前活跃副本、不把别的副本的任务插进当前 live store），driver 按任务归属副本鉴权，见 §2.44 |
 | `stratix_mission_create` | `HudCommand.mission.create` + `.assign` + `.confirm` | 内部串起，见 §1.2 |
 | `stratix_mission_checkpoint` | `HudCommand.mission.checkpoint` | core 追加一条 append-only 记账（不改相位） |
 | `stratix_mission_confirm` | `HudCommand.mission.confirm` | core 状态机裁决（只认 `pending`）；回读核对是否真的落到 `running` |
@@ -5180,7 +5193,7 @@ worker 只能硬写 ⇒ 交付审计 `write_scope_violation` ⇒ 编组任务连
 |---|---|---|---|
 | ① 提问 | worker | 自己工作区的 `.stratix-scratch/contract-question.json` | 落盘（该目录已被写范围审计豁免、`.gitignore` 忽略、收尾清理） |
 | ② 拾取 | 派单泵（每拍） | 抬成一条**真提问** | 拉取式任务走 `askPullTaskQuestion`（§2.36 的记账路径：持有校验 + `task.question_asked` 事件 + `pipeline.question` + 阻塞的 `stage = needs_copilot`）；派单式任务挂同一形状的 `pipeline`（同一份纯函数 `pipelineAfterQuestion`） |
-| ③ 裁决 + 回传 | 父会话 → 派单泵 | 合同扩域 + 回执 | 父会话用 `stratix_task_steer` 的补授权模式（`allowed_paths` + `reason` + `by`）⇒ `TaskPathAuthorizationService` 改合同 + 复验 G2 + 落授权审计（§2.44）；泵看到写范围已覆盖所请路径 ⇒ 写 `.stratix-scratch/contract-answer.json`（`granted` / `partial`） |
+| ③ 裁决 + 回传 | 父会话 → 派单泵 | 合同扩域 + 回执 | 父会话用 `stratix_task_steer` 的补授权模式（`allowed_paths` + `reason` + `by`）⇒ `TaskPathAuthorizationService` 改合同 + 复验 G2 + 落授权审计（§2.44）；泵看到写范围已覆盖所请路径 ⇒ 写 `.stratix-scratch/contract-answer.json`（`granted` / `partial`）｜**跨副本闭环（@since task_1798725039410_7）**：worker 在 **world 工作区**落盘提问时，那条任务不在界面当前站的那本副本里 ⇒ ① 泵经跨副本任务读口（`readInstanceTasks`）**看得见**那条提问；② 父会话在 sandbox 侧用 `instance_id = world` 补授权（§2.44 跨副本分路）；③ 扩域写回 **world 那本副本**（镜像桶），G2 仍在原 worktree 复跑；④ 泵经跨副本流水线写口（`writeInstanceTaskPipeline`）清位；⑤ **回执按各副本任务自己的登记工作区路由** ⇒ 写回**原 world 工作区**（不是 sandbox 的）。全程**不** `project.enter` / `project.exit`（不切副本） |
 
 **父会话可见面**：`pipeline.stage = needs_copilot` + `pipeline.question` ⇒ 「需要你」投影
 （`stratix_copilot_status` 的 needs_you 段，类别 `task_question`）—— 与 worker 直接调
@@ -5781,6 +5794,7 @@ tool_count 恒等注册表件数（103）、结果面唯一性（result 动词�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.118 | 2027-01-01 | **`stratix_task_steer` 跨副本补授权与回执闭环（§2.44 增补 · 工具面不变）**（task_1798733130055_10 R3 返修 · 续 task_1798725039410_7 / task_1798724469883_4）：入参新增**选填** `instanceId`（任务归属的那本副本）⇒ 三条分路（`instruction` / `allowedPaths` / `timeoutMs`）都能对**那一本副本**里的任务动手。why：跨副本那条任务不在界面当前站的副本里（core 的状态层纪律：一份 store 一次只装一本副本的实体 ⇒ 别本副本的任务只在 app 层镜像桶里）⇒ 旧 steer 看不见它、补授权报 `task_not_found`；而绕过去的旧路子（切副本 `project.enter`）**曾诱发 P0**（PR#241 / #242 已修快照、活任务与大厅读面）⇒ **禁止再切 UI 副本绕过**。**语义**：① 缺省 ⇒ 旧口径逐字不变（当前活跃副本；零参数老调用零变化）；② 显式 ⇒ 不切界面、不改当前活跃副本、不把别的副本的任务插进当前 live store（写回只写它所属副本的镜像桶）；③ **driver 按任务归属副本鉴权**（sandbox 的 driver 不能操作 world 的任务）；④ 显式副本里查不到那条任务 ⇒ `task_not_found`；⑤ 本进程没接跨副本执行环 ⇒ `internal_error`（结构化拒收，不先受理再 not-found）。**新增三个按副本的落点**：读（`readWorldState(host, instance)` / app 层 `readTaskRowInInstance`）、写（app 层 `writeTaskRowInInstanceView`）、执行环（`McpHost.steerTaskInInstance` / `McpHost.extendTaskTimeoutInInstance`；组合根没接 ⇒ 结构化拒收）。**合同修订回路同步**：派单泵新增跨副本任务读口 / 流水线写口（`readInstanceTasks` / `writeInstanceTaskPipeline`）⇒ worker 在 **world 工作区**落盘提问时，父会话在 sandbox 侧用 `instanceId = world` 补授权，**回执写回原 world 工作区**（`contract-answer.json`，按各副本任务自己的登记工作区路由）。| ✅ **工具面零变更**：tools/list 件数、注册顺序、错误码总表均未动；§2.44 入参只多一个选填键（广播面 camelCase `instanceId`；下划线拼写 `instance_id` 由 §2.0.1 拼写归一层收下）；未新增 HudCommand；未新增错误码（复用 `task_not_found` / `driver_not_active` / `internal_error`）；⚠️ **行为变更一处**：给了 `instanceId` 就能对**别的副本**的任务动手（此前一律 not-found）—— 授权闸与 driver 闸同步改成按**任务归属副本**判；⚠️ **零参数老调用逐字不变**：不传 `instanceId` 仍是「当前活跃副本」旧口径；✅ **不切副本**：全程不 `project.enter` / 不 `project.exit`（界面当前站的副本与活 store 一个字节都不改）；✅ **G2 判据不变**：跨副本补授权仍在**原 worktree** 复跑同一套 `verificationCommands`，`forbiddenPaths` 不变、失败仍 failed。守卫新增 `src/stratix-gateway/mcp/__tests__/cross-instance-steer.test.ts`（10 例：三路 + UI 不变 + driver 归属 + 越权负例 + 结构化拒收）与 `src/stratix-gateway/service/__tests__/cross-instance-contract-question-e2e.test.ts`（4 例：跨副本全链 —— 提问位挂镜像桶 → 扩域写回 world → G2 复验 → **回执落原 world 工作区**（带 sandbox 对照组做差分）；缺省口径不碰跨副本（`task_not_found`）；借显式副本越权补授权别的副本的任务（`task_not_found`）；**G2 原命令复验**（真 git worktree + 真复核器：原 `write_scope_violation` → 跨副本扩域 → **同一 worktree 复跑同一套 `verificationCommands`** → G2 转 passed））；报告见 `reports/weak-model/task_1798733130055_10.md` |
 | v1.117 | 2026-12-30 | **交付合并分支引用缺席窄门（`stratix_delivery_merge` 死因结构化 · tools/list 不变）**（task_1798577558521_1 · mission_1798572043428_48）：合并根里没有 `refs/heads/<branch>`（交付 worktree 是自含 git 仓）时，合并前即拒 —— `illegal_transition` 的 `details` **新增可选键 `error_code=branch_ref_not_in_merge_root`**，死因含搬 ref 指引（合并根 `git fetch '<worktree目录>' <branch>` 后重发；只指引，工具不改任何引用）；git 通用合并失败不带该键 | ✅ 纯增量：`error_code` 键只在窄门死因出现，既有失败 / 成功回执与错误信封形状逐字未变；零新增错误码（复用 illegal_transition）；未动既有工具签名 |
 | v1.116 | 2026-12-30 | **prepWorkspace 环境产物排除 + 派单合同追加键 `workspace.environment_excludes`（§2.2 增注 · tools/list 不变）**（task_1798573079346_1 · mission_1798572022726_45）：双实证背景 —— task_1798569526236_40 按 SPEC 跑 `npm run -s typecheck` 后，sync-dev-fallback 物化 `scripts/repo-split/dev-fallback-manifest.json`、node_modules 软链、gitdir 迁移产物 `.git-local/` 被 `git add -A` 卷进 WIP 提交 ⇒ 越界门拒收整条交付（54+25 例全绿的业务交付被环境噪声连坐）。本批：① **网关 prepWorkspace 相位把已知环境产物模式写进 worktree 共目录 `info/exclude`**（复用凭据预置的写口与落点解析 `resolveGitExcludeFile` / `appendExcludePatterns`；缺省清单代码内置：`node_modules`、`scripts/repo-split/dev-fallback-manifest.json`、`.git-local/`、`.stratix-scratch/`；追加不覆盖、幂等；排除写不进去 ⇒ fail-fast 任务不派出）；② **派单合同新增可选键 `workspace.environment_excludes`**（追加条目 `[{pattern}]`，解析照 `parseTaskCredentialPresets` 范式落 `src/stratix-gateway/mcp/types.ts`：未知键拒收、禁绝对路径 / `..` / `.git` 段 / 反斜杠、上限 32；脚本侧 `--workspace-exclude-path` 透传）；③ **与凭据预置同生命周期挂接**（`withCredentialPresetLifecycle` 的 prepare 相位，缺省清单无条件应用）。生效机制是 git 自己认 exclude ⇒ 产物不进索引与 untracked 枚举，G2 审计触点集合因此不含环境产物 —— **审计尺一字未动**（越界门零放宽，业务路径照旧判罚） | ✅ 工具面零变更（tools/list 不变、零新增错误码）；`stratix_task_assign` 的 workspace 段**新增可选键**，缺省（不给）⇒ 只写内置缺省清单，行为差异仅限「环境产物不再进 WIP 提交」这一目标本身；⚠️ node_modules 缺省模式**不带尾斜杠**（软链形态物化，git 对「软链之后」的路径不展开 —— 尾斜杠目录模式撞不上软链本体）；报告见 `reports/weak-model/task_1798573079346_1.md` |
 | v1.115 | 2026-12-30 | **假红裁决通道 + 派单验收命令词形提示（§2.64 增两入参 · tools/list 不变）**（task_1798569526236_40 · R2 续 task_1798567595020_35）：① **`stratix_delivery_merge` 增 `review_override` + `review_evidence` 两个可选入参（§2.64）** —— 资格门因 `verification_failed` 拒收（实证 task_1798565207495_26：验收命令 `test -n "$(git status --porcelain docs/ reports/)"` 在 worker 按合同提交后恒空 ⇒ 假红）、父会话复核 diff 确认交付完好时强开并回并留痕（回执 `review_override` 键 / 台账 `reviewOverride` 附加键 / mission checkpoint 三处）；只开 verification_failed 形态那一支，快照成形与落盘侧守卫一条不放宽；与 rescue / merge_failed / supersede **互斥**（照 supersede 先例，invalid_arguments 拒收）；不给 ⇒ 行为逐字不变。② **派单验收命令词形提示（warn-and-continue）** —— 验收命令或 brief 含 `git status --porcelain` / `-s` / `--short` 词形 ⇒ stderr 提醒「只看未提交改动、提交后恒空 / 恒真」，不拦派单不改写合同；MCP 侧 `contract-consistency.ts` 与 `scripts/stratix-dispatch.py` 同源（跨语言测试钉死） | ✅ 新增可选参数，缺省行为不变（不给 override ⇒ 既有拒收文案与错误码逐字不动；词形提示零命中零输出）；零新增工具（`tools/list` 不变）、零新增错误码（复用 `invalid_arguments` / `illegal_transition`）、零新增状态词；failed_is_truth 不动（override 并回后任务保持 failed） |

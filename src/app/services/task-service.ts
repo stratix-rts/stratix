@@ -317,7 +317,7 @@ import {
   type MissionLineageProbeResult,
   type MissionSettlementLedgerPort,
 } from '../../core/mission';
-import { filterInstanceScope } from '../../core/project/entity-scope';
+import { filterInstanceScope, scopeOf } from '../../core/project/entity-scope';
 import {
   // 限流留证 step 的标签（core/session 是唯一出处：标签与「这类留证要留多长」是同一份约定）。
   SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL,
@@ -360,6 +360,8 @@ import {
   type TaskQueueReasonResult,
   type WakeTicketRecord,
 } from '../../core/task';
+// 跨副本任务行读口 / 写口的 store 类型（@since task_1798725039410_7）。
+import type { CoreStore } from '../../core/store';
 import type {
   AgentKind,
   BuiltinAgentKind,
@@ -541,6 +543,14 @@ import {
 // run 回执的**持久化形状**（@since task_1797896411455_20 · Agent 兼容 S4）——
 //   类型单向引用（import type ⇒ 运行期无依赖边 ⇒ 不进客户端静态 import 图）；
 //   形状的**唯一出处**在 DAO（落点那侧），任务面只搬运不另立一份。
+// 各副本的实体镜像（@since task_1798725039410_7 · 跨副本 steer / 合同修订回路）——
+//   「活动副本之外的那条任务」在本进程里唯一还记得它的地方（store 一次只装一本副本）。
+//   本模块零 IO（只读 store），不进客户端静态图的危险面。
+import {
+  publishInstanceEntities,
+  readInstanceEntities,
+  readInstanceEntityGroups,
+} from './persistence/instance-loader-mirror';
 import type {
   PersistedTaskRunReceipt,
   TaskRunState as PersistedTaskRunState,
@@ -2949,6 +2959,111 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
   };
 }
 
+/* ------------------------------------------------------------------ *
+ * 跨副本任务行读口 / 写口（@since task_1798725039410_7 · 跨副本 steer）
+ * ------------------------------------------------------------------ *
+ *
+ * why 需要它（SPEC R2 §3/§4）：core 的状态层纪律是「一份 store 一次只装一个副本的实体」——
+ *   `project.enter` / `project.exit` 走整份替换，于是**别的副本的任务**在 live store 里
+ *   就不在了（只留在 app 层的各副本镜像桶里）。跨副本 steer 要对那条任务动手，就必须
+ *   经这两口按副本取数 / 写回；写回**只写它所属副本**（live store 里没有就写镜像桶），
+ *   **绝不**把别的副本的任务插进当前 live store（那会让界面与驾驶面串副本）。
+ *
+ * why 单源：live store 与镜像桶只有这一处合流点 ⇒ 工具层、执行环、派单泵读到的
+ *   「那条任务在哪本副本」是同一份事实（不各读各的、不错位）。
+ */
+
+/**
+ * 跨副本任务行读口（live store + 各副本镜像桶聚合；**live 赢** —— 活动副本零漂移）。
+ *
+ * 供「按任务归属取数」用：合同修订回路要在**不切副本**（不 project.enter）的前提下
+ * 看见 world 工作区那条任务的提问位。
+ */
+export function readInstanceTaskRows(store: CoreStore): readonly CharacterTask[] {
+  const live = store.getState().tasks ?? [];
+  const seen = new Set(live.map((task) => task.id));
+  const extra: CharacterTask[] = [];
+  for (const group of readInstanceEntityGroups(store)) {
+    for (const task of group.entities.tasks) {
+      if (seen.has(task.id)) continue;
+      seen.add(task.id);
+      extra.push(task);
+    }
+  }
+  return [...live, ...extra];
+}
+
+/**
+ * 某副本里的那一条任务行（live store 命中优先；否则该副本的镜像桶）。
+ *
+ * why 命中要带副本归属判据：live store 可能同时装着多本副本的任务（运行期写落到别的副本
+ *   时按 id 合并保留）⇒ 只按 id 命中会把**别本副本**的同号行当成目标（id 全局唯一 ⇒
+ *   实际不会同号，但归属判据仍是「那一本副本的那条任务」的完整表述）。
+ */
+export function readTaskRowInInstance(
+  store: CoreStore,
+  instanceId: ProjectInstanceId,
+  taskId: string,
+): CharacterTask | null {
+  const target = scopeOf(instanceId);
+  const live = store.getState().tasks?.find(
+    (task) => task.id === taskId && scopeOf(task.instanceId) === target,
+  );
+  if (live !== undefined) return live;
+  const bucket = readInstanceEntities(store, target);
+  return bucket.tasks.find((task) => task.id === taskId) ?? null;
+}
+
+/**
+ * 那条任务归属哪本副本（live store 里没有时从各副本镜像桶里找；哪儿都没有 ⇒ null）。
+ *
+ * 供「按任务归属取数」用：合同修订回路与墙钟续期都要先认出**这条任务属于哪本副本**。
+ */
+export function ownerInstanceOfTaskRow(
+  store: CoreStore,
+  taskId: string,
+): ProjectInstanceId | null {
+  for (const group of readInstanceEntityGroups(store)) {
+    if (group.entities.tasks.some((task) => task.id === taskId)) return group.instanceId;
+  }
+  return null;
+}
+
+/**
+ * 跨副本任务行写口：live store 里有 ⇒ `setState` 原地写回；没有 ⇒ 写它所属副本的镜像桶。
+ *
+ * why 镜像桶那一支**不碰 live store**：那是「当前副本之外的实体」的唯一去处；
+ *   把它插进 live store 会让界面看到别的副本的任务（副本隔离被打破）。
+ * why 写完不动 `activeInstanceId`：它是进程级事实（界面当前站在哪本副本），
+ *   跨副本动作不改它（SPEC §4）。
+ */
+export function writeTaskRowInInstanceView(
+  store: CoreStore,
+  taskId: string,
+  update: (task: CharacterTask) => CharacterTask,
+): CharacterTask | null {
+  const live = store.getState().tasks?.find((task) => task.id === taskId) ?? null;
+  if (live !== null) {
+    const updated = update(live);
+    const next = store.setState((current) => ({
+      ...current,
+      tasks: current.tasks?.map((task) => (task.id === taskId ? updated : task)),
+    }));
+    return next.tasks?.find((task) => task.id === taskId) ?? null;
+  }
+  for (const group of readInstanceEntityGroups(store)) {
+    const target = group.entities.tasks.find((task) => task.id === taskId);
+    if (target === undefined) continue;
+    const updated = update(target);
+    publishInstanceEntities(store, group.instanceId, {
+      ...group.entities,
+      tasks: group.entities.tasks.map((task) => (task.id === taskId ? updated : task)),
+    });
+    return updated;
+  }
+  return null;
+}
+
 /**
  * 拉取式任务快照的附加字段（SAC A1）：来源 / 优先级 / 标签 / 认领记录 / 流水线阶段，
  * （workspace 已挪出去：push / pull 都在 taskEventToRecord 里搬运，见上）。
@@ -4531,8 +4646,16 @@ export interface TaskService {
   /**
    * 运行中追加一条指令（steer，mission_1796770596115_10 S2）：中止当前轮，有会话 id 就同会话续一轮，
    * 没有就重发原合同并带上追加指令；状态全程保持 running。只认 running 且本进程有执行现场的任务。
+   *
+   * 跨副本（@since task_1798725039410_7）：给了 `instanceId` ⇒ 按**那一本副本**取那条任务
+   *   （不切副本、不改界面当前站的那本）；不传 ⇒ 旧口径（live store）。
    */
-  steerTask(taskId: string, instruction: string, by: string): Promise<TaskSteerOutcome>;
+  steerTask(
+    taskId: string,
+    instruction: string,
+    by: string,
+    instanceId?: ProjectInstanceId,
+  ): Promise<TaskSteerOutcome>;
   /**
    * 运行中延长合同墙钟（steer 延时模式，@since task_1797841281754_3）：把任务的有效硬超时
    * 从当前期限起再加 `timeoutMs`（**只延不缩**——收的是增量，合同期限只会更晚），全程保持 running。
@@ -4544,7 +4667,8 @@ export interface TaskService {
     timeoutMs: number,
     reason: string,
     by: string,
-    auditNote?: TaskTimeoutExtendAuditNote
+    auditNote?: TaskTimeoutExtendAuditNote,
+    instanceId?: ProjectInstanceId,
   ): Promise<TaskTimeoutExtendOutcome>;
   /**
    * 补授权受理联动墙钟续期（@since task_1798167182871_1 · mission_1798081877280_37 R1）：
@@ -5821,8 +5945,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   没有 startedAt（还没开工）/ 无硬超时（0 / 负数 / 非有限 ⇒ Infinity）⇒ undefined
    *   （调用方不传 ⇒ 传输层回退「spawn 时刻 + timeoutMs」，既有口径逐字不变）。
    */
-  const absoluteDeadlineAt = (taskId: string): number | undefined => {
-    const live = coreTaskById(taskId);
+  const absoluteDeadlineAt = (
+    taskId: string,
+    instanceId?: ProjectInstanceId,
+  ): number | undefined => {
+    // 跨副本（@since task_1798725039410_7）：那条任务不在 live store 里时按副本取它的锚点
+    //   （否则跨副本延墙钟会因「算不出到期时刻」被拒成 no-deadline —— 假拒）。
+    const live =
+      instanceId === undefined ? coreTaskById(taskId) : coreTaskByIdInInstance(taskId, instanceId);
     if (!live || typeof live.startedAt !== 'number') return undefined;
     const deadline = effectiveDeadlineMs(live);
     if (!Number.isFinite(deadline)) return undefined;
@@ -7563,6 +7693,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * **按副本**取那条任务（@since task_1798725039410_7 · 跨副本 steer）。
+   *
+   * why 需要它：live store 一次只装一本副本的实体 ⇒ 别的副本的任务在 live 里就没有了
+   *   （只在 app 层镜像桶里）。跨副本 steer 要对那条任务动手 ⇒ 先按副本把它找出来。
+   * 缺省（不传 instanceId）⇒ 走 live store（既有口径逐字不变）。
+   */
+  const coreTaskByIdInInstance = (
+    taskId: string,
+    instanceId: ProjectInstanceId,
+  ): CharacterTask | null => {
+    const target = scopeOf(instanceId);
+    const task = readTaskRowInInstance(manager.store, target, taskId);
+    if (task === null) return null;
+    // 归属判据：那一本副本里的那一条（id 全局唯一，但归属仍是判据的一部分）。
+    return scopeOf(task.instanceId) === target ? task : null;
+  };
+
+  /**
    * 运行中产出快照落库（@since task_1797489309069_9，SPEC D2「运行中 output 实时可见」）。
    *
    * what：任务运行期间把「截至此刻的累计产出」写进持久层（status 仍 'running'）——
@@ -8913,14 +9061,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
   // ---- 显式结局（SAC B04）：只对调用方持有的在办 pull 任务生效；裁决是纯函数（core/task/worker-result.ts）----
 
-  /** 把下一份 pipeline 落到任务上（相位不动；manager 没有改 pipeline 的入口，这里经它的 store 写）。 */
-  const patchPullTaskPipeline = (taskId: string, pipeline: TaskPipeline): CharacterTask | null => {
-    const next = manager.store.setState((state) => ({
-      ...state,
-      tasks: state.tasks ? state.tasks.map((task) => (task.id === taskId ? { ...task, pipeline } : task)) : state.tasks,
-    }));
-    return next.tasks?.find((task) => task.id === taskId) ?? null;
-  };
+  /**
+   * 把下一份 pipeline 落到任务上（相位不动；manager 没有改 pipeline 的入口，这里经它的 store 写）。
+   *
+   * 跨副本（@since task_1798725039410_7）：任务不在 live store 里（活动副本没装它）⇒
+   *   写它**所属副本的镜像桶**（live store 那一支的写面逐字不变）。
+   *   why 不能只写 live：那样跨副本的任务的提问位永远清不掉 / 挂不上
+   *   （合同修订回路与「回答即清位」两处都靠 pipeline 上的提问位当判据）。
+   */
+  const patchPullTaskPipeline = (taskId: string, pipeline: TaskPipeline): CharacterTask | null =>
+    writeTaskRowInInstanceView(manager.store, taskId, (task) => ({ ...task, pipeline }));
 
   /**
    * 解析结局调用的身份（与认领同一把尺）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效；
@@ -14041,8 +14191,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 运行中追加一条指令（steer，mission_1796770596115_10 S2）。
    * 口径与 stopTask 对称：先查受理表（already-steering / stopping），再查相位，再要本进程的执行现场；
    * 受理 = 写审计 + 记受理表 + abort 当前轮；续轮由当前轮的 error{aborted} 分支接手（runSteerRound）。
+   *
+   * 跨副本（@since task_1798725039410_7）：给了 `instanceId` ⇒ 按**那一本副本**取那条任务
+   *   （live store 一次只装一本副本 ⇒ 别的副本的任务不在 live 里）；执行现场（activeRuns）
+   *   是进程级的 ⇒ 任务在跑就能追加，resume / restart 判定与只延不缩等语义逐字不变。
    */
-  const steerTask = async (taskId: string, rawInstruction: string, rawBy: string): Promise<TaskSteerOutcome> => {
+  const steerTask = async (
+    taskId: string,
+    rawInstruction: string,
+    rawBy: string,
+    instanceId?: ProjectInstanceId,
+  ): Promise<TaskSteerOutcome> => {
     const instruction = rawInstruction.trim();
     const by = rawBy.trim() || 'unknown';
     if (instruction.length === 0 || instruction.length > MAX_TASK_STEER_INSTRUCTION_LEN) {
@@ -14053,7 +14212,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         message: `追加指令不能为空，且不能超过 ${MAX_TASK_STEER_INSTRUCTION_LEN} 个字符`,
       };
     }
-    const task = coreTaskById(taskId);
+    const task =
+      instanceId === undefined
+        ? coreTaskById(taskId)
+        : coreTaskByIdInInstance(taskId, scopeOf(instanceId));
     if (!task) {
       return { ok: false, code: 'not-found', status: null, message: `任务「${taskId}」不存在` };
     }
@@ -14161,13 +14323,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   6. **在飞轮次生效**：`activeRuns` 命中且 taskId 相符时调登记进来的 `extendDeadlineAt`
    *      —— runtime 拒收（已触发 / 未武装）只记日志，**不判失败**：合同已经改了，
    *      下一轮 spawn 自会按新期限武装；在飞计时器若已到点，杀是它应得的裁决。
+   *
+   * 跨副本（@since task_1798725039410_7）：给了 `instanceId` ⇒ 按那一本副本取任务与锚点，
+   *   合同写回**它所属副本**（不在 live store 里就写镜像桶）；「只延不缩」的口径不变
+   *   （收的是增量 ⇒ new 必然晚于 old）。
    */
   const extendTaskTimeout = async (
     taskId: string,
     rawTimeoutMs: number,
     rawReason: string,
     rawBy: string,
-    auditNote?: TaskTimeoutExtendAuditNote
+    auditNote?: TaskTimeoutExtendAuditNote,
+    instanceId?: ProjectInstanceId,
   ): Promise<TaskTimeoutExtendOutcome> => {
     const reason = rawReason.trim();
     const by = rawBy.trim() || 'unknown';
@@ -14188,7 +14355,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           `理由 trim 后须为 1..${MAX_TASK_TIMEOUT_REASON_LEN} 个码点`,
       };
     }
-    const task = coreTaskById(taskId);
+    const task =
+      instanceId === undefined
+        ? coreTaskById(taskId)
+        : coreTaskByIdInInstance(taskId, scopeOf(instanceId));
     if (!task) {
       return { ok: false, code: 'not-found', status: null, message: `任务「${taskId}」不存在` };
     }
@@ -14200,7 +14370,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         message: `任务「${taskId}」当前是 ${task.status} 相位，只有运行中的任务能延长墙钟`,
       };
     }
-    const oldDeadlineAt = absoluteDeadlineAt(taskId);
+    const oldDeadlineAt = absoluteDeadlineAt(taskId, instanceId);
     if (oldDeadlineAt === undefined) {
       return {
         ok: false,
@@ -14215,12 +14385,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       ...task,
       timeoutMs: (task.timeoutMs ?? defaultTimeoutMs) + rawTimeoutMs,
     };
-    manager.store.setState((state) => ({
-      ...state,
-      tasks: state.tasks
-        ? state.tasks.map((candidate) => (candidate.id === taskId ? updated : candidate))
-        : state.tasks,
-    }));
+    // 合同写回**那条任务所在的那本副本**（跨副本时不在 live store 里 ⇒ 写它的镜像桶；
+    //   绝不把别的副本的任务插进当前 live store）。
+    writeTaskRowInInstanceView(manager.store, taskId, () => updated);
     persist(taskEventToRecord(updated));
     recorder.step(task.id, '已延长墙钟', `+${rawTimeoutMs}ms → ${new Date(newDeadlineAt).toISOString()}`);
     if (deps.onTaskTimeoutExtend) {
@@ -14307,7 +14474,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     rawBy: string,
   ): Promise<TaskTimeoutRenewalOutcome> => {
     const by = rawBy.trim() || 'unknown';
-    const task = coreTaskById(taskId);
+    // 跨副本（@since task_1798725039410_7）：那条任务不在 live store 里（活动副本没装它）⇒
+    //   按它归属的副本取（镜像桶）；墙钟锚点与合同写回都在那一本副本上。
+    const liveTask = coreTaskById(taskId);
+    const ownerInstance = liveTask === null ? ownerInstanceOfTaskRow(manager.store, taskId) : null;
+    const task =
+      liveTask ?? (ownerInstance === null ? null : readTaskRowInInstance(manager.store, ownerInstance, taskId));
     if (!task) {
       return {
         ok: false,
@@ -14326,7 +14498,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         message: `任务「${taskId}」当前是 ${task.status} 相位，只有运行中的任务能续期墙钟`,
       };
     }
-    const oldDeadlineAt = absoluteDeadlineAt(taskId);
+    const oldDeadlineAt = absoluteDeadlineAt(taskId, ownerInstance ?? undefined);
     if (oldDeadlineAt === undefined) {
       return {
         ok: false,
@@ -14343,7 +14515,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const elapsedMs = typeof task.startedAt === 'number' ? Math.max(0, at - task.startedAt) : 0;
     const requestedMs = Math.max(budgetMs, elapsedMs);
     const appliedMs = Math.min(requestedMs, MAX_TASK_TIMEOUT_EXTENSION_MS);
-    const outcome = await extendTaskTimeout(taskId, appliedMs, rawReason, by);
+    const outcome = await extendTaskTimeout(
+      taskId,
+      appliedMs,
+      rawReason,
+      by,
+      undefined,
+      ownerInstance ?? undefined,
+    );
     if (!outcome.ok) {
       return {
         ok: false,

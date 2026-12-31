@@ -3360,6 +3360,16 @@ describe('stratix_task_steer：invalid_arguments 一次性带全参数契约（m
     return taskSteerTool.argumentContract;
   };
 
+  /**
+   * 本工具这一层只收的键 = **广播 schema 的 properties**（与门禁层同源）。
+   *
+   * why 不抄一份清单进断言（task_1798733130055_10 R3 红②的成因）：门禁层
+   *   `validation.ts` 就是 `Object.keys(properties).join(' / ')` 列的 ⇒ 断言里再抄一份
+   *   就是**第二份真相**，schema 加了参数（instance_id）而清单没跟上 ⇒ 红，
+   *   而那条红跟功能无关（hint 本身是对的）。这里从 schema 推 ⇒ 漂移不可能发生。
+   */
+  const knownKeysOf = () => Object.keys(taskSteerTool.inputSchema.properties ?? {});
+
   it('场景一：字段名写错（message ≠ instruction）→ 未知字段 hint + 全量契约同发', () => {
     expect(() => assertToolInputMatchesSchema(taskSteerTool, { task_id: 't1', message: '改口径' }))
       .toThrow(McpToolError);
@@ -3372,9 +3382,20 @@ describe('stratix_task_steer：invalid_arguments 一次性带全参数契约（m
       expect(err.message).toBe('参数 message 不是已知字段');
       // 逐字断言：首因（这一层只收哪些键）在前、契约全文在后 —— 同一条 hint 里不用二次请求。
       expect(err.hint).toBe(
-        `本工具这一层只接受这些参数：task_id / instruction / allowed_paths / reason / by / timeout_ms；`
+        `本工具这一层只接受这些参数：${knownKeysOf().join(' / ')}；`
         + `键名按 tools/list 广播的 schema 写（驼峰口径；对应的下划线拼写会被归一接受，不在这一层的就是未知字段）；${contractOf()}`,
       );
+      // 键清单本身仍要钉住（不然「从 schema 推」会把断言变成同义反复）：
+      //   清单是**契约面**（tools/list 广播什么键），增删参数要显式改这里。
+      expect(knownKeysOf()).toEqual([
+        'task_id',
+        'instruction',
+        'allowed_paths',
+        'reason',
+        'by',
+        'timeout_ms',
+        'instance_id',
+      ]);
       // 契约里必须同时说清必填与互斥 —— 三轮试错的另两问都在第一发答完。
       expect(contractOf()).toContain('必填 taskId、by');
       expect(contractOf()).toContain('不可同时给出');

@@ -138,7 +138,10 @@ import {
   createStoreMissionsProvider,
   type InstanceRegistry,
 } from '../../app/services/persistence/instance-loader';
-import { readInstanceEntityGroups } from '../../app/services/persistence/instance-loader-mirror';
+import {
+  ensureInstanceMirror,
+  readInstanceEntityGroups,
+} from '../../app/services/persistence/instance-loader-mirror';
 import {
   createSqliteInstanceDataSource,
   nodePathExists,
@@ -190,10 +193,13 @@ import { createNodeTaskResultService } from '../../app/services/task-result-node
 //   外链账本里的 PR URL 折进 get/wait 的已投影信封 —— 组合根接线，账本没挂 = 恒等装饰。
 import { decorateTaskResultServiceWithLinks } from '../mcp/tools/task-links';
 import { runTaskRetry } from '../../app/services/task-retry';
-import type {
-  TaskSteerAuditEntry,
-  TaskTimeoutExtendAuditEntry,
-  TaskTransportFactory,
+import {
+  readInstanceTaskRows,
+  taskEventToRecord,
+  writeTaskRowInInstanceView,
+  type TaskSteerAuditEntry,
+  type TaskTimeoutExtendAuditEntry,
+  type TaskTransportFactory,
 } from '../../app/services/task-service';
 import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
 import { onWorldEvent } from '../../core/bus';
@@ -217,6 +223,7 @@ import {
   type CharacterTask,
   type CharacterView,
   type ProjectInstanceId,
+  type TaskPipeline,
   type WorldState,
 } from '../../core/types';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
@@ -967,6 +974,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   //   ⇒ 大厅有卡、`project.enter(DEFAULT_INSTANCE_ID)` 能进、旧数据（instance_id IS NULL 的行）
   //   按 COALESCE 口径落它名下（design §2.4 R1-04 / §7.1 M1-07 行）。
   const store = options.store ?? worldStore;
+  // 各副本的实体镜像（@since task_1798725039410_7 · 跨副本 steer / 合同修订回路）：
+  //   组合根先装上（幂等）—— 装载那一拍的 publish 与跨副本写回都要这张表在，
+  //   否则「非活动副本的那条任务」在进程里无处可取（跨副本动作只能结构化拒收）。
+  ensureInstanceMirror(store);
   const instanceRegistry =
     options.instanceRegistry ??
     createInstanceRegistryWithDefaultSandbox({
@@ -1329,6 +1340,36 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // 执行环：给出即在本进程跑（直接 spawn CLI，不经渲染进程 / IPC）。
     // transport 工厂缺省 = cli-transport 的 node-process 工厂（真实 CLI）；
     // 给了 createTransport 就用它（e2e 剧本注入 fake adapter，见 ServiceBootOptions）。
+    // 调度泵的跨副本读口 / 写口（@since task_1798725039410_7 · 合同修订回路的跨副本闭环）：
+    //   泵要能看见「不在活动副本里」的那条任务（world 工作区里的提问），并把 pipeline
+    //   （提问位 / 清位）写回**它所属副本** —— 全程不切副本、不用 project.enter。
+    // why 只在有数据目录时给：没数据目录泵本来就不起（没有 leader 租约文件可落），
+    //   给设置反而会多一条「接了泵却没给数据目录」的告警（既有行为逐字不变）。
+    ...(options.dataDir
+      ? {
+          dispatchPump: {
+            dataDir: options.dataDir,
+            readInstanceTasks: () => readInstanceTaskRows(store),
+            writeInstanceTaskPipeline: (taskId: string, pipeline: TaskPipeline) => {
+              const updated = writeTaskRowInInstanceView(store, taskId, (task) => ({
+                ...task,
+                pipeline,
+              }));
+              if (updated === null) return;
+              // 落库与既有 live 路径同源（同一份任务快照搬运）—— 不落库则重启后提问位丢失。
+              try {
+                storageForService?.persistTask(taskEventToRecord(updated));
+              } catch (error) {
+                logger(
+                  `[boot] 跨副本提问位落库失败（任务=${taskId}）：${
+                    error instanceof Error ? error.message : String(error)
+                  }`,
+                );
+              }
+            },
+          },
+        }
+      : {}),
     taskExecution: {
       // 独占会话回执的旁路观测（@since task_1798397883456_16）：只在**缺省工厂**路上才传 ——
       //   注入了 createTransport（e2e 剧本的 fake）时观测口不生效（工厂是调用方的，不包装）。

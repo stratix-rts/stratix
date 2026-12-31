@@ -97,6 +97,7 @@ import { worldStore } from '../core/store';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
 import {
   DEFAULT_INSTANCE_ID,
+  type ProjectInstanceId,
   type ProjectInstanceView,
 } from '../core/types';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
@@ -1086,6 +1087,27 @@ export async function startGatewayService(
         service.taskService!.extendTaskTimeout(taskId, timeoutMs, reason, by)
     : undefined;
   /**
+   * **跨副本**追加指令口（@since task_1798725039410_7 · SPEC R2 §2/§7）——
+   * `stratix_task_steer` 给了 `instance_id` 时的那一条数据面。
+   *
+   * why 单独一个口（而不是给上面那个加第四个参数）：执行环按 **live store** 取任务 ——
+   *   而 live store 一次只装一本副本的实体 ⇒ 别的副本的任务在里面不在（只在 app 层镜像桶里）。
+   *   跨副本要按那一本副本取任务；执行现场（activeRuns）是进程级的 ⇒ 任务在跑就能追加。
+   *   没接执行环 ⇒ 不挂这个键 ⇒ 工具结构化拒收（internal_error，写清缺口），绝不假受理。
+   */
+  const steerTaskInInstance = service.taskService
+    ? (taskId: string, instruction: string, by: string, instanceId: ProjectInstanceId) =>
+        service.taskService!.steerTask(taskId, instruction, by, instanceId)
+    : undefined;
+  /**
+   * **跨副本**延长墙钟口（@since task_1798725039410_7）—— 同上（墙钟锚点也在那一本副本的任务行上）。
+   * 只延不缩的口径不变（收的是增量）。
+   */
+  const extendTaskTimeoutInInstance = service.taskService
+    ? (taskId: string, timeoutMs: number, reason: string, by: string, instanceId: ProjectInstanceId) =>
+        service.taskService!.extendTaskTimeout(taskId, timeoutMs, reason, by, undefined, instanceId)
+    : undefined;
+  /**
    * steer 投递结局读口（task_1797364262794_1）—— `stratix_task_steer` 受理回执
    * `deliveryOutcome` 字段的数据面：delivered（续轮投递 CLI 真接了）/ queued（busy 被拒、
    * 进有界重投等待队列）/ bounced（窗口耗尽、指令退回受理表）。
@@ -1510,6 +1532,11 @@ export async function startGatewayService(
   //   CoreMcpHostOptions（context.ts 不在本单合同内）—— McpHost 可选键展开等价（缺省宿主不挂这个键
   //   ⇒ 工具层如实报「判不了」且不阻断的口径不变）。
   ...{ deliveryHeadTip },
+  // 跨副本追加指令口 / 跨副本延墙钟口（@since task_1798725039410_7 · SPEC R2）：走展开注而不是
+  //   CoreMcpHostOptions（context.ts 不在本单合同内）—— McpHost 可选键展开等价（缺省宿主不挂
+  //   这两个键 ⇒ 工具层如实报「本进程没有跨副本执行环」，不假装受理）。
+  ...(steerTaskInInstance ? { steerTaskInInstance } : {}),
+  ...(extendTaskTimeoutInInstance ? { extendTaskTimeoutInInstance } : {}),
   ...runReceiptPorts };
   const processTree = createProcessTree({
     dataDir,
@@ -1636,6 +1663,10 @@ export async function startGatewayService(
   // 登记头 ↔ 分支 tip 一致性只读探针（@since task_1798616313701_50）：副驾端点与公共端点**同一把尺子**
   //   （同一个探针实例，dry_run 预检与真合并同尺）。
   ...{ deliveryHeadTip },
+  // 跨副本追加指令口 / 跨副本延墙钟口（@since task_1798725039410_7 · SPEC R2）：与公共端点
+  //   同一个实例（同一把尺子）—— 走展开注（context.ts 不在本单合同内）。
+  ...(steerTaskInInstance ? { steerTaskInInstance } : {}),
+  ...(extendTaskTimeoutInInstance ? { extendTaskTimeoutInInstance } : {}),
   }), ...runReceiptPorts };
   // /mcp 端点鉴权（A34，可选 Bearer token）：显式入参优先，环境变量 STRATIX_MCP_TOKEN 后备
   //   （systemd 凭据导入的环境同样生效 —— 凭据只走环境，不落配置文件明文）。
