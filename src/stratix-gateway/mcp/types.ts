@@ -1575,6 +1575,39 @@ export interface McpHost {
    * 工具回执 `deliveryOutcome` 如实 null（可空字段本来就允许 —— 绝不造默认值假装投过）。
    */
   readonly steerDeliveryOutcome?: (taskId: string) => Promise<SteerDeliveryOutcome | null>;
+  /**
+   * **跨副本**运行中追加指令口（@since task_1798725039410_7 · SPEC R2 §2/§7）——
+   * `stratix_task_steer` 给了 `instance_id` 时的那一条数据面。
+   *
+   * why 单独给一个口（而不是给 `steerTask` 加第四个参数）：`steerTask` 的权威实现挂在
+   *   app 层执行环上，它按 **live store** 取任务 —— 而 live store 一次只装一本副本的实体
+   *   ⇒ 别的副本的任务在里面根本不在（只在 app 层各副本镜像桶里）。跨副本要按那一本副本
+   *   取任务、执行现场（activeRuns）却仍是进程级的 ⇒ 这一支必须显式带副本。
+   *
+   * 权威实现 = app/services/task-service.ts 的 `TaskService.steerTask`（带 `instanceId`）。
+   * 缺省 = 本进程没有接跨副本执行环 ⇒ 工具**结构化拒收**（internal_error，写清缺口），
+   *   绝不「先受理再 not-found」。
+   */
+  readonly steerTaskInInstance?: (
+    taskId: string,
+    instruction: string,
+    by: string,
+    instanceId: ProjectInstanceId,
+  ) => Promise<TaskSteerOutcome>;
+  /**
+   * **跨副本**运行中延长墙钟口（@since task_1798725039410_7 · SPEC R2 §2/§7）——
+   * `stratix_task_steer` 给了 `instance_id` 且走 `timeout_ms` 分支时的那一条数据面。
+   *
+   * why 单独给一个口：同 {@link McpHost.steerTaskInInstance}（live store 取不到别的副本的任务；
+   *   墙钟锚点 `startedAt` 也在那一本副本的任务行上）。只延不缩的口径不变。
+   */
+  readonly extendTaskTimeoutInInstance?: (
+    taskId: string,
+    timeoutMs: number,
+    reason: string,
+    by: string,
+    instanceId: ProjectInstanceId,
+  ) => Promise<TaskTimeoutExtendOutcome>;
   /** G2 写范围补授权与同一工作区复验口；权威实现见 service/task-path-authorization.ts。 */
   readonly authorizeTaskPaths?: (
     input: TaskPathAuthorizationInput,

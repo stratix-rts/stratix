@@ -186,6 +186,8 @@ import {
   MAX_TASK_TIMEOUT_EXTENSION_MS,
   type SteerDeliveryOutcome,
   type TaskRateLimitSnapshot,
+  type TaskSteerOutcome,
+  type TaskTimeoutExtendOutcome,
 } from '../../../app/services/task-service';
 import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
 import {
@@ -5749,8 +5751,9 @@ const STEER_ARGUMENT_CONTRACT =
   '补授权 = allowed_paths（非空 repo-relative 路径数组，禁绝对路径、..、反斜杠、.git）+ reason（1..2000 码点，写进授权审计）。' +
   `墙钟延长 = timeout_ms（1..${MAX_TASK_TIMEOUT_EXTENSION_MS} 的整数毫秒，只延不缩）+ reason（1..2000 码点，写进授权审计）。` +
   'by = 追加者标识，不含空白与控制字符，最长 100 字（如 external:mcp）。' +
-  'instance_id 选填（@since task_1798724469883_4）：非空字符串，指定**任务归属的副本**（跨副本 steer）；' +
-  '缺省沿用旧口径（当前活跃副本，零参数老调用零变化）；给了却查不到该副本里的那条任务 ⇒ task_not_found。';
+  'instance_id 选填（@since task_1798725039410_7）：非空字符串，指定**任务归属的副本**（跨副本 steer）；' +
+  '缺省沿用旧口径（当前活跃副本，零参数老调用零变化）；给了却查不到该副本里的那条任务 ⇒ task_not_found；' +
+  '本进程没接跨副本执行环 ⇒ internal_error（结构化拒收，不先受理再 not-found）。';
 
 export const taskSteerTool: ToolSpec = {
   name: 'stratix_task_steer',
@@ -5771,8 +5774,9 @@ export const taskSteerTool: ToolSpec = {
     '追加指令最长 8000 码点；补授权理由最长 2000 码点；同一时刻只受理一条普通追加指令。',
     '自循环任务不接普通追加；任务已受理停止时也不接（task_not_steerable）。',
     '归属：两种操作都需要当前副本的活跃 driver 身份（driver_not_active）与副本归属（不在当前副本按 task_not_found 拒）。',
-    '跨副本（@since task_1798724469883_4）：给 instance_id 就对**那一本副本**里的任务动手 —— 不切界面、不改当前活跃副本；' +
+    '跨副本（@since task_1798725039410_7）：给 instance_id 就对**那一本副本**里的任务动手 —— 不切界面、不改当前活跃副本；' +
       'driver 按**任务归属副本**鉴权（sandbox 的 driver 不能操作 world 的任务）；查不到那条任务按 task_not_found 拒。' +
+      '三条分路（instruction / allowed_paths / timeout_ms）都按那一本副本动手；底层取不到 ⇒ 结构化拒收，不先受理再 not_found。' +
       '缺省不传 instance_id ⇒ 沿用旧口径（当前活跃副本），零参数老调用逐字不变。',
     '错误：task_not_found / task_not_steerable / driver_not_active / invalid_arguments / internal_error（本进程没有对应执行环 / 没有按副本取数的读面）。',
   ].join('\n'),
@@ -5814,7 +5818,7 @@ export const taskSteerTool: ToolSpec = {
         type: 'string',
         minLength: 1,
         description:
-          '任务归属的副本 id（@since task_1798724469883_4 · 跨副本 steer）：给了就对那一本副本里的任务动手' +
+          '任务归属的副本 id（@since task_1798725039410_7 · 跨副本 steer）：给了就对那一本副本里的任务动手' +
           '（不切界面、不改当前活跃副本）；缺省沿用旧口径（当前活跃副本）。driver 按**任务归属副本**鉴权。',
       },
     },
@@ -5884,8 +5888,23 @@ export const taskSteerTool: ToolSpec = {
       });
     }
 
-    // ① 存在性是**查**出来的：不在状态里就是 not-found。
-    const state = host.getWorldState();
+    // ① 副本口径（@since task_1798725039410_7 · 跨副本 steer）：
+    //   缺省 = 旧口径（**当前活跃副本**；零参数老调用逐字不变 —— 不随 R3 的「驾驶面读数缺省沙盒」
+    //   一起改：那是读面缺省，这是写动作的归属，SPEC §1 明确要求沿用 activeInstance）；
+    //   显式 instance_id = 对**那一本副本**里的任务动手（不切界面、不改 activeInstanceId）。
+    const instanceGiven = args.instance_id !== undefined && args.instance_id !== null;
+    const requestedInstance = optionalString(args, 'instance_id');
+    if (instanceGiven && requestedInstance === undefined) {
+      throw new McpToolError('invalid_arguments', 'instance_id 不能是空字符串', {
+        hint: STEER_ARGUMENT_CONTRACT,
+      });
+    }
+    const explicitInstance = requestedInstance === undefined ? null : scopeOf(requestedInstance);
+
+    // ② 存在性是**查**出来的：不在状态里就是 not-found。
+    //   跨副本时按那一本副本的读面查（readWorldState ⇒ 活动副本给 live store、其它副本给镜像桶）。
+    const state =
+      explicitInstance === null ? host.getWorldState() : readWorldState(host, explicitInstance);
     const before = (state.tasks ?? []).find((task) => task.id === taskId);
     if (!before) {
       throw new McpToolError('task_not_found', `任务「${taskId}」不存在`, {
@@ -5893,18 +5912,32 @@ export const taskSteerTool: ToolSpec = {
       });
     }
 
-    // ② 副本归属：只追加**当前副本**的任务（其它副本的活儿归别的项目管）。
+    // ③ 副本归属：只追加**请求的那本副本**里的任务（其它副本的活儿归别的项目管）。
     const taskInstance = scopeOf(before.instanceId);
-    const activeInstance = scopeOf(state.activeInstanceId);
-    if (taskInstance !== activeInstance) {
-      throw new McpToolError(
-        'task_not_found',
-        `任务「${taskId}」不在当前副本（${activeInstance}）里`,
-        { hint: `该任务属于副本 ${taskInstance}；切到那个副本再追加，或用 stratix_world_snapshot 确认任务 id` },
-      );
+    if (explicitInstance !== null) {
+      // 显式副本：那条任务必须**属于**那一本副本（借显式副本越权查别本副本的任务 ⇒ task_not_found）。
+      if (taskInstance !== explicitInstance) {
+        throw new McpToolError(
+          'task_not_found',
+          `任务「${taskId}」不在副本（${explicitInstance}）里`,
+          { hint: `该任务属于副本 ${taskInstance}；instance_id 要给**任务归属的那本副本**` },
+        );
+      }
+    } else {
+      // 缺省：旧口径逐字不变（只追加当前活跃副本的任务）。
+      const activeInstance = scopeOf(state.activeInstanceId);
+      if (taskInstance !== activeInstance) {
+        throw new McpToolError(
+          'task_not_found',
+          `任务「${taskId}」不在当前副本（${activeInstance}）里`,
+          { hint: `该任务属于副本 ${taskInstance}；切到那个副本再追加，或用 stratix_world_snapshot 确认任务 id` },
+        );
+      }
     }
 
-    // ③ driver 归属：追加是编排动作 ⇒ 必须由该项目的**活跃 driver** 发起。
+    // ④ driver 归属：追加是编排动作 ⇒ 必须由该项目的**活跃 driver** 发起。
+    //   鉴权按**任务归属副本**（跨副本时 = 显式 instance_id 那本）：driver 不是全局通行证 ——
+    //   sandbox 的 driver 不能操作 world 的任务（SPEC §1）。
     const driverRejection = host.drivers?.authorize(taskInstance, driver);
     if (driverRejection) {
       throw new McpToolError('driver_not_active', driverRejection, {
@@ -5913,15 +5946,38 @@ export const taskSteerTool: ToolSpec = {
       });
     }
 
-    // ④ 补授权 / 墙钟延长 / 普通 steer 三路分派：前两者不杀进程 —— 补授权只更新合同并复验 G2，
+    // ⑤ 补授权 / 墙钟延长 / 普通 steer 三路分派：前两者不杀进程 —— 补授权只更新合同并复验 G2，
     //   延时走执行环的 extendTaskTimeout（改合同墙钟 + 审计 + 在飞轮次续期）。
+    //   跨副本（@since task_1798725039410_7）：三路都按那一本副本动手；底层取不到那条任务时
+    //   **结构化拒收**（写清缺口），绝不「先受理再 not-found」。
     if (timeoutExtension) {
-      if (!host.extendTaskTimeout) {
-        throw new McpToolError('internal_error', '本进程没有任务执行环，无法延长在跑任务的墙钟', {
-          hint: '墙钟延长需要与执行环同进程（MCP 与 service 同进程时可用）',
-        });
+      const timeoutMs = requireNumber(args, 'timeout_ms');
+      let outcome: TaskTimeoutExtendOutcome;
+      if (explicitInstance === null) {
+        if (!host.extendTaskTimeout) {
+          throw new McpToolError('internal_error', '本进程没有任务执行环，无法延长在跑任务的墙钟', {
+            hint: '墙钟延长需要与执行环同进程（MCP 与 service 同进程时可用）',
+          });
+        }
+        outcome = await host.extendTaskTimeout(taskId, timeoutMs, reason ?? '', driver);
+      } else {
+        if (!host.extendTaskTimeoutInInstance) {
+          throw new McpToolError(
+            'internal_error',
+            `本进程没有跨副本的墙钟延长执行环（副本 ${explicitInstance}）`,
+            {
+              hint: '跨副本延墙钟需要执行环按副本取任务与墙钟锚点（组合根没接这个口）',
+            },
+          );
+        }
+        outcome = await host.extendTaskTimeoutInInstance(
+          taskId,
+          timeoutMs,
+          reason ?? '',
+          driver,
+          explicitInstance,
+        );
       }
-      const outcome = await host.extendTaskTimeout(taskId, requireNumber(args, 'timeout_ms'), reason ?? '', driver);
       if (!outcome.ok) {
         if (outcome.code === 'not-found') {
           throw new McpToolError('task_not_found', outcome.message, {
@@ -5964,6 +6020,9 @@ export const taskSteerTool: ToolSpec = {
         allowedPaths: additionalPaths ?? [],
         reason: reason ?? '',
         by: driver,
+        // 跨副本（@since task_1798725039410_7）：目标副本带上 ⇒ 授权服务按**那一本副本**取
+        //   任务与编组相位，写回也只写那一本（不把 world 的任务插进 sandbox live store）。
+        ...(explicitInstance !== null ? { instanceId: explicitInstance } : {}),
       });
       if (!outcome.ok) {
         if (outcome.code === 'not-found') {
@@ -5996,14 +6055,28 @@ export const taskSteerTool: ToolSpec = {
       });
     }
 
-    // ⑤ 普通追加的执行现场：本进程没有执行环就**如实说清**。
-    if (!host.steerTask) {
-      throw new McpToolError('internal_error', '本进程没有任务执行环，无法给在跑的任务追加指令', {
-        hint: '追加指令需要与执行环同进程（MCP 与 service 同进程时可用）',
-      });
+    // ⑥ 普通追加的执行现场：本进程没有执行环就**如实说清**。
+    //   跨副本时走「按副本取任务」的那一口（组合根没接 ⇒ 结构化拒收，不假装受理）。
+    let outcome: TaskSteerOutcome;
+    if (explicitInstance === null) {
+      if (!host.steerTask) {
+        throw new McpToolError('internal_error', '本进程没有任务执行环，无法给在跑的任务追加指令', {
+          hint: '追加指令需要与执行环同进程（MCP 与 service 同进程时可用）',
+        });
+      }
+      outcome = await host.steerTask(taskId, instruction, driver);
+    } else {
+      if (!host.steerTaskInInstance) {
+        throw new McpToolError(
+          'internal_error',
+          `本进程没有跨副本的追加指令执行环（副本 ${explicitInstance}）`,
+          {
+            hint: '跨副本追加需要执行环按副本取任务（组合根没接这个口）',
+          },
+        );
+      }
+      outcome = await host.steerTaskInInstance(taskId, instruction, driver, explicitInstance);
     }
-
-    const outcome = await host.steerTask(taskId, instruction, driver);
     if (!outcome.ok) {
       // 任务不存在（与上面的查重口径一致：权威实现那边查不到就是不存在）。
       if (outcome.code === 'not-found') {
