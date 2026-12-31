@@ -5748,7 +5748,9 @@ const STEER_ARGUMENT_CONTRACT =
   `普通追加 = instruction（trim 后 1..${MAX_TASK_STEER_INSTRUCTION_LEN} 码点）；` +
   '补授权 = allowed_paths（非空 repo-relative 路径数组，禁绝对路径、..、反斜杠、.git）+ reason（1..2000 码点，写进授权审计）。' +
   `墙钟延长 = timeout_ms（1..${MAX_TASK_TIMEOUT_EXTENSION_MS} 的整数毫秒，只延不缩）+ reason（1..2000 码点，写进授权审计）。` +
-  'by = 追加者标识，不含空白与控制字符，最长 100 字（如 external:mcp）。';
+  'by = 追加者标识，不含空白与控制字符，最长 100 字（如 external:mcp）。' +
+  'instance_id 选填（@since task_1798724469883_4）：非空字符串，指定**任务归属的副本**（跨副本 steer）；' +
+  '缺省沿用旧口径（当前活跃副本，零参数老调用零变化）；给了却查不到该副本里的那条任务 ⇒ task_not_found。';
 
 export const taskSteerTool: ToolSpec = {
   name: 'stratix_task_steer',
@@ -5769,7 +5771,10 @@ export const taskSteerTool: ToolSpec = {
     '追加指令最长 8000 码点；补授权理由最长 2000 码点；同一时刻只受理一条普通追加指令。',
     '自循环任务不接普通追加；任务已受理停止时也不接（task_not_steerable）。',
     '归属：两种操作都需要当前副本的活跃 driver 身份（driver_not_active）与副本归属（不在当前副本按 task_not_found 拒）。',
-    '错误：task_not_found / task_not_steerable / driver_not_active / invalid_arguments / internal_error（本进程没有对应执行环）。',
+    '跨副本（@since task_1798724469883_4）：给 instance_id 就对**那一本副本**里的任务动手 —— 不切界面、不改当前活跃副本；' +
+      'driver 按**任务归属副本**鉴权（sandbox 的 driver 不能操作 world 的任务）；查不到那条任务按 task_not_found 拒。' +
+      '缺省不传 instance_id ⇒ 沿用旧口径（当前活跃副本），零参数老调用逐字不变。',
+    '错误：task_not_found / task_not_steerable / driver_not_active / invalid_arguments / internal_error（本进程没有对应执行环 / 没有按副本取数的读面）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -5804,6 +5809,13 @@ export const taskSteerTool: ToolSpec = {
         minimum: 1,
         maximum: MAX_TASK_TIMEOUT_EXTENSION_MS,
         description: `墙钟延长毫秒数（增量，只延不缩）；与 instruction / allowed_paths 三选一，必带 reason。1..${MAX_TASK_TIMEOUT_EXTENSION_MS}。`,
+      },
+      instance_id: {
+        type: 'string',
+        minLength: 1,
+        description:
+          '任务归属的副本 id（@since task_1798724469883_4 · 跨副本 steer）：给了就对那一本副本里的任务动手' +
+          '（不切界面、不改当前活跃副本）；缺省沿用旧口径（当前活跃副本）。driver 按**任务归属副本**鉴权。',
       },
     },
     required: ['task_id', 'by'],
