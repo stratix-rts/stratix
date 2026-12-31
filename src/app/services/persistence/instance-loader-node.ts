@@ -259,6 +259,22 @@ export interface OrphanTaskReconcileOptions {
    * 缺省 = 证据齐全的行也退化为 failed，避免落 queued 后无人接走。
    */
   readonly onTaskRequeued?: (record: PersistedTaskRecord) => void | Promise<void>;
+  /**
+   * **在办判据**（@since task_1798705582170_1）：这条 running 行此刻**本进程还在执行**吗？
+   *
+   * why 需要它（导航不许判活任务死）：对账判的是「进程重启后没人接手的 running」——
+   *   而**导航不是重启**（`project.enter` 只是界面换了一本副本，进程没换）。
+   *   2026-12-31 真机事故：`project.enter` 切副本再切回 ⇒ 在途任务被写成
+   *   `reconciled_after_restart`（判死）⇒ 执行体还在跑，任务却被收尾了。
+   *
+   * why 是**逐行**判据而不是「这次调用就是开机」：开机对账（全副本、无判据）与
+   *   导航读口（按副本、有判据）走的是同一个函数 —— 判据把两类 running 行分开：
+   *   **本进程还认得它在办** ⇒ 不碰（它有人接）；**没人接** ⇒ 照旧判死 / 待续。
+   *   证据规则（restartResume / 现场 / 续接窗口）一个字没动。
+   *
+   * 缺省 = 不接（判不出在办 ⇒ 照旧判死，行为与修前逐字一致）。
+   */
+  readonly isTaskLive?: (taskId: string) => boolean;
   /** 终态时间戳来源（测试可注入固定值）。 */
   readonly now?: () => number;
   /** 日志口（缺省静默）。 */
@@ -485,6 +501,8 @@ export async function reconcileOrphanedTasks(
   }> = [];
   const requeuedTaskIds: string[] = [];
   const unhandedTaskIds: string[] = [];
+  /** 在办豁免掉的行（导航不许判它们死 —— 见 options.isTaskLive）。 */
+  const liveTaskIds: string[] = [];
 
   const syncLedger = (record: PersistedTaskRecord): void => {
     try {
@@ -524,6 +542,14 @@ export async function reconcileOrphanedTasks(
   };
 
   for (const task of tasks) {
+    // ★ 在办豁免（@since task_1798705582170_1）：本进程还认得它在办 ⇒ 它有人接
+    //   ⇒ 不是「重启后没人接手的孤儿」⇒ 这一行不碰（不判死、不转待续、不改库）。
+    //   判据缺省时（开机对账那一侧）不豁免任何行 —— 进程换代了，库里没有一条 running
+    //   是活着的（既有口径逐字不变）。
+    if (options.isTaskLive?.(task.id)) {
+      liveTaskIds.push(task.id);
+      continue;
+    }
     const sessionId = typeof task.sessionId === 'string' ? task.sessionId.trim() : '';
     const workspace = sessionId
       ? await inspectWorkspaceEvidence(task, options)
@@ -608,6 +634,11 @@ export async function reconcileOrphanedTasks(
   if (requeuedTaskIds.length > 0) {
     options.logger?.(
       `[orphan-reconcile] 转待续 ${requeuedTaskIds.length} 条（${summarizeTaskIds(requeuedTaskIds)}）`
+    );
+  }
+  if (liveTaskIds.length > 0) {
+    options.logger?.(
+      `[orphan-reconcile] 在办豁免 ${liveTaskIds.length} 条（${summarizeTaskIds(liveTaskIds)}）`
     );
   }
   return {
@@ -879,6 +910,16 @@ export interface SqliteInstanceDataSourceOptions {
   readonly syncLedger?: (record: PersistedTaskRecord) => void;
   /** 透传 running 转 queued 的逐行交接口；缺省 = 证据齐全的行也退化为 failed，不制造无人接走的 queued。 */
   readonly onTaskRequeued?: (record: PersistedTaskRecord) => void | Promise<void>;
+  /**
+   * **在办判据**（@since task_1798705582170_1）：该副本此刻**本进程还在执行**的任务 id。
+   *
+   * why 需要它（导航不许判活任务死）：读口的对账判的是「进程重启后没人接手的 running」，
+   *   而**导航不是重启** —— 切副本时那条任务可能正在本进程里跑着（2026-12-31 真机事故：
+   *   在途任务被写成 `reconciled_after_restart`）。有了这份判据，读口只判「没人接」的 running 行。
+   *
+   * 缺省 = 不接（判不出在办 ⇒ 照旧判死，行为与修前逐字一致）。
+   */
+  readonly liveTaskIds?: (instanceId: ProjectInstanceId) => ReadonlySet<string>;
   /** 终态时间戳来源（测试可注入固定值）。 */
   readonly now?: () => number;
   /** 日志口（缺省静默）。 */
@@ -1021,12 +1062,17 @@ export function createSqliteInstanceDataSource(
     // 在构造恢复快照之前对账：本次读回的内存态与 SQLite 都直接看到 queued 待续或 failed。
     //   设计 B1 改写 task_164 的「绝不重新入队」：仅证据齐全的行转 queued，且仍不调用 transport；
     //   证据不足照旧 failed。cwd 优先取组合根的工作区登记路径，普通任务才回落项目根。
+    // ★ 在办豁免（@since task_1798705582170_1）：**导航不是重启** —— 读口的对账只判
+    //   「没人接」的 running 行；本进程还认得在办的那些（判据由组合根注入）一律不碰。
+    //   开机对账（全副本、不注入判据）逐字不变 —— 那才是「进程换代了」的地方。
+    const liveTaskIds = options.liveTaskIds?.(instanceId);
     await reconcileOrphanedTasks(db, {
       instanceId,
       resolveCwd: (task) => options.resolveTaskCwd?.(task) ?? projectRoot,
       ...(options.rescueTaskArtifacts ? { rescueTaskArtifacts: options.rescueTaskArtifacts } : {}),
       ...(options.syncLedger ? { syncLedger: options.syncLedger } : {}),
       ...(options.onTaskRequeued ? { onTaskRequeued: options.onTaskRequeued } : {}),
+      ...(liveTaskIds ? { isTaskLive: (taskId: string) => liveTaskIds.has(taskId) } : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.logger ? { logger: options.logger } : {}),
     });

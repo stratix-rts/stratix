@@ -24,13 +24,33 @@
 import fs from 'fs';
 import path from 'path';
 
-import type { CoreStore } from '../../core/store';
 import type { MissionPipeline } from '../../core/mission';
+import { scopeOf } from '../../core/project/entity-scope';
+import type { CoreStore } from '../../core/store';
+import {
+  DEFAULT_INSTANCE_ID,
+  type CharacterView,
+  type MissionView,
+  type ProjectInstanceId,
+  type WorldState,
+} from '../../core/types';
 
 import { buildWorldSnapshot, parseWorldSnapshot, type WorldSnapshot } from './world-snapshot';
 
 /** 写侧防抖窗口（毫秒）：这段时间内的多次变化合并成一次落盘。 */
 export const DEFAULT_DEBOUNCE_MS = 500;
+
+/**
+ * 一本副本的实体（@since task_1798705582170_1）—— 落盘件拼「跨副本恢复事实」时的一份。
+ */
+export interface WorldPersisterInstanceGroup {
+  /** 这份实体属于哪本副本。 */
+  readonly instanceId: ProjectInstanceId;
+  /** 该副本的编组任务（纯内存态，跨重启靠这份档）。 */
+  readonly missions: readonly MissionView[];
+  /** 该副本的角色名册。 */
+  readonly characters: readonly CharacterView[];
+}
 
 /** 落盘件的参数。 */
 export interface WorldPersisterOptions {
@@ -53,6 +73,18 @@ export interface WorldPersisterOptions {
    * 没注入 = 快照里没有 pipelines 键（老行为，零变化）。
    */
   readonly readPipelines?: () => readonly MissionPipeline[];
+  /**
+   * **各副本实体的取数口**（@since task_1798705582170_1，可选）—— 组合根经**各副本镜像**
+   *   （app/services/persistence/instance-loader-mirror）把「每本副本的实体」注进来。
+   *
+   * why 需要它：这份档是**跨副本的恢复事实**，不是「当前界面装的那本副本」的投影。
+   *   core 的状态层纪律是「一份 store 一次只装一本副本的实体」⇒ 只序列化活动 store 的话，
+   *   一换副本就把别的副本从持久事实里抹掉（2026-12-31 真机事故：生产 world-snapshot.json
+   *   的 missions 被覆盖成 [] ⇒ ready / mission_status 同步丢单）。
+   *
+   * 没注入 = 只写活动 store 的内容（老行为，零变化）。
+   */
+  readonly readInstanceGroups?: () => readonly WorldPersisterInstanceGroup[];
 }
 
 /** 落盘件句柄。 */
@@ -89,6 +121,60 @@ function writeFileAtomic(filePath: string, contents: string): void {
 }
 
 /**
+ * 拼「跨副本的持久事实」：活动 store 的内容 + 各副本镜像桶里的内容。
+ *
+ * why 不是「活动 store 的投影」：那份投影只装着**当前界面那本副本** ⇒ 一换副本就把别的
+ *   副本从档里抹掉（2026-12-31 真机事故：missions 被覆盖成 []）。各副本的实体只在镜像里
+ *   齐（store 一次只装一本副本）⇒ 落盘侧按副本分组取数。
+ *
+ * why 活动 store 那份排前面：它是运行期裁决后的最新真相（冲突时它赢）；
+ *   镜像桶那份补上「这次没装在 store 里的那几本副本」。
+ *
+ * why 归属照旧：实体自己的 `instanceId` 为准；它没有时用所属副本兜底
+ *   （默认沙盒兜底成「缺省」—— 老档形状零变化）。
+ */
+function buildCrossInstanceFacts(
+  state: WorldState,
+  groups: readonly WorldPersisterInstanceGroup[]
+): { readonly missions: MissionView[]; readonly characters: CharacterView[] } {
+  const missions: MissionView[] = [];
+  const characters: CharacterView[] = [];
+  const seenMissions = new Set<string>();
+  const seenCharacters = new Set<string>();
+
+  const takeMission = (mission: MissionView, owner: ProjectInstanceId): void => {
+    const key = `${owner}:${mission.id}`;
+    if (seenMissions.has(key)) return;
+    seenMissions.add(key);
+    missions.push({
+      ...mission,
+      instanceId:
+        mission.instanceId ?? (owner === DEFAULT_INSTANCE_ID ? undefined : owner),
+    });
+  };
+  const takeCharacter = (character: CharacterView, owner: ProjectInstanceId): void => {
+    const key = `${owner}:${character.id}`;
+    if (seenCharacters.has(key)) return;
+    seenCharacters.add(key);
+    characters.push({
+      ...character,
+      instanceId:
+        character.instanceId ?? (owner === DEFAULT_INSTANCE_ID ? undefined : owner),
+    });
+  };
+
+  for (const mission of state.missions) takeMission(mission, scopeOf(mission.instanceId));
+  for (const character of state.characters) {
+    takeCharacter(character, scopeOf(character.instanceId));
+  }
+  for (const group of groups) {
+    for (const mission of group.missions) takeMission(mission, group.instanceId);
+    for (const character of group.characters) takeCharacter(character, group.instanceId);
+  }
+  return { missions, characters };
+}
+
+/**
  * 造一个落盘件。
  *
  * 角色建档时刻（createdAt）：CharacterView 里没有这个字段，但名册顺序（loadCharacters 按
@@ -105,6 +191,8 @@ export function createWorldPersister(options: WorldPersisterOptions): WorldPersi
   const characterCreatedAt = new Map<string, number>();
   /** 管线取数口（boot 注入；没注入 = 快照不带管线段）。 */
   const readPipelines = options.readPipelines;
+  /** 各副本实体的取数口（boot 经各副本镜像注入；没注入 = 只写活动 store 那份）。 */
+  const readInstanceGroups = options.readInstanceGroups;
   /** 上一次写进文件的快照内容（判「有没有实质变化」）。 */
   let lastWritten: string | null = null;
   /** 上一次见到的两个集合的引用（判「有没有必要重算」）。 */
@@ -117,14 +205,17 @@ export function createWorldPersister(options: WorldPersisterOptions): WorldPersi
 
   const snapshotSignature = (): string => {
     const state = store.getState();
+    // ★ 跨副本的持久事实（@since task_1798705582170_1）：活动 store 那份 + 各副本镜像桶。
+    //   只写活动 store 的话，一换副本就把别的副本从档里抹掉（真机事故：missions 变 []）。
+    const facts = buildCrossInstanceFacts(state, readInstanceGroups?.() ?? []);
     // 第一次见到某个角色 → 记下它的建档时刻（之后沿用）。
-    for (const character of state.characters) {
+    for (const character of facts.characters) {
       if (!characterCreatedAt.has(character.id)) {
         characterCreatedAt.set(character.id, now());
       }
     }
     const snapshot: WorldSnapshot = buildWorldSnapshot({
-      state,
+      state: { ...state, missions: facts.missions, characters: facts.characters },
       now: now(),
       characterCreatedAt: (id) => characterCreatedAt.get(id) ?? now(),
       ...(readPipelines ? { pipelines: readPipelines() } : {}),

@@ -134,9 +134,11 @@ import {
 import {
   createInstanceLoader,
   createStoreCharactersProvider,
+  createStoreLiveTasksProvider,
   createStoreMissionsProvider,
   type InstanceRegistry,
 } from '../../app/services/persistence/instance-loader';
+import { readInstanceEntityGroups } from '../../app/services/persistence/instance-loader-mirror';
 import {
   createSqliteInstanceDataSource,
   nodePathExists,
@@ -1212,6 +1214,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         registry: instanceRegistry,
         source: createSqliteInstanceDataSource(options.db, {
           missions: createStoreMissionsProvider(store),
+          // ★ 在办判据（@since task_1798705582170_1）：**导航不是重启** —— 读口的对账只判
+          //   「没人接」的 running 行；本进程还认得在办的那几条（活动 store 的在办面 +
+          //   该副本的镜像桶）一律不碰（2026-12-31 真机事故：在途任务被写成
+          //   `reconciled_after_restart`）。开机对账那一侧不注入判据 ⇒ 逐字不变。
+          liveTaskIds: createStoreLiveTasksProvider(store),
           // 角色同源（@since task_210_06）：专用服务拓扑里 characters 表没有写入点，
           //   角色跨重启的唯一事实源是 world-snapshot.json（上面 ② 已水合进这份 store）。
           //   `project.enter` 的读侧必须把这份运行真相读进来 —— 否则整份替换会把
@@ -2121,6 +2128,17 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         // 有序管线随档（@since task_1798220727984_47）：管线集合在 mission manager 实例里
         //   （不在 WorldState，广播面零变化）—— 落盘件经这个窄口取全量。
         readPipelines: () => service.mission.exportPipelines(),
+        // ★ 跨副本的持久事实（@since task_1798705582170_1）：这份档是**重启后要把世界态
+        //   恢复成什么样**的事实，不是「当前界面装的那本副本」的投影 —— 一份 store 一次只装
+        //   一本副本的实体 ⇒ 只序列化活动 store 的话，一换副本就把别的副本从档里抹掉
+        //   （2026-12-31 真机事故：生产 world-snapshot.json 的 missions 被覆盖成 []）。
+        //   各副本的实体经**各副本镜像**取（instance-loader-mirror，装载时就在了）。
+        readInstanceGroups: () =>
+          readInstanceEntityGroups(store).map((group) => ({
+            instanceId: group.instanceId,
+            missions: group.entities.missions,
+            characters: group.entities.characters,
+          })),
       })
     : null;
   persister?.start();
