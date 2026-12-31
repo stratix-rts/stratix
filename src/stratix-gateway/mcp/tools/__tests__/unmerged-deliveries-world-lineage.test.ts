@@ -20,6 +20,25 @@
  *   替身探针证明不了「问错仓会怎样」（它对任何仓都给同一个答案）。
  *
  * 夹具纪律：全部在 mkdtemp 临时仓里造，跑完即 `rm -rf`；不碰本仓、不碰真机 world 检出。
+ *
+ * ── R4 修订（@since task_1798754279188_10）─────────────────────────────
+ * 本文件原有两条**直调 handler** 的调用传的是 `{ instance: WORLD_INSTANCE_ID }` ——
+ * 那是**派单写面**（stratix_task_assign）的键；**未并回读面**（stratix_unmerged_deliveries）
+ * 的 schema 键是 `instance_id`（读面解析 `readScopeInstanceId` ⇒ 只认 `instance_id`，
+ * 缺省固定 `wsp_sandbox`）。
+ *
+ * why 之前是绿的、现在红了（逐字核对过两版代码）：
+ *   漂移前读面 `readInstanceId(args, state)` = `instance_id ?? state.activeInstanceId ?? 缺省`
+ *     ⇒ `instance` 键**本来就不被认**，但回落项命中了夹具的 `createStore({ activeInstanceId:
+ *     WORLD_INSTANCE_ID })` ⇒ 解析成 `wsp_world` ⇒ **借活 store 意外绿**（潜伏缺陷）；
+ *   漂移后 master `9594fdfc`（真机事故修复）**有意删掉**读面的 `activeInstanceId` 回落
+ *     ⇒ 潜伏缺陷变显性：读面落到缺省沙盒 ⇒ world 交付被副本作用域滤掉 ⇒ 清单空、
+ *       unknown 也空（**假零**：既没列出来，也没判不出来）—— 父会话 2027-01-01 那条红。
+ *
+ * R4 的处置：**只改测试、不碰生产源码**（生产 schema 本来就是 `instance_id`）——
+ *   两条调用改成 `{ instance_id: WORLD_INSTANCE_ID }`（**新旧两版读面都认**这个键）；
+ *   并**补一条用例**把两把尺的差别钉死（误传写面的 `instance` ⇒ 读面落到缺省沙盒 ⇒
+ *   同样的假零；用读面自己的键 ⇒ 同一条交付列得出来）。生产源码零改动 ⇒ 读面行为逐字不变。
  */
 
 import { execFileSync } from 'child_process';
@@ -30,6 +49,7 @@ import path from 'path';
 import { createGitDeliveryLineageProbeNode } from '../../../../app/services/delivery-lineage-node';
 import type { TaskResultEnvelope, TaskResultListFilter, TaskResultService } from '../../../../app/services/task-result';
 import { createStore, type CoreStore } from '../../../../core/store';
+import { DEFAULT_INSTANCE_ID } from '../../../../core/types';
 import type { McpHost, ToolSpec } from '../../types';
 import { judgeFailedRescue } from '../orchestration';
 import { unmergedDeliveriesTool } from '../governance';
@@ -230,9 +250,12 @@ function hostWith(fixture: Fixture, results: readonly TaskResultEnvelope[]): Mcp
 }
 
 interface UnmergedData {
+  /** 读面**解析到的副本**（回执回显）—— 缺省沙盒 / 显式 instance_id 两态靠它区分。 */
+  readonly instance_id: string;
   readonly items: ReadonlyArray<{ readonly task_id: string; readonly verdict: string }>;
   readonly unmerged_count: number;
   readonly unknown_count: number;
+  readonly scanned_count: number;
 }
 
 async function callUnmerged(host: McpHost, args: Record<string, unknown>): Promise<UnmergedData> {
@@ -252,7 +275,15 @@ describe('交付读面与 rescue · world 线（真双仓集成）', () => {
   it('world 交付真未并回 ⇒ 清单列出来（verdict=unmerged、unknown 计数为 0）', async () => {
     fixture = makeFixture({ worldAlreadyMerged: false });
     const host = hostWith(fixture, [delivered(fixture)]);
-    const data = await callUnmerged(host, { instance: WORLD_INSTANCE_ID });
+    // 副本键 = 读面 schema 的 `instance_id`（@since task_1798754279188_10 · R4）——
+    //   写面（task_assign）用 `instance`，**读面**用 `instance_id`：两把尺不是一把。
+    //   误传 `instance` ⇒ 读面按缺省沙盒解析 ⇒ world 交付被副本作用域滤掉 ⇒
+    //   清单空、unknown 也空（**假零**：既没列出来、也没判不出来）—— 父会话 2027-01-01 那条红。
+    const data = await callUnmerged(host, { instance_id: WORLD_INSTANCE_ID });
+    // 读面确实读的是 world 副本（不是缺省沙盒）—— 这条断言专杀「误传 instance 键」那个变异。
+    expect(data.instance_id).toBe(WORLD_INSTANCE_ID);
+    // 扫到 1 条 ⇒ 列出 1 条 ⇒ 账目自洽（没有条目被静默吞掉：假零的形态是「扫到却不列也不计」）。
+    expect(data.scanned_count).toBe(1);
     expect(data.items.map((item) => item.task_id)).toContain(TASK_ID);
     expect(data.unmerged_count).toBe(1);
     // 判得出来 ⇒ 不许落 unknown（落 unknown = 看板为零的假闭环）。
@@ -262,10 +293,40 @@ describe('交付读面与 rescue · world 线（真双仓集成）', () => {
   it('world 交付已在 world 基线并回 ⇒ 不进清单（判 merged ⇒ 排除），unknown 计数仍为 0', async () => {
     fixture = makeFixture({ worldAlreadyMerged: true });
     const host = hostWith(fixture, [delivered(fixture)]);
-    const data = await callUnmerged(host, { instance: WORLD_INSTANCE_ID });
+    const data = await callUnmerged(host, { instance_id: WORLD_INSTANCE_ID });
+    // 「不列它」的理由必须是**判成 merged**，不是**被副本作用域滤掉**——后者会顺带把
+    //   unknown 计数也压成 0（同一条假零）。读面回显的副本 id 钉住这一点。
+    expect(data.instance_id).toBe(WORLD_INSTANCE_ID);
+    // 扫到 1 条、判成 merged、排除出清单 ⇒ 账目自洽（这条被排除是有理由的排除，不是被滤掉）。
+    expect(data.scanned_count).toBe(1);
     expect(data.items.map((item) => item.task_id)).not.toContain(TASK_ID);
     expect(data.unmerged_count).toBe(0);
     expect(data.unknown_count).toBe(0);
+  });
+
+  it('读面的副本键是 instance_id，不是写面的 instance ⇒ 误传 instance 落到缺省沙盒（假零的成因）', async () => {
+    fixture = makeFixture({ worldAlreadyMerged: false });
+    const host = hostWith(fixture, [delivered(fixture)]);
+    // 派单**写面**（stratix_task_assign）认 `instance`；未并回**读面**
+    //   （stratix_unmerged_deliveries）认 `instance_id` —— 两把尺不是一把。
+    //   读面 schema 是 `additionalProperties: false` ⇒ 真走 MCP 通道时 `instance` 会被
+    //   schema 守门拒（invalid_arguments）；**直调 handler 绕过了那道门** ⇒ 误传的键被
+    //   静默忽略、读面按缺省沙盒解析 —— 这正是父会话 2027-01-01 复现的那条红的成因。
+    const defaulted = await callUnmerged(host, { instance: WORLD_INSTANCE_ID });
+    expect(defaulted.instance_id).toBe(DEFAULT_INSTANCE_ID);
+    // ⇒ world 交付被副本作用域滤掉：清单空、unknown 也空（**假零**：没列出来，也没判不出来）。
+    //   注意 scanned_count 仍是 1 —— 交付**读到了**，只是落在读不到的那本副本上。
+    expect(defaulted.scanned_count).toBe(1);
+    expect(defaulted.items.map((item) => item.task_id)).not.toContain(TASK_ID);
+    expect(defaulted.unmerged_count).toBe(0);
+    expect(defaulted.unknown_count).toBe(0);
+    // 对照：同一条交付用**读面自己的键**点名 world 副本 ⇒ 列得出来（同一份夹具、同一把尺）。
+    const scoped = await callUnmerged(host, { instance_id: WORLD_INSTANCE_ID });
+    expect(scoped.instance_id).toBe(WORLD_INSTANCE_ID);
+    expect(scoped.scanned_count).toBe(1);
+    expect(scoped.items.map((item) => item.task_id)).toContain(TASK_ID);
+    expect(scoped.unmerged_count).toBe(1);
+    expect(scoped.unknown_count).toBe(0);
   });
 
   it('failed 交付的交付头已在 world 基线 ⇒ rescue 打得开（补录已发生的并回）', async () => {
