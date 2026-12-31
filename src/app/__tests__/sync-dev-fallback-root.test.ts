@@ -20,12 +20,15 @@
  *   ④ World 那份被删 ⇒ 缓存可清理、并列位软链被回收，且**不碰主仓**；
  *   ⑤ 缓存清理**不顺软链删主仓文件**（子项级锚点下面就是主仓活树）；
  *   ⑥ 主仓根级已有**自有同名子项** ⇒ World 那份不物化、并列位软链不建（主仓优先）。
+ *   ⑦ **精确 ignore 声明**：物化后两条并列位被 git 忽略、git status --porcelain 不再残留，
+ *      而 server 自有子项（adapters/phaser、spike/bench）不被这些规则吞掉；
+ *   ⑧ **真实仓根 .gitignore** 逐字钉住那两条规则（不得放宽成 /adapters/* 或 /spike/*）。
  *
  * 真材实料：物化脚本本体从仓里复制到临时仓再真跑（脚本按自身位置推仓根 ⇒ 复制到哪就是哪），
- *   不用手搓缓存冒充物化输出。
+ *   不用手搓缓存冒充物化输出；忽略规则面同样**逐字取真实仓根 .gitignore**（不手抄规则）。
  */
 
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import os from 'os';
@@ -33,6 +36,9 @@ import path from 'path';
 
 const MATERIALIZER_SOURCE = path.resolve(__dirname, '../../../scripts/sync-dev-fallback.mjs');
 const MANIFEST_RELATIVE_PATH = 'scripts/repo-split/dev-fallback-manifest.json';
+/** 真实仓根（用于直接核真实 .gitignore 的规则面，见断言 ⑧）。 */
+const REPO_ROOT = path.resolve(__dirname, '../../..');
+const REPO_GITIGNORE = path.join(REPO_ROOT, '.gitignore');
 
 let temporaries: string[] = [];
 
@@ -54,8 +60,11 @@ afterEach(async () => {
 
 /**
  * 造 server 仓（主仓形态）：自有 `adapters/phaser` + `spike/bench` + `spike/vendor/ply2d`。
- * why 要 gitignore 与主仓同款：`/.dev-fallback/` 整目录忽略 ⇒ 物化产物对 git 隐形；
- *   `/src/{electron,hud,world,spike}` **无尾斜杠**（带尾斜杠的目录条目匹配不了目录软链）。
+ * why 忽略规则**逐字取真实仓根 .gitignore**（@since task_1798703868195_4）：夹具必须复刻
+ *   真实规则面 —— 手抄一份最小规则的话，「精确声明 /adapters/babylon 与 /spike/babylon-poc」
+ *   的断言只是在自证手抄件，真实 .gitignore 被删改时测试照样绿。真实规则里 `/.dev-fallback/`
+ *   整目录忽略 ⇒ 物化产物对 git 隐形；`/src/{electron,hud,world,spike}` **无尾斜杠**
+ *   （带尾斜杠的目录条目匹配不了目录软链）。
  */
 async function makeServerRepo(options?: { readonly ownBabylon?: boolean }): Promise<string> {
   const repo = await tempDir('sync-dev-fallback-root-server-');
@@ -67,17 +76,12 @@ async function makeServerRepo(options?: { readonly ownBabylon?: boolean }): Prom
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.writeFile(target, body, 'utf8');
   };
-  await write(
-    '.gitignore',
-    'node_modules/\n/.dev-fallback/\n/src/electron\n/src/hud\n/src/world\n/src/spike\n',
-  );
+  await write('.gitignore', await fs.readFile(REPO_GITIGNORE, 'utf8'));
   await write(MANIFEST_RELATIVE_PATH, `${JSON.stringify({ schemaVersion: 1, files: [] }, null, 2)}\n`);
   // 主仓自有的根级子项（World 也有同名面 ⇒ 冲突面，见断言 ②）。
   await write('adapters/phaser/SpriteStack.js', 'server-owned-phaser\n');
   await write('adapters/phaser/SpriteStack.d.ts', 'export declare const serverOwned: true;\n');
   await write('spike/bench/run-bench.mjs', 'server-owned-bench\n');
-  // 主仓活树里一个**未跟踪**文件：缓存清理不得顺子项级锚点把它删掉（断言 ⑤）。
-  await write('spike/vendor/ply2d/package/dist/untracked-in-server.js', 'server-live-file\n');
   if (options?.ownBabylon) {
     // 主仓根级**自有**同名子项（断言 ⑥）：World 那份必须让位。
     await write('adapters/babylon/own.ts', 'export const serverOwnBabylon = true;\n');
@@ -88,6 +92,9 @@ async function makeServerRepo(options?: { readonly ownBabylon?: boolean }): Prom
   await fs.copyFile(MATERIALIZER_SOURCE, path.join(repo, 'scripts', 'sync-dev-fallback.mjs'));
   git(repo, 'add', '-A');
   git(repo, 'commit', '-m', 'base');
+  // 主仓活树里一个**未跟踪**文件（写在提交**之后** ⇒ 必为未跟踪，不受忽略规则影响）：
+  // 缓存清理不得顺子项级锚点把它删掉（断言 ⑤）。
+  await write('spike/vendor/ply2d/package/dist/untracked-in-server.js', 'server-live-file\n');
   return repo;
 }
 
@@ -144,6 +151,23 @@ async function isSymlink(target: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * `git check-ignore -q --no-index <相对仓根路径>` 的退出码：0 = 被忽略、1 = 不被忽略。
+ * why 带 `--no-index`：已入库的文件默认不会被报成「被忽略」，而这里要验的是**规则面**本身
+ *   （server 自有子项即便已 tracked，也必须不被这些规则吞掉）。
+ * why 用真实 git 而不是读 .gitignore 文本：忽略与否由 git 的模式匹配决定（含否定规则、
+ *   父目录被排除时无法重新包含），只有 `check-ignore` 的退出码是事实。
+ */
+function ignoreExitCode(cwd: string, relativePath: string): number {
+  const result = spawnSync('git', ['check-ignore', '-q', '--no-index', relativePath], {
+    cwd,
+    encoding: 'utf8',
+  });
+  if (result.error) throw result.error;
+  expect([0, 1]).toContain(result.status);
+  return result.status ?? -1;
 }
 
 /** 缓存树的**可比快照**（路径 + 形态 + 软链目标 / 实体字节摘要）⇒ 幂等比对用。 */
@@ -354,5 +378,71 @@ describe('根级并列位：server 自有子项与 World 物化子项同时可�
     const paths = (manifest.files as Array<{ path: string }>).map((item) => item.path);
     expect(paths.filter((item) => item.startsWith('adapters/babylon/'))).toEqual([]);
     expect(manifest.rootItemLinks).toEqual(['spike/babylon-poc']);
+  });
+
+  it('⑦ 精确 ignore 声明：并列位软链被 git 忽略、git status 不再残留，server 自有子项不被吞掉', async () => {
+    const repo = await makeServerRepo();
+    const world = await makeWorldRepo();
+
+    runMaterializer(repo, world);
+
+    // 两条并列位软链在位（物化产物形态：目录软链指回缓存）。
+    for (const [root, item] of [
+      ['adapters', 'babylon'],
+      ['spike', 'babylon-poc'],
+    ] as const) {
+      const parallel = path.join(repo, root, item);
+      expect(await isSymlink(parallel)).toBe(true);
+      expect(await fs.realpath(parallel)).toBe(
+        await fs.realpath(path.join(repo, '.dev-fallback', root, item)),
+      );
+      // 精确规则命中（check-ignore 退出码 0 = 被忽略）。
+      expect(ignoreExitCode(repo, `${root}/${item}`)).toBe(0);
+    }
+
+    // git status --porcelain 不再出现这两条并列位（上一轮 R2 的残留面）。
+    const status = git(repo, 'status', '--porcelain');
+    expect(status).not.toMatch(/adapters\/babylon/);
+    expect(status).not.toMatch(/spike\/babylon-poc/);
+
+    // server 自有子项**不被**这些规则吞掉（文件与目录形态都不被忽略 ⇒ 仍可追踪）。
+    for (const serverOwned of [
+      'adapters/phaser',
+      'adapters/phaser/SpriteStack.js',
+      'spike/bench',
+      'spike/bench/run-bench.mjs',
+    ]) {
+      expect(ignoreExitCode(repo, serverOwned)).toBe(1);
+    }
+    expect(status).not.toMatch(/adapters\/phaser/);
+    expect(status).not.toMatch(/spike\/bench/);
+  });
+
+  it('⑧ 真实仓根 .gitignore 精确声明两条并列位（不得放宽成整目录忽略）', async () => {
+    // 精确规则命中（真实仓根）。
+    expect(ignoreExitCode(REPO_ROOT, 'adapters/babylon')).toBe(0);
+    expect(ignoreExitCode(REPO_ROOT, 'spike/babylon-poc')).toBe(0);
+
+    // server 自有子项不被吞掉。
+    for (const serverOwned of [
+      'adapters/phaser',
+      'adapters/phaser/SpriteStack.js',
+      'spike/bench',
+      'spike/bench/run-bench.mjs',
+      // vendor 内入库的 dist 面仍被上面那条否定规则开口（不得被本次改动误伤）。
+      'spike/vendor/ply2d/package/dist/index.js',
+    ]) {
+      expect(ignoreExitCode(REPO_ROOT, serverOwned)).toBe(1);
+    }
+
+    // 规则文本逐字钉住：两条精确条目在位，且**不得**放宽成通配或整目录。
+    const patterns = (await fs.readFile(REPO_GITIGNORE, 'utf8'))
+      .split('\n')
+      .map((line) => line.trim());
+    expect(patterns).toContain('/adapters/babylon');
+    expect(patterns).toContain('/spike/babylon-poc');
+    for (const forbidden of ['/adapters/*', '/spike/*', '/adapters/', '/spike/']) {
+      expect(patterns).not.toContain(forbidden);
+    }
   });
 });
