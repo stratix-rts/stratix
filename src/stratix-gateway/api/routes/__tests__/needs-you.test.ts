@@ -175,7 +175,14 @@ describe('「需要你」收件箱读口：/api/needs-you（task_1796779191256_3
       const response = await request(appOf(host)).get('/api/needs-you').expect(200);
       expect(response.body.success).toBe(true);
       httpData = response.body.data as NeedsYouSection;
-      const data = await callTool<{ needs_you: NeedsYouSection }>(copilotStatusTool, host, {});
+      // 副本口径补记（@since task_1798717413810_4 · R3）：MCP 驾驶面的**缺省副本改成沙盒**了
+      //   （与界面当前所在副本脱钩 —— 界面退大厅不再把驾驶面读数读空），而 HTTP 读口
+      //   /api/needs-you 读的是**界面投影**（活跃副本回落）—— 两处缺省**刻意不同**。
+      //   要比「同一份收件箱」，得先把两边钉到同一本副本上：这里显式传 instance_id=project-a
+      //   （= 本夹具的活跃副本，也是 HTTP 那边的回落值）。
+      const data = await callTool<{ needs_you: NeedsYouSection }>(copilotStatusTool, host, {
+        instance_id: 'project-a',
+      });
       toolSection = data.needs_you;
     } finally {
       clock.mockRestore();
