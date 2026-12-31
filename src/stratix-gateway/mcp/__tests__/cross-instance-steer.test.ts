@@ -37,7 +37,7 @@ import {
 } from '../../../core/types';
 import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import { createTaskDriverService } from '../../../app/services/task-driver';
-import { createTaskService } from '../../../app/services/task-service';
+import { createTaskService, DEFAULT_TASK_TIMEOUT_MS } from '../../../app/services/task-service';
 import {
   ensureInstanceMirror,
   readInstanceWorldState,
@@ -347,8 +347,16 @@ describe('跨副本 steer（SPEC R2）：显式 instance_id 对那一本副本�
       const before = readInstanceWorldState(h.store, WORLD).tasks?.find(
         (task) => task.id === h.worldTaskId,
       );
-      const deadlineBefore = (before?.startedAt ?? 0) + (before?.timeoutMs ?? 0);
-      await callSteer(h.host, {
+      // 锚点必须是真的（@since task_1798733130055_10 R3 红①）：
+      //   这条任务确实开工了（startedAt 是数），且派单没给硬超时（timeoutMs 缺省）
+      //   ⇒ 合同墙钟按**服务缺省**记账（`task.timeoutMs ?? defaultTimeoutMs`）。
+      //   why 要显式断言：原来那句 `?? 0` 把缺省吃掉了 ⇒ 锚点算成 startedAt+0，
+      //   而服务按 startedAt+缺省记账 ⇒ 差值 = 缺省 + 增量（720000 而不是 120000）。
+      //   那是**锚点不真**，不是实现错（实现与 task-service 的 effectiveDeadlineMs 同口径）。
+      expect(typeof before?.startedAt).toBe('number');
+      expect(before?.timeoutMs).toBeUndefined();
+      const deadlineBefore = (before?.startedAt ?? 0) + (before?.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS);
+      const extended = await callSteer(h.host, {
         task_id: h.worldTaskId,
         timeout_ms: 120_000,
         reason: '还要跑一会儿',
@@ -359,9 +367,12 @@ describe('跨副本 steer（SPEC R2）：显式 instance_id 对那一本副本�
         (task) => task.id === h.worldTaskId,
       );
       // 只延不缩：绝对到期时刻恰好后移 120000ms（任务行没写 timeout-ms ⇒ 走服务缺省）。
-      const afterDeadline = (after?.startedAt ?? 0) + (after?.timeoutMs ?? 0);
+      const afterDeadline = (after?.startedAt ?? 0) + (after?.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS);
       expect(afterDeadline - deadlineBefore).toBe(120_000);
       expect(after?.timeoutMs).toBeGreaterThan(0);
+      // 同一份账的另一半（服务自己算出来的到期时刻）：增量也恰好是 120000ms ——
+      //   这一条不依赖测试侧对「缺省」的理解（那是服务的一口径）。
+      expect(extended.newDeadlineAt! - extended.oldDeadlineAt!).toBe(120_000);
       // 界面上那本副本的任务行一个字节都没动。
       expect(h.store.getState().tasks?.some((task) => task.instanceId === WORLD)).toBe(false);
     } finally {

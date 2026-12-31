@@ -5769,11 +5769,11 @@ export const taskSteerTool: ToolSpec = {
     '墙钟延长（timeout_ms + reason）：只延不缩 —— 收的是增量，合同期限只会更晚；延限 1..3600000ms，只认运行中且算得出绝对到期时刻的任务；受理即落授权审计（与补授权同一写口）。',
     '何时用：运行中改口径用 instruction；SPEC 漏授权导致或可能导致 write_scope_violation 时用 allowed_paths；worker 快到墙钟还在干活时用 timeout_ms。',
     '何时不用：三种字段不能同时给；任务还没开跑（queued）或已经收尾且不是 G2 写范围失败 —— 不接追加（task_not_steerable）；要停一条任务用 stratix_task_cancel；要新派一条用 stratix_task_assign。',
-    '边界：只对当前副本生效；普通追加还要求本进程有执行现场。补授权接受 running、所属编组 awaiting_review，或已有 write_scope_violation 审计的 failed 交付；其它失败不能借补授权翻绿。',
+    '边界：缺省只对当前副本生效（给了 instance_id 才按那一本副本动手 —— 见下面「跨副本」那条）；普通追加还要求本进程有执行现场。补授权接受 running、所属编组 awaiting_review，或已有 write_scope_violation 审计的 failed 交付；其它失败不能借补授权翻绿。',
     '门禁不放宽：增补只覆盖列出的 allowed_paths；清单外路径、forbiddenPaths 命中、验证命令失败或证据不完整仍然 failed。复验不改写任务相位或原失败历史，只更新最新 G2 审计。',
     '追加指令最长 8000 码点；补授权理由最长 2000 码点；同一时刻只受理一条普通追加指令。',
     '自循环任务不接普通追加；任务已受理停止时也不接（task_not_steerable）。',
-    '归属：两种操作都需要当前副本的活跃 driver 身份（driver_not_active）与副本归属（不在当前副本按 task_not_found 拒）。',
+    '归属：三种操作都需要**任务归属副本**的活跃 driver 身份（driver_not_active）与副本归属（缺省口径下不在当前副本按 task_not_found 拒）。',
     '跨副本（@since task_1798725039410_7）：给 instance_id 就对**那一本副本**里的任务动手 —— 不切界面、不改当前活跃副本；' +
       'driver 按**任务归属副本**鉴权（sandbox 的 driver 不能操作 world 的任务）；查不到那条任务按 task_not_found 拒。' +
       '三条分路（instruction / allowed_paths / timeout_ms）都按那一本副本动手；底层取不到 ⇒ 结构化拒收，不先受理再 not_found。' +
