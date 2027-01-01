@@ -39,6 +39,7 @@ import {
   type LaneRule,
 } from '../services/cli-transport/lane-warmup';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
+import type { RateLimitBreakerSnapshot } from '../services/rate-limit-breaker-store';
 import {
   LANE_QWEN_PING_PROMPT,
   RATE_LIMIT_HEARTBEAT_PROMPT,
@@ -164,6 +165,7 @@ interface HarnessOptions {
   readonly scripts: readonly (readonly TransportEvent[])[];
   /** 预热 ping 吐的事件（缺省 = 硬失败）。 */
   readonly ping?: readonly TransportEvent[];
+  readonly pingByModel?: Readonly<Record<string, readonly TransportEvent[]>>;
   /** 角色（缺省 = 砌墨 / 负暄 / 试锋 / 照野）；任务派给列表里的第一个。 */
   readonly characters?: readonly CharacterView[];
   /** 策略窄口 + 能力登记表窄口（给了才挂 ⇒ 缺省候选恒空，验「没人可改」）。 */
@@ -172,6 +174,11 @@ interface HarnessOptions {
   readonly laneTable?: readonly LaneRule[];
   /** 第一条正式活挂在半路（吐完 head 等 releaseFirstRound() 再吐 tail）—— 验 steer 续轮。 */
   readonly firstRoundGate?: { readonly head: readonly TransportEvent[]; readonly tail: readonly TransportEvent[] };
+  readonly now?: () => number;
+  readonly breakerSnapshot?: RateLimitBreakerSnapshot;
+  readonly heartbeat?: readonly TransportEvent[];
+  readonly gatedPingModel?: string;
+  readonly gateHeartbeat?: boolean;
   /** 服务启动前的夹具动作（派单 / 改状态面）：要在泉还没转的时候把任务摆好就用它。 */
   readonly beforeStart?: (ctx: {
     readonly manager: ReturnType<typeof createTaskManager>;
@@ -185,6 +192,10 @@ interface Harness {
   readonly lines: readonly string[];
   /** 放行第一条正式活（只在给了 firstRoundGate 时有意义）。 */
   releaseFirstRound(): void;
+  releasePing(): void;
+  releaseHeartbeat(): void;
+  requestHeartbeat(kind: AgentKind): boolean;
+  channelView(kind: AgentKind): ReturnType<ReturnType<typeof createTaskService>['rateLimitSnapshot']>['channels'][number]['view'] | undefined;
   /** 发追加指令（steer S2）。 */
   steer(taskId: string, instruction: string): Promise<{ readonly ok: boolean; readonly mode?: string }>;
   /** 开机重排队（组合根开机调的那个）：把状态面里 queued 的任务交还任务泵。 */
@@ -232,6 +243,14 @@ function makeHarness(options: HarnessOptions): Harness {
   const firstRoundReleased = new Promise<void>((resolve) => {
     releaseFirstRound = resolve;
   });
+  let releasePing: () => void = () => { /* 占位 */ };
+  const pingReleased = new Promise<void>((resolve) => {
+    releasePing = resolve;
+  });
+  let releaseHeartbeat: () => void = () => { /* 占位 */ };
+  const heartbeatReleased = new Promise<void>((resolve) => {
+    releaseHeartbeat = resolve;
+  });
   const factory: TaskTransportFactory = (kind: AgentKind) => ({
     spawn: (prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => {
       calls.push({ prompt, kind, options: spawnOptions });
@@ -242,11 +261,15 @@ function makeHarness(options: HarnessOptions): Harness {
         (options.laneTable ?? []).some((lane) => lane.warmup?.pingPrompt === prompt);
       const run = (async function* (): AsyncGenerator<TransportEvent> {
         if (prompt === RATE_LIMIT_HEARTBEAT_PROMPT) {
-          yield DONE;
+          if (options.gateHeartbeat) await heartbeatReleased;
+          for (const event of options.heartbeat ?? [DONE]) yield event;
           return;
         }
         if (isPing) {
-          for (const event of options.ping ?? [PING_DEAD]) yield event;
+          if (spawnOptions?.model === options.gatedPingModel) await pingReleased;
+          for (const event of options.pingByModel?.[spawnOptions?.model ?? ''] ?? options.ping ?? [PING_DEAD]) {
+            yield event;
+          }
           return;
         }
         const gated = scriptIndex === 0 && options.firstRoundGate !== undefined;
@@ -270,11 +293,20 @@ function makeHarness(options: HarnessOptions): Harness {
     taskManager: manager,
     sessions,
     logger: (line) => lines.push(line),
+    transientOverloadRetry: { baseMs: 0, maxWaitMs: 0, random: () => 0, sleep: async () => true },
     ...(reroute?.policy ? { dispatchPolicy: { get: () => ({ policy: reroute.policy! }) } } : {}),
     ...(reroute?.records ? { capabilityStore: { load: () => ({ records: reroute.records! }) } } : {}),
     ...(options.laneTable ? { laneTable: options.laneTable } : {}),
-    // 熔断冷却基数 0 ⇒ 闸永远不压候选（与 boot-crash 夹具同口径，隔离两个环）。
-    rateLimitBreaker: { baseCooldownMs: 0 },
+    // 熔断冷却基数 0 ⇒ 旧冷却窗不抢先挡候选，单独验观察态健康门。
+    rateLimitBreaker: {
+      baseCooldownMs: 0,
+      heartbeatBaseIntervalMs: 60_000,
+      heartbeatMinIntervalMs: 0,
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.breakerSnapshot
+        ? { persistence: { load: () => options.breakerSnapshot!, save: () => undefined } }
+        : {}),
+    },
   });
   options.beforeStart?.({ manager, store });
   stops.push(service.start());
@@ -283,6 +315,10 @@ function makeHarness(options: HarnessOptions): Harness {
     calls,
     lines,
     releaseFirstRound: () => releaseFirstRound(),
+    releasePing: () => releasePing(),
+    releaseHeartbeat: () => releaseHeartbeat(),
+    requestHeartbeat: (kind) => service.requestChannelHeartbeat(kind),
+    channelView: (kind) => service.rateLimitSnapshot().channels.find((channel) => channel.kinds.includes(kind))?.view,
     requeue: () => service.requeueOnBoot().requeuedTaskIds,
     steer: async (taskId, instruction) => {
       const outcome = await service.steerTask(taskId, instruction, 'xunji');
@@ -691,5 +727,111 @@ describe('纯函数', () => {
     expect(
       laneFailoverStepText({ from: { lane: 'a', detail: 'd' }, to: { characterId: 'c', kind: 'kimi', lane: 'k' }, attempt: 2 })
     ).toContain('（kimi，池未登记，车道 k）；第 2/2 次改道');
+  });
+});
+
+// ============================================================================
+// 7. 候选健康门与最终受理竞态
+// ============================================================================
+
+function dshObservationSnapshot(
+  at: number,
+  options: { readonly unavailable: boolean; readonly heartbeatFailures: number; readonly nextHeartbeatAt?: number }
+): RateLimitBreakerSnapshot {
+  return {
+    version: 2,
+    savedAt: at,
+    channels: [
+      {
+        key: 'dsh',
+        status: 'open',
+        cooldownUntil: at,
+        nextHeartbeatAt: options.nextHeartbeatAt ?? at + 60_000,
+        failures: 1,
+        quotaFailures: 0,
+        heartbeatFailures: options.heartbeatFailures,
+        lastHeartbeatAt: at - 60_000,
+        lastHeartbeatOk: false,
+        unavailable: options.unavailable,
+        unavailableNotified: options.unavailable,
+        lastKind: 'transient',
+        generation: 1,
+      },
+    ],
+  };
+}
+
+describe('改道候选的观察态健康门', () => {
+  test('unavailable 候选不进改道；心跳成功恢复后才重新成为候选', async () => {
+    const at = 5_000_000;
+    const harness = makeHarness({
+      scripts: [[DONE]],
+      characters: [qimo, dshWorker],
+      reroute: { policy: deployedLikePolicy(), records: [record('dsh', dshWorker.model!, 'dsh')] },
+      now: () => at,
+      breakerSnapshot: dshObservationSnapshot(at, { unavailable: true, heartbeatFailures: 3 }),
+    });
+
+    const first = harness.assign('unavailable 时正式活');
+    await waitForTerminal(harness, first.id);
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+    expect(harness.calls.map((call) => call.prompt)).toEqual([LANE_QWEN_PING_PROMPT]);
+    expect(harness.failoverSteps()).toHaveLength(0);
+
+    expect(harness.requestHeartbeat('dsh')).toBe(true);
+    await waitFor(() => harness.channelView('dsh')?.observation === 'healthy', 'dsh 心跳恢复');
+
+    const recovered = harness.assign('恢复后正式活');
+    await waitForTerminal(harness, recovered.id);
+    expect(harness.statusOf(recovered.id)?.status).toBe('completed');
+    const formal = harness.calls.filter((call) => call.prompt.includes('恢复后正式活'));
+    expect(formal).toHaveLength(1);
+    expect(formal[0]?.kind).toBe('dsh');
+    expect(harness.failoverSteps()).toHaveLength(1);
+  });
+
+  test('候选生成后、spawn 前心跳转 unavailable：最终 admit 仍拒绝，零正式进程与执行开始留痕', async () => {
+    const at = 5_000_000;
+    const warmLane = (lane: string, kinds: readonly AgentKind[], keyword: string): LaneRule => ({
+      lane,
+      agentKinds: kinds,
+      modelKeywords: [keyword],
+      warmup: { idleThresholdMs: 0, pingTimeoutMs: 1_000, pingPrompt: `ping ${lane}` },
+    });
+    const harness = makeHarness({
+      scripts: [[DONE]],
+      characters: [qimo, dshWorker],
+      reroute: { policy: deployedLikePolicy(), records: [record('dsh', dshWorker.model!, 'dsh')] },
+      laneTable: [warmLane('qwen', ['openclaw'], 'qwen4'), warmLane('dsh', ['dsh'], 'dsh/default')],
+      now: () => at,
+      breakerSnapshot: dshObservationSnapshot(at, {
+        unavailable: false,
+        heartbeatFailures: 2,
+        nextHeartbeatAt: at,
+      }),
+      pingByModel: {
+        [qimo.model!]: [PING_DEAD],
+        [dshWorker.model!]: [{ type: 'message', text: 'candidate warm' }],
+      },
+      heartbeat: [PING_DEAD],
+      gatedPingModel: dshWorker.model!,
+      gateHeartbeat: true,
+    });
+
+    const task = harness.assign('竞态正式活');
+    await waitFor(() => harness.failoverSteps().length === 1, '候选已生成');
+    await waitFor(
+      () => harness.calls.some((call) => call.prompt === RATE_LIMIT_HEARTBEAT_PROMPT),
+      '到期心跳已在途'
+    );
+    harness.releaseHeartbeat();
+    await waitFor(() => harness.channelView('dsh')?.observation === 'unavailable', '候选生成后健康恶化');
+    harness.releasePing();
+    await waitForTerminal(harness, task.id);
+
+    expect(harness.statusOf(task.id)?.status).toBe('failed');
+    expect(harness.calls.some((call) => call.prompt.includes('竞态正式活'))).toBe(false);
+    expect(harness.stepsOf().filter((step) => step.label === '执行开始')).toHaveLength(0);
+    expect(harness.statusOf(task.id)?.output).toContain('probe_failed');
   });
 });
