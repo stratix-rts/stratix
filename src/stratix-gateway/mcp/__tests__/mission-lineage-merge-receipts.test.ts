@@ -20,10 +20,12 @@
  *   3. 不读真实 dataDir —— 每个用例一份临时目录，跑完即弃。
  */
 
+import { execFileSync } from 'child_process';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 
+import { createGitDeliveryLineageProbeNode } from '../../../app/services/delivery-lineage-node';
 import {
   createMissionManager,
   getMissionDeliveryMergeReceiptReader,
@@ -169,6 +171,77 @@ async function setup(options: SetupOptions = {}): Promise<Fixture> {
     },
   });
   return { store, manager, mission, dataDir, host };
+}
+
+function git(cwd: string, args: readonly string[]): string {
+  return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+}
+
+interface MergeRepoFixture {
+  readonly repoDir: string;
+  readonly base: string;
+  readonly deliveryHead: string;
+  readonly localMerge: string;
+  readonly remoteMerge: string;
+}
+
+/** 本地 delivery_merge 与 GitHub 各造一笔不同 merge；origin/master 只指向后者。 */
+async function makeMergeRepo(remoteMerged: boolean): Promise<MergeRepoFixture> {
+  const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-lineage-real-git-'));
+  tempDirs.push(repoDir);
+  git(repoDir, ['init', '-q', '-b', 'master']);
+  git(repoDir, ['config', 'user.email', 'stratix@example.invalid']);
+  git(repoDir, ['config', 'user.name', 'Stratix Test']);
+  await fs.writeFile(path.join(repoDir, 'delivery.txt'), 'base\n');
+  git(repoDir, ['add', 'delivery.txt']);
+  git(repoDir, ['commit', '-q', '-m', 'base']);
+  const base = git(repoDir, ['rev-parse', 'HEAD']);
+  git(repoDir, ['checkout', '-q', '-b', 'feature']);
+  await fs.writeFile(path.join(repoDir, 'delivery.txt'), 'delivered\n');
+  git(repoDir, ['commit', '-qam', 'delivery head']);
+  const deliveryHead = git(repoDir, ['rev-parse', 'HEAD']);
+  git(repoDir, ['checkout', '-q', 'master']);
+  git(repoDir, ['merge', '-q', '--no-ff', 'feature', '-m', 'local delivery merge']);
+  const localMerge = git(repoDir, ['rev-parse', 'HEAD']);
+
+  git(repoDir, ['reset', '-q', '--hard', base]);
+  let remoteMerge = base;
+  if (remoteMerged) {
+    git(repoDir, ['merge', '-q', '--no-ff', 'feature', '-m', 'GitHub PR merge']);
+    remoteMerge = git(repoDir, ['rev-parse', 'HEAD']);
+  }
+  git(repoDir, ['update-ref', 'refs/remotes/origin/master', remoteMerge]);
+  return { repoDir, base, deliveryHead, localMerge, remoteMerge };
+}
+
+function installRealGitProbe(repoDir: string): MissionLineageProbe {
+  const nodeProbe = createGitDeliveryLineageProbeNode({ cwd: () => repoDir, extraBaselineRefs: [] });
+  const probe: MissionLineageProbe = (commit) => {
+    const result = nodeProbe(commit, '');
+    return result === true ? 'ancestor' : result === false ? 'off-master' : 'unknown';
+  };
+  setMissionMergeCommitProbe(probe);
+  return probe;
+}
+
+/** 模拟服务重启：同一个持久世界态，重建 manager，内存守门证据与重评冷却全部清零。 */
+function restartFixture(fixture: Fixture): Fixture {
+  const seq = { mission: 100, notice: 100 };
+  const manager = createMissionManager({
+    store: fixture.store,
+    createId: (prefix) => `${prefix}-${++seq[prefix as 'mission' | 'notice']}`,
+    deliveryLineageGuard: () => emptyEvidenceVerdict(),
+    lineageReevaluationCooldownMs: 0,
+  });
+  const host: McpHost = createCoreMcpHost({
+    store: fixture.store,
+    dataDir: fixture.dataDir,
+    missionLineageReevaluator: {
+      reevaluateDeliveryLineage: (missionId, reevaluateOptions) =>
+        manager.reevaluateDeliveryLineage(missionId, reevaluateOptions),
+    },
+  });
+  return { ...fixture, manager, host };
 }
 
 function missionOf(store: CoreStore, missionId: string): MissionView | undefined {
@@ -453,5 +526,64 @@ describe('lineage 回执读口网关接线（@since task_1798562094611_11 · R2�
     expect(data.mission?.lineage_reevaluation?.code).toBe('no-auditable-merge-evidence');
     expect(data.mission?.lineage_reevaluation?.detail).toContain('读不到账');
     expect(getMissionDeliveryMergeReceiptReader()?.(mission.id)).toBeNull();
+  });
+});
+
+describe('GitHub PR 合并后重启 · 真 git 第二父回执兜底', () => {
+  test('本地 merge 非祖先、localMerge^2=feature head 且 head 在 origin/master ⇒ 真 mission_status 自动关单', async () => {
+    const repo = await makeMergeRepo(true);
+    const probe = installRealGitProbe(repo.repoDir);
+    expect(repo.localMerge).not.toBe(repo.remoteMerge);
+    expect(git(repo.repoDir, ['rev-parse', `${repo.localMerge}^2`])).toBe(repo.deliveryHead);
+    expect(probe(repo.localMerge)).toBe('off-master');
+    expect(probe(repo.deliveryHead)).toBe('ancestor');
+
+    const beforeRestart = await setup();
+    await writeLedgers(
+      beforeRestart.dataDir,
+      [auditLine({ taskId: 't-github-pr', mergeCommit: repo.localMerge })],
+      [bindingLine('t-github-pr', beforeRestart.mission.id)]
+    );
+    const restarted = restartFixture(beforeRestart);
+
+    const data = await callStatus(restarted.host, restarted.mission.id);
+
+    expect(data.mission?.phase).toBe('done');
+    expect(data.mission?.lineage_reevaluation?.code).toBe('auto-closed');
+    expect(data.mission?.lineage_reevaluation?.closed).toBe(true);
+    expect(data.mission?.lineage_reevaluation?.detail).toContain(
+      `本地合并提交 ${repo.localMerge} ↔ 交付 head ${repo.localMerge}^2`
+    );
+    expect(checkpoints(restarted.store, restarted.mission.id)).toContain(
+      `本地合并提交 ${repo.localMerge} ↔ 交付 head ${repo.localMerge}^2`
+    );
+    expect(missionOf(restarted.store, restarted.mission.id)?.phase).toBe('done');
+  });
+
+  test('远端尚未并 feature：本地 merge 与第二父都不在 origin/master ⇒ 负例仍 awaiting_review', async () => {
+    const repo = await makeMergeRepo(false);
+    const probe = installRealGitProbe(repo.repoDir);
+    expect(repo.remoteMerge).toBe(repo.base);
+    expect(git(repo.repoDir, ['rev-parse', `${repo.localMerge}^2`])).toBe(repo.deliveryHead);
+    expect(probe(repo.localMerge)).toBe('off-master');
+    expect(probe(repo.deliveryHead)).toBe('off-master');
+
+    const beforeRestart = await setup();
+    await writeLedgers(
+      beforeRestart.dataDir,
+      [auditLine({ taskId: 't-not-on-remote', mergeCommit: repo.localMerge })],
+      [bindingLine('t-not-on-remote', beforeRestart.mission.id)]
+    );
+    const restarted = restartFixture(beforeRestart);
+
+    const data = await callStatus(restarted.host, restarted.mission.id);
+
+    expect(data.mission?.phase).toBe('awaiting_review');
+    expect(data.mission?.lineage_reevaluation?.code).toBe('no-auditable-merge-evidence');
+    expect(data.mission?.lineage_reevaluation?.closed).toBe(false);
+    expect(data.mission?.lineage_reevaluation?.detail).toContain(repo.localMerge);
+    expect(data.mission?.lineage_reevaluation?.detail).toContain(`${repo.localMerge}^2`);
+    expect(missionOf(restarted.store, restarted.mission.id)?.phase).toBe('awaiting_review');
+    expect(checkpoints(restarted.store, restarted.mission.id)).not.toContain('血统重评自动关单');
   });
 });
