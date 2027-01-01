@@ -27,6 +27,7 @@
  */
 
 import type { ChannelHeartbeatState } from '../channel-heartbeat';
+import type { RateLimitKind, TransportErrorCode } from './transport';
 
 // ============================================================================
 // 常量（与本域既有常量并列）
@@ -75,13 +76,17 @@ export type RateLimitProbeChannelState = Pick<
  *   - `ok`：探针是否拿到回复（1-token 级成功）；
  *   - `elapsedMs`：实耗（ms）；
  *   - `reason`：失败原因（一行人话；成功时不设）—— deferred 死因拼成
- *     `probe_failed:<reason>`。
+ *     `probe_failed:<reason>`；
+ *   - `errorCode` / `rateLimitKind`：本轮 executor 实际收到的结构化错误证据；
+ *     成功、非错误终态与旧调用方不设，接线层不得拿历史准入分类代填。
  */
 export interface RateLimitProbeOutcome {
   readonly attempted: boolean;
   readonly ok: boolean;
   readonly elapsedMs: number;
   readonly reason?: string;
+  readonly errorCode?: TransportErrorCode;
+  readonly rateLimitKind?: RateLimitKind;
 }
 
 /** executor 的入参：有界等待上限（executor 内部自管中止，本模块不 spawn 进程）。 */

@@ -481,8 +481,8 @@ import {
   parseRateLimitQuotaGroups,
   resolveQuotaRecovery,
 } from './cli-transport/rate-limit-breaker';
-// 熔断派单前置探针（@since mission_1798208597515_20 · m4 接线）：决策层**一字不改**，
-//   这里只 import —— 前置门判「探 / 不探」，处置层判「放行 / 顺延留延后档」。
+// 熔断派单前置探针（@since mission_1798208597515_20 · m4 接线）：
+//   前置门判「探 / 不探」，处置层判「放行 / 顺延留延后档」并携带本轮结构化错误证据。
 import {
   RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS,
   decideRateLimitProbe,
@@ -7213,6 +7213,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             const probeController = new AbortController();
             let ok = false;
             let reason: string | undefined = '探针未给出终态';
+            let errorCode: TransportErrorCode | undefined;
+            let rateLimitKind: RateLimitKind | undefined;
             const spawnedAt = breakerNow();
             for await (const event of rawTransportFor(kind).spawn(
               RATE_LIMIT_HEARTBEAT_PROMPT,
@@ -7236,6 +7238,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               if (event.type === 'error') {
                 ok = false;
                 reason = `${event.code}: ${event.message}`;
+                errorCode = event.code;
+                rateLimitKind = event.rateLimitKind;
                 break;
               }
             }
@@ -7244,6 +7248,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               ok,
               elapsedMs: Math.max(0, breakerNow() - spawnedAt),
               ...(reason !== undefined ? { reason } : {}),
+              ...(errorCode !== undefined ? { errorCode } : {}),
+              ...(rateLimitKind !== undefined ? { rateLimitKind } : {}),
             };
           } catch (error) {
             // 永远 resolve 口径：探针失败**不许**把派单链带崩（接线层收口）。
@@ -7298,16 +7304,23 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           }
           if (!admission.allowed) {
             // 探针失败（或放行后闸仍拒）⇒ 任务留延后档：**不碰真实 transport**。
+            const errorCode =
+              disposition.action === 'defer' ? disposition.outcome.errorCode ?? 'rate_limited' : 'rate_limited';
+            const rateLimitKind =
+              errorCode !== 'rate_limited'
+                ? undefined
+                : disposition.action === 'defer'
+                  ? disposition.outcome.errorCode === 'rate_limited'
+                    ? disposition.outcome.rateLimitKind ?? 'transient'
+                    : admission.rateLimitKind ?? 'transient'
+                  : admission.rateLimitKind;
             const fastFail =
               disposition.action === 'defer'
                 ? {
                     ...admission,
-                    // 死因可见：`taskErrorText` 对 rate_limited 的 message 原样透传 ⇒
-                    //   output 会是「CLI 触发上游限流：probe_failed:<reason>」——
-                    //   前缀判据成立 + 死因可见（packages/task-engine 一字不改）。
                     message: `${disposition.failureCode}（${disposition.detail}）`,
                     retryAfterMs: disposition.extendCooldownMs,
-                    rateLimitKind: admission.rateLimitKind ?? 'transient',
+                    ...(rateLimitKind !== undefined ? { rateLimitKind } : {}),
                   }
                 : admission;
             // 冷却期内 / half-open 名额已被占：不创建 CLI 进程。
@@ -7321,9 +7334,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             yield {
               type: 'error',
               message: fastFail.message ?? '上游限流，通道已熔断',
-              code: 'rate_limited',
+              code: errorCode,
               ...(fastFail.retryAfterMs !== undefined ? { retryAfterMs: fastFail.retryAfterMs } : {}),
-              ...(fastFail.rateLimitKind !== undefined ? { rateLimitKind: fastFail.rateLimitKind } : {}),
+              ...(rateLimitKind !== undefined ? { rateLimitKind } : {}),
             };
             return;
           }
