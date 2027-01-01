@@ -7154,10 +7154,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     kind: AgentKind,
     real: TaskTransportPort,
     taskId: string,
-    hooks?: BreakerSpawnHooks
+    hooks: BreakerSpawnHooks | undefined,
+    model: string | null
   ): TaskTransportPort => ({
     async *spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
-      const nominalModel = nominalModelOfTask(taskId);
+      const nominalModel = model;
       let admission = breaker.admit(kind, nominalModel);
       if (!admission.allowed && admission.blockedBy === 'probe_busy' && hooks?.waitForProbeSlot) {
         // @since task_1797270673953_105：**半开试通位被占** ⇒ 这一路原地等，不烧单。
@@ -7458,14 +7459,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * @param taskId 本轮任务号（@since task_264）：熔断日志要指名是哪条任务。
    * @param hooks 会话留痕钩子（@since task_1797157995870_15）：闸的准入裁决落地时通知调用方
    *   「这单到底拉起进程了没有」—— 缺省 = 不留痕（其它派发路径的既有行为逐字不变）。
+   * @param model 本轮实际承接角色的有效模型；缺省保留原任务名义模型口径。
    */
   const transportFor = (
     kind: AgentKind,
     taskId: string,
-    hooks?: BreakerSpawnHooks
+    hooks?: BreakerSpawnHooks,
+    model: string | null = nominalModelOfTask(taskId)
   ): TaskTransportPort => {
     const real = rawTransportFor(kind);
-    return wrapWithRateLimitBreaker(kind, real, taskId, hooks);
+    return wrapWithRateLimitBreaker(kind, real, taskId, hooks, model);
   };
 
   /**
@@ -12710,7 +12713,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       try {
         // 续轮跟着**执行中的车道**走（@since task_1798430768293_14）：首发改道后 kind / 模型 / 车道画像
         //   都按 roundKind / roundCharacter 取（此前闭包只认首发 kind ⇒ 改道后一追加重启指令就回死池）。
-        const transport = transportFor(roundKind, task.id);
+        const transport = transportFor(roundKind, task.id, undefined, roundCharacter.model ?? null);
         // 车道画像（@since task_1797493732943_7）：续轮与首发同一车道口径（idle 窗口展开见 spawn 参数）。
         const steerLane = laneOfCharacter(roundCharacter.id, roundKind);
         // 续轮换新进程（@since task_1797371362163_5）：续轮是**新的 spawn** ⇒ idle / wall-clock
@@ -12996,7 +12999,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   冷却期内的快速失败、pull / 续段路径的既有语义**逐字不动**。
         waitForProbeSlot: true,
       });
-      let transport = transportFor(roundKind, task.id, transportHooksFor(roundKind));
+      let transport = transportFor(roundKind, task.id, transportHooksFor(roundKind), roundCharacter.model ?? null);
       // —— 车道预热探针 + 池级改道环（@since task_1797483518554_3 · task_1798430768293_14）——
       //   车道闲置超过阈值 ⇒ **首单派前**先发 1-token ping 等端点挂载完成，**再**放正式 spawn。
       //   预热失败 / 超时 ⇒ **池级故障**（@since task_1798430768293_14 · mission_1798419025184_65）：端点死了，
@@ -13083,7 +13086,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         roundCharacter = targetProfile;
         taskLane = laneOfCharacter(roundCharacter.id, roundKind);
         occupyLaneSlot(task.characterId, taskLane);
-        transport = transportFor(roundKind, task.id, transportHooksFor(roundKind));
+        transport = transportFor(roundKind, task.id, transportHooksFor(roundKind), roundCharacter.model ?? null);
         prompt = promptFor(roundKind);
       }
       if (warmup !== null && warmup.disposition === 'reject') {
@@ -13390,7 +13393,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               if (rerouteProfile !== undefined && rerouteProfile.agentKind != null) {
                 roundKind = rerouteProfile.agentKind;
                 roundCharacter = rerouteProfile;
-                transport = transportFor(roundKind, task.id, transportHooksFor(roundKind));
+                transport = transportFor(roundKind, task.id, transportHooksFor(roundKind), roundCharacter.model ?? null);
               }
               bootCrashContinue = true;
               break;
@@ -13561,7 +13564,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       );
     };
     try {
-      const transport = transportFor(kind, task.id);
+      const transport = transportFor(kind, task.id, undefined, character.model ?? null);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
       recorder.step(task.id, '计划已批准', '续段执行');
       /** 瞬时过载退避的轮次状态（@since task_1797546021157_1）—— 同一轮里多次重拉共用一份。 */

@@ -15,6 +15,8 @@
  */
 
 import { resetBus } from '../../core/bus';
+import { unknownCompetence, type CapabilityRecord } from '../../core/capability/types';
+import { defaultPolicy } from '../../core/dispatch-policy/defaults';
 import { createSessionManager, type SessionEvent } from '../../core/session';
 import { createStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
@@ -40,6 +42,7 @@ import {
   RATE_LIMIT_HEARTBEAT_TIMEOUT_MS,
   type RateLimitBreakerOptions,
   type TaskPersistRecord,
+  type TaskServiceDeps,
   type TaskTransportFactory,
 } from '../services/task-service';
 import { RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS } from '../services/cli-transport/rate-limit-probe';
@@ -641,6 +644,9 @@ function makeHarness(
     readonly logger?: (line: string) => void;
     /** 会话域写入面（缺省 = 接一个夹具会话域，事件进 sessionEvents）。 */
     readonly withSessions?: boolean;
+    readonly dispatchPolicy?: TaskServiceDeps['dispatchPolicy'];
+    readonly capabilityStore?: TaskServiceDeps['capabilityStore'];
+    readonly laneTable?: TaskServiceDeps['laneTable'];
   } = {},
 ): Harness {
   resetBus();
@@ -690,6 +696,9 @@ function makeHarness(
     rateLimitBreaker: { now, baseCooldownMs: 1_000, maxCooldownMs: 8_000, ...breakerOptions },
     ...(extras.withSessions === false ? {} : { sessions }),
     ...(extras.logger ? { logger: extras.logger } : {}),
+    ...(extras.dispatchPolicy ? { dispatchPolicy: extras.dispatchPolicy } : {}),
+    ...(extras.capabilityStore ? { capabilityStore: extras.capabilityStore } : {}),
+    ...(extras.laneTable ? { laneTable: extras.laneTable } : {}),
   });
   const stop = service.start();
 
@@ -771,6 +780,94 @@ function gated(
  */
 const realTaskCalls = (records: readonly SpawnRecord[]): SpawnRecord[] =>
   records.filter((call) => call.prompt !== RATE_LIMIT_HEARTBEAT_PROMPT);
+
+const capabilityRecord = (model: string, pool: string): CapabilityRecord => ({
+  key: `openclaw+${model}`,
+  runtime: 'openclaw',
+  model,
+  competence: unknownCompetence(),
+  evidence: {},
+  modalities: {},
+  labels: [],
+  pool,
+});
+
+describe('openclaw 改道：熔断跟随本轮实际承接角色模型', () => {
+  test('qwen 首发保持 qwen；改道 GLM 后准入与限流结算只写 GLM，qwen 既有失败不变', async () => {
+    const qwen = openclawCharacter('ch-qwen-reroute', QWEN_MODEL);
+    const glm = openclawCharacter('ch-glm-reroute', GLM_MODEL);
+    const pingPrompt = 'ping qwen reroute';
+    const harness = makeHarness(
+      [
+        scripted({ type: 'message', text: 'qwen warmup ok' }),
+        scripted(RATE_LIMIT_EVENT),
+        scripted({ type: 'error', code: 'cli_error', message: 'qwen endpoint down' }),
+        scripted(RATE_LIMIT_EVENT),
+      ],
+      () => 5_000_000,
+      { heartbeatBaseIntervalMs: 60_000 },
+      {
+        laneTable: [{
+          lane: 'qwen-reroute',
+          agentKinds: ['openclaw'],
+          modelKeywords: ['qwen4-35b-a3b'],
+          warmup: { idleThresholdMs: 0, pingTimeoutMs: 1_000, pingPrompt },
+        }],
+        dispatchPolicy: {
+          get: () => ({
+            policy: {
+              ...defaultPolicy(),
+              pools: {
+                qwen: { modelFamilies: ['qwen'], concurrency: 1 },
+                glm: { modelFamilies: ['glm'], concurrency: 1 },
+              },
+              priority: { default: ['qwen', 'glm'], byKind: {} },
+            },
+          }),
+        },
+        capabilityStore: { load: () => ({ records: [capabilityRecord(GLM_MODEL, 'glm')] }) },
+      },
+    );
+    harness.store.setState((state) => ({
+      ...state,
+      characters: [qwen, glm],
+      detectedAgents: [detectedOpenclaw],
+    }));
+    try {
+      const first = harness.assign('qwen 无改道首发', qwen.id);
+      await tick();
+      expect(harness.statusOf(first.id)?.status).toBe('failed');
+      expect(harness.calls).toHaveLength(2);
+      expect(harness.calls[0]?.prompt).toBe(pingPrompt);
+      expect(harness.calls[0]?.options?.model).toBe(QWEN_MODEL);
+      expect(harness.calls[1]?.prompt).toContain('qwen 无改道首发');
+      expect(harness.calls[1]?.options?.model).toBe(QWEN_MODEL);
+      const qwenBefore = harness.service.rateLimitSnapshot().channels.find(
+        (channel) => channel.model === QWEN_MODEL
+      );
+      expect(qwenBefore?.view).toMatchObject({ status: 'open', observation: 'degraded', failures: 1 });
+
+      const rerouted = harness.assign('qwen 预热失败后改道 GLM', qwen.id);
+      await tick();
+      expect(harness.statusOf(rerouted.id)?.status).toBe('failed');
+      expect(harness.calls).toHaveLength(4);
+      expect(harness.calls[2]?.prompt).toBe(pingPrompt);
+      expect(harness.calls[2]?.options?.model).toBe(QWEN_MODEL);
+      expect(harness.calls[3]?.prompt).toContain('qwen 预热失败后改道 GLM');
+      expect(harness.calls[3]?.options?.model).toBe(GLM_MODEL);
+
+      const channels = harness.service.rateLimitSnapshot().channels;
+      expect(channels.find((channel) => channel.model === GLM_MODEL)?.view).toMatchObject({
+        status: 'open',
+        observation: 'degraded',
+        failures: 1,
+      });
+      expect(channels.find((channel) => channel.model === QWEN_MODEL)).toEqual(qwenBefore);
+    } finally {
+      harness.stop();
+    }
+  });
+});
 
 describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
   test('首个 429 → 当前任务 failed；冷却期内同 kind 任务零业务 spawn（心跳探针除外）', async () => {
