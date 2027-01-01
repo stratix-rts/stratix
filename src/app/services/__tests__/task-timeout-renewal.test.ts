@@ -174,7 +174,8 @@ describe('task-service：补授权受理联动墙钟续期的续期量口径（t
       //   Date.now()（t0 ≥ renewRequestedAt）；而 outcome.at 来自 extendTaskTimeout 内部的
       //   第二次 Date.now()（t1 ≥ t0）—— t0 与 t1 不是同一拍。若拿 t1 当锚，t0/t1 跨毫秒
       //   边界（t1 = t0 + 1）时 newDeadlineAt = t0 + 1000 必差 1ms 假红
-      //   （task_1798754279188_10 全量第 3 轮偶发；本单旧断言复跑 1/15 实证复现）。
+      //   （task_1798754279188_10 全量第 3 轮偶发；WIP 自报复跑 1/15，
+      //   task_1798771431722_13 复跑 0/15 未重现，故以 t0/t1 时间线为准）。
       const renewRequestedAt = Date.now();
       const outcome = await h.service.renewTaskTimeoutAfterPathAuthorization(
         dispatched.id,
@@ -189,7 +190,7 @@ describe('task-service：补授权受理联动墙钟续期的续期量口径（t
       expect(outcome.newDeadlineAt - outcome.oldDeadlineAt).toBe(outcome.addedMs);
       // —— 验收口径：新墙钟 ≥ 受理起点 + 既有 timeout-ms（受理起点 = renewRequestedAt，
       //   不再拿 extend 返回后的 outcome.at 当计算 requestedMs 时的锚）。
-      expect(outcome.newDeadlineAt).toBeGreaterThanOrEqual(outcome.at + 1000);
+      expect(outcome.newDeadlineAt).toBeGreaterThanOrEqual(renewRequestedAt + 1000);
     } finally {
       // 收尾：先让假进程退出（在飞轮次结束 ⇒ 墙钟计时器随轮次清掉），再停执行环。
       h.fake.close(0);
