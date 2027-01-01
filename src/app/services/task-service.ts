@@ -1266,6 +1266,7 @@ export interface RateLimitBreakerOptions {
    *   - half-open 的「只放一路试通」在**整组范围内**严格单路（整组共用一个试通名额）；
    *   - 任意一路 **done** ⇒ **整组**恢复（closed）并清零退避；
    *   - 未分组的 kind 行为与今天**逐字一致**（缺省 = 不分组）。
+   *   - 唯一附加维度：openclaw 显式模型按 `kind + model` 分域；无模型角色与其它 kind 仍走上面的旧键。
    *
    * 构造期校验（违反即 `throw new Error`，**不静默忽略**）：
    *   同一个 kind 出现在两个分组 / 某组去重后成员少于 2 个 / 成员不是合法内置 kind。
@@ -1437,6 +1438,8 @@ export interface RateLimitChannelView {
 export interface RateLimitChannelSummary {
   /** 通道键（分组 = 组内首个成员；未分组 = kind 本身）。 */
   readonly key: AgentKind;
+  /** openclaw 显式模型分域；缺省 = 既有 kind / 配额组通道。 */
+  readonly model?: string;
   /** 落在这条通道上的全部 kind（未分组 = `[key]`）。 */
   readonly kinds: readonly AgentKind[];
   /** 既有观察口的状态（status / cooldownUntil / failures / quotaFailures / lastKind / generation）。 */
@@ -1535,13 +1538,15 @@ export type RateLimitSettleResult =
  */
 export interface ChannelHeartbeatLease {
   readonly kind: AgentKind;
+  /** openclaw 显式模型分域；缺省 = 既有 kind / 配额组通道。 */
+  readonly model?: string;
   readonly generation: number;
   readonly token: number;
 }
 
 export interface RateLimitBreaker {
   /** 准入：这条任务能不能真的拉起 CLI 进程。 */
-  admit(kind: AgentKind): RateLimitAdmission;
+  admit(kind: AgentKind, model?: string | null): RateLimitAdmission;
   /**
    * 终局回报（按准入时的世代结算 —— 迟到的旧终态不覆盖更新的状态）。
    *
@@ -1555,10 +1560,11 @@ export interface RateLimitBreaker {
     generation: number,
     outcome: RateLimitOutcome,
     retryAfterMs?: number,
-    rateLimit?: RateLimitSettleInfo
+    rateLimit?: RateLimitSettleInfo,
+    model?: string | null
   ): RateLimitSettleResult;
   /** 观察口。 */
-  stateOf(kind: AgentKind): RateLimitChannelView;
+  stateOf(kind: AgentKind, model?: string | null): RateLimitChannelView;
   /**
    * 等通道恢复（@since task_1797270673953_105）——
    *   **半开试通名额被占**时的那一路：原地等，等试通结算、通道恢复后**自动续跑**。
@@ -1572,7 +1578,7 @@ export interface RateLimitBreaker {
    */
   waitForAdmission(
     kind: AgentKind,
-    options?: { readonly signal?: AbortSignal }
+    options?: { readonly signal?: AbortSignal; readonly model?: string | null }
   ): Promise<RateLimitAdmission | null>;
   /**
    * 观察口：**通道清单**（@since task_264）—— 已经建出来的那些通道。
@@ -1604,7 +1610,7 @@ export interface RateLimitBreaker {
    *
    * 口径：只认领**观察态异常**的通道（健康的不必探）；单飞（一条通道同时只一路探测）。
    */
-  claimHeartbeat(): ChannelHeartbeatLease | null;
+  claimHeartbeat(kind?: AgentKind, model?: string | null): ChannelHeartbeatLease | null;
   /**
    * 结算心跳探测（@since mission_1797720454678_8）：
    *   - 成功 ⇒ **观察态回健康**（受理恢复）+ 审计 + 通知；
@@ -1622,14 +1628,14 @@ export interface RateLimitBreaker {
    *
    * @returns 有没有真的提前（通道健康 ⇒ 本来就没有排期 ⇒ 无事可做）。
    */
-  requestHeartbeatNow(kind: AgentKind): boolean;
+  requestHeartbeatNow(kind: AgentKind, model?: string | null): boolean;
   /**
    * **调整心跳节奏**（@since mission_1797720454678_8）：覆盖某条通道的心跳间隔。
    *
    * @param intervalMs 新间隔（ms）；null = 撤掉覆盖（回到缺省档）。
    * @returns 有没有生效（通道压根没建过 ⇒ false）。
    */
-  setHeartbeatInterval(kind: AgentKind, intervalMs: number | null): boolean;
+  setHeartbeatInterval(kind: AgentKind, intervalMs: number | null, model?: string | null): boolean;
   /**
    * **记一笔零产出判死**（@since task_1798549269842_121）——
    *   受理后**零产出**的运营死因（失败分类码 `idle_timeout`：空闲看门狗判死 /
@@ -1643,7 +1649,7 @@ export interface RateLimitBreaker {
    *
    * @returns 有没有生效（通道压根没建过 ⇒ false；生效即 true）。
    */
-  noteZeroOutputDeath(kind: AgentKind): boolean;
+  noteZeroOutputDeath(kind: AgentKind, model?: string | null): boolean;
   /**
    * **复位观察态**（@since mission_1797720454678_8）—— **逃生舱**。
    *
@@ -1656,11 +1662,15 @@ export interface RateLimitBreaker {
    *
    * @returns 有没有生效（通道压根没建过 ⇒ false）。
    */
-  resetObservation(kind: AgentKind): boolean;
+  resetObservation(kind: AgentKind, model?: string | null): boolean;
 }
 
 /** 通道内部态（可变）。 */
 interface RateLimitChannel {
+  /** 既有 kind / 配额组通道键；显式模型只作为 openclaw 的附加分域。 */
+  readonly key: AgentKind;
+  /** openclaw 显式模型；缺省字段不在 = 旧通道。 */
+  readonly model?: string;
   status: RateLimitStatus;
   /**
    * **退避提示**：上游给的（或本地退避算出的）恢复时刻（ms）——
@@ -1699,7 +1709,7 @@ interface RateLimitHeartbeatSnapshotFields {
 }
 
 /**
- * 造熔断器（每个 kind 一条独立通道）。
+ * 造熔断器（默认每个 kind / 配额组一条通道；openclaw 显式模型另按模型分域）。
  *
  * ============ 状态机 ============
  *   closed  ──429──▶  open ──冷却到期──▶  half_open ──done──▶ closed（退避清零）
@@ -1750,6 +1760,7 @@ interface RateLimitHeartbeatSnapshotFields {
  *   - half-open 的「只放一路试通」在**整组范围内严格单路**（整组只有一个试通名额）；
  *   - 任意一路 **done** ⇒ **整组**恢复（closed）并清零退避；
  *   - 未分组的 kind 行为与今天**逐字一致**（缺省 = 不分组）。
+ *   - 唯一附加维度：openclaw 显式模型按 `kind + model` 分域；无模型角色与其它 kind 仍走上面的旧键。
  */
 export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): RateLimitBreaker {
   const now = options.now ?? ((): number => Date.now());
@@ -1808,7 +1819,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       options.heartbeatMinIntervalMs ?? CHANNEL_HEARTBEAT_MIN_INTERVAL_MS
     ),
   };
-  const channels = new Map<AgentKind, RateLimitChannel>();
+  const channels = new Map<string, RateLimitChannel>();
 
   /**
    * 配额分组的登记表（@since task_260）：kind → 通道键（= 组内首个成员）。
@@ -1861,12 +1872,24 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     parsedQuotaGroups.push(unique);
   }
 
-  const stateFor = (kind: AgentKind): RateLimitChannel => {
-    // 分组里的 kind 落到**同一条**通道（未分组的 kind 落回自己 —— 行为与今天逐字一致）。
+  const scopedModelFor = (kind: AgentKind, model?: string | null): string | null =>
+    kind === 'openclaw' && typeof model === 'string' && model.trim().length > 0 ? model : null;
+  const channelKeyFor = (kind: AgentKind, model?: string | null): string => {
     const key = groupChannel.get(kind) ?? kind;
-    const existing = channels.get(key);
+    const scopedModel = scopedModelFor(kind, model);
+    return scopedModel === null ? key : `${key}\0${scopedModel}`;
+  };
+
+  const stateFor = (kind: AgentKind, model?: string | null): RateLimitChannel => {
+    // 旧通道仍按 kind / 配额组共享；只有 openclaw 显式模型增加一个分域。
+    const key = groupChannel.get(kind) ?? kind;
+    const scopedModel = scopedModelFor(kind, model);
+    const internalKey = channelKeyFor(kind, scopedModel);
+    const existing = channels.get(internalKey);
     if (existing) return existing;
     const created: RateLimitChannel = {
+      key,
+      ...(scopedModel !== null ? { model: scopedModel } : {}),
       status: 'closed',
       cooldownUntil: 0,
       failures: 0,
@@ -1876,7 +1899,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       // 新通道 = **健康**（从没出过事 ⇒ 没有心跳排期）。
       heartbeat: { ...createChannelHeartbeatState(), intervalMs: heartbeatTuning.baseIntervalMs },
     };
-    channels.set(key, created);
+    channels.set(internalKey, created);
     return created;
   };
 
@@ -1982,6 +2005,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         continue;
       }
       channels.set(targetKey, {
+        key: targetKey,
         status: 'open',
         cooldownUntil,
         failures: channel.failures,
@@ -2037,14 +2061,16 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   const persist = (): void => {
     if (!persistence) return;
     const saved: RateLimitBreakerSnapshotChannel[] = [];
-    for (const [key, state] of channels) {
+    for (const state of channels.values()) {
+      // 默认旧快照原样保留；显式模型分域不写入旧 kind 键，也不从默认 GLM 状态猜健康。
+      if (state.model !== undefined) continue;
       // 只存**异常**通道（健康 = 没有排期 = 没有观察结论要记）。
       if (state.status === 'closed' && state.heartbeat.observation === 'healthy') continue;
       // 快照的 status 只认 open / half_open（closed 的通道没有「异常」要记；
       //   万一观察态还异常着，落成 open —— 恢复时按观察态重建）。
       const status: 'open' | 'half_open' = state.status === 'half_open' ? 'half_open' : 'open';
       saved.push({
-        key,
+        key: state.key,
         status,
         cooldownUntil: state.cooldownUntil,
         nextHeartbeatAt: state.heartbeat.nextHeartbeatAt ?? 0,
@@ -2090,8 +2116,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    * why 单飞（`probe_busy`）还在：同一通道同时只探一路 ——
    *   两个进程一起撞上游配额是旧事故的根因，那道闸不许拆。
    */
-  const admitInner = (kind: AgentKind): RateLimitAdmission => {
-    const state = stateFor(kind);
+  const admitInner = (kind: AgentKind, model?: string | null): RateLimitAdmission => {
+    const state = stateFor(kind, model);
     const at = now();
     const observation = state.heartbeat.observation;
 
@@ -2168,8 +2194,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   const channelWaiters = new Map<string, Set<() => void>>();
 
   /** 唤醒这条通道上的等待者（通道状态变了）。 */
-  const notifyChannelWaiters = (kind: AgentKind): void => {
-    const key = groupChannel.get(kind) ?? kind;
+  const notifyChannelWaiters = (kind: AgentKind, model?: string | null): void => {
+    const key = channelKeyFor(kind, model);
     const waiters = channelWaiters.get(key);
     if (!waiters) return;
     channelWaiters.delete(key);
@@ -2184,10 +2210,11 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   const waitForChannelChange = (
     kind: AgentKind,
     delayMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    model?: string | null
   ): Promise<boolean> =>
     new Promise<boolean>((resolve) => {
-      const key = groupChannel.get(kind) ?? kind;
+      const key = channelKeyFor(kind, model);
       let settled = false;
       const waiters = channelWaiters.get(key) ?? new Set<() => void>();
       channelWaiters.set(key, waiters);
@@ -2218,17 +2245,17 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    */
   const waitForAdmission = async (
     kind: AgentKind,
-    options?: { readonly signal?: AbortSignal }
+    options?: { readonly signal?: AbortSignal; readonly model?: string | null }
   ): Promise<RateLimitAdmission | null> => {
     const signal = options?.signal;
     for (;;) {
       if (signal?.aborted) return null;
-      const admission = admit(kind);
+      const admission = admit(kind, options?.model);
       if (admission.allowed) return admission;
       // 轮询兜底：冷却到期没有事件可订阅（熔断器惰性判过期）⇒ 按剩余冷却定期再问一次。
       //   上限 250ms（不热轮询）；下限 25ms（冷却已过期时很快就能再问一次）。
       const delay = Math.min(Math.max(admission.retryAfterMs ?? 0, 25), 250);
-      const woken = await waitForChannelChange(kind, delay, signal);
+      const woken = await waitForChannelChange(kind, delay, signal, options?.model);
       if (!woken) return null;
     }
   };
@@ -2238,9 +2265,10 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     generation: number,
     outcome: RateLimitOutcome,
     retryAfterMs?: number,
-    rateLimit?: RateLimitSettleInfo
+    rateLimit?: RateLimitSettleInfo,
+    model?: string | null
   ): RateLimitSettleResult => {
-    const state = stateFor(kind);
+    const state = stateFor(kind, model);
     const at = now();
 
     if (outcome === 'rate_limited') {
@@ -2345,11 +2373,11 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    *   恢复成「短冷却后再放一路试通」，而不是照着早已过期的旧冷却点判「已过期，不恢复」
    *   （那会让重启后的并发任务全部放行）。没接持久化 ⇒ 直通，行为逐字不变。
    */
-  const admit = (kind: AgentKind): RateLimitAdmission => {
-    if (!persistence) return admitInner(kind);
-    const state = stateFor(kind);
+  const admit = (kind: AgentKind, model?: string | null): RateLimitAdmission => {
+    if (!persistence) return admitInner(kind, model);
+    const state = stateFor(kind, model);
     const wasOpen = state.status === 'open';
-    const admission = admitInner(kind);
+    const admission = admitInner(kind, model);
     if (wasOpen && state.status === 'half_open') persist();
     return admission;
   };
@@ -2364,20 +2392,21 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     generation: number,
     outcome: RateLimitOutcome,
     retryAfterMs?: number,
-    rateLimit?: RateLimitSettleInfo
+    rateLimit?: RateLimitSettleInfo,
+    model?: string | null
   ): RateLimitSettleResult => {
     let result: RateLimitSettleResult;
     if (persistence) {
-      const state = stateFor(kind);
+      const state = stateFor(kind, model);
       const before = fingerprintOf(state);
-      result = settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+      result = settleInner(kind, generation, outcome, retryAfterMs, rateLimit, model);
       if (result.applied && fingerprintOf(state) !== before) persist();
     } else {
-      result = settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+      result = settleInner(kind, generation, outcome, retryAfterMs, rateLimit, model);
     }
     // @since task_1797270673953_105：结算就是「通道状态变了」的信号 ⇒ 唤醒在等这一路的那些路
     //   （试通 done ⇒ 通道关闭 ⇒ 等着的那一路立刻能准入；试通又 429 ⇒ 通道重开 ⇒ 它们继续等冷却）。
-    notifyChannelWaiters(kind);
+    notifyChannelWaiters(kind, model);
     return result;
   };
 
@@ -2444,15 +2473,15 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    *   ensureHeartbeatScheduled（「没排期才排期」的原语义），在那里 +1 会让限流证据
    *   污染零产出账；两本账互不顶替，窄口必须分开。
    */
-  const noteZeroOutputDeath = (kind: AgentKind): boolean => {
-    const key = groupChannel.get(kind) ?? kind;
+  const noteZeroOutputDeath = (kind: AgentKind, model?: string | null): boolean => {
+    const key = channelKeyFor(kind, model);
     const existing = channels.get(key);
     if (!existing) return false; // 通道没建过 = 从没出过事（如实不记账）。
     const at = now();
     const before = fingerprintOf(existing);
     existing.heartbeat = noteZeroOutputDeathState(existing.heartbeat, at, heartbeatTuning);
     logBreaker(
-      `[task-service] 零产出判死进账：${key}（${labelFor(kind)}）累计 ${existing.heartbeat.zeroOutputDeaths} 次` +
+      `[task-service] 零产出判死进账：${existing.key}（${labelFor(kind)}）累计 ${existing.heartbeat.zeroOutputDeaths} 次` +
         `（阈值 ${heartbeatTuning.zeroOutputThreshold}；` +
         (existing.heartbeat.zeroOutputDeaths >= heartbeatTuning.zeroOutputThreshold
           ? `已达阈值 ⇒ 该车道退出派单均衡候选`
@@ -2487,17 +2516,24 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    * why 单飞：心跳是**问上游还在不在**—— 两个进程一起问就是两份配额消耗，
    *   而且两份答案可能互相打架（一份 ok 一份 429）。
    */
-  const claimHeartbeat = (): ChannelHeartbeatLease | null => {
+  const claimHeartbeat = (kind?: AgentKind, model?: string | null): ChannelHeartbeatLease | null => {
     const at = now();
     const candidates = [...channels.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    for (const [key, state] of candidates) {
+    for (const [, state] of candidates) {
+      if (kind !== undefined && state.key !== (groupChannel.get(kind) ?? kind)) continue;
+      if (kind !== undefined && (state.model ?? null) !== scopedModelFor(kind, model)) continue;
       if (state.heartbeat.observation === 'healthy') continue;
       if (state.heartbeat.nextHeartbeatAt === null) continue;
       if (at < state.heartbeat.nextHeartbeatAt) continue;
       if (state.heartbeatToken !== undefined) continue;
       const token = ++heartbeatTokenSeq;
       state.heartbeatToken = token;
-      return { kind: state.heartbeatKind ?? key, generation: state.generation, token };
+      return {
+        kind: state.heartbeatKind ?? state.key,
+        ...(state.model !== undefined ? { model: state.model } : {}),
+        generation: state.generation,
+        token,
+      };
     }
     return null;
   };
@@ -2515,8 +2551,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     lease: ChannelHeartbeatLease,
     outcome: ChannelHeartbeatOutcome
   ): RateLimitSettleResult => {
-    const state = stateFor(lease.kind);
-    const key = groupChannel.get(lease.kind) ?? lease.kind;
+    const state = stateFor(lease.kind, lease.model);
+    const key = state.key;
     // 单飞真守卫只有 token（认领时发的唯一序号）；generation 不参与 ——
     // v2 口径：探活证据与正式任务证据**同权**（谁先回来谁说了算），
     // 而探针认领本就不换代（claimHeartbeat 不动 generation），
@@ -2554,13 +2590,13 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       state.generation += 1;
     }
     persist();
-    notifyChannelWaiters(lease.kind);
+    notifyChannelWaiters(lease.kind, lease.model);
     return { applied: true };
   };
 
   /** 服务停止时释放未结算租约（不改变已落快照的心跳相位）。 */
   const releaseHeartbeat = (lease: ChannelHeartbeatLease): void => {
-    const state = stateFor(lease.kind);
+    const state = stateFor(lease.kind, lease.model);
     if (state.heartbeatToken === lease.token) state.heartbeatToken = undefined;
   };
 
@@ -2571,8 +2607,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    *
    * 口径：健康通道没有排期 ⇒ 无事可做（返回 false）；已到期 / 在途 ⇒ 也不动。
    */
-  const requestHeartbeatNow = (kind: AgentKind): boolean => {
-    const key = groupChannel.get(kind) ?? kind;
+  const requestHeartbeatNow = (kind: AgentKind, model?: string | null): boolean => {
+    const key = channelKeyFor(kind, model);
     // 通道压根没建过 ⇒ 无事可做（**不建**它：清单只列真出过事的通道）。
     const state = channels.get(key);
     if (!state) return false;
@@ -2591,8 +2627,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    * @param intervalMs 新间隔（ms）；null = 撤掉覆盖（回到缺省档）。
    * @returns 有没有生效（通道压根没建过 / 从没出过事 ⇒ false）。
    */
-  const setHeartbeatInterval = (kind: AgentKind, intervalMs: number | null): boolean => {
-    const key = groupChannel.get(kind) ?? kind;
+  const setHeartbeatInterval = (kind: AgentKind, intervalMs: number | null, model?: string | null): boolean => {
+    const key = channelKeyFor(kind, model);
     const state = channels.get(key);
     if (!state) return false;
     if (intervalMs === null && state.heartbeat.overrideIntervalMs === null) return false;
@@ -2611,8 +2647,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    * 口径：观察态 ⇒ 健康、心跳排期清掉、退避计数清零、冷却点清零、
    *   「疑似永久不可用」的一次性通知位清掉（下次再坏会重新通知一次）。
    */
-  const resetObservation = (kind: AgentKind): boolean => {
-    const key = groupChannel.get(kind) ?? kind;
+  const resetObservation = (kind: AgentKind, model?: string | null): boolean => {
+    const key = channelKeyFor(kind, model);
     const state = channels.get(key);
     if (!state) return false;
     const wasAbnormal = state.heartbeat.observation !== 'healthy';
@@ -2629,10 +2665,10 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     state.restored = false;
     state.heartbeatToken = undefined;
     persist();
-    notifyChannelWaiters(kind);
+    notifyChannelWaiters(kind, model);
     if (wasAbnormal) {
       logBreaker(
-        `[task-service] 通道观察态复位：${key}（${labelFor(key)}）—— 人工确认通道可用，撤标注回岗（逃生舱）`
+        `[task-service] 通道观察态复位：${state.key}（${labelFor(state.key)}）—— 人工确认通道可用，撤标注回岗（逃生舱）`
       );
     }
     return true;
@@ -2658,8 +2694,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     restored: state.restored,
   });
 
-  const stateOf = (kind: AgentKind): RateLimitChannelView => {
-    const state = stateFor(kind);
+  const stateOf = (kind: AgentKind, model?: string | null): RateLimitChannelView => {
+    const state = stateFor(kind, model);
     return viewOf(state);
   };
 
@@ -2675,15 +2711,26 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    */
   const list = (): readonly RateLimitChannelSummary[] => {
     const summaries: RateLimitChannelSummary[] = [];
-    for (const [key, channel] of channels) {
+    for (const channel of channels.values()) {
       summaries.push({
-        key,
-        kinds: groupMembers.get(key) ?? [key],
+        key: channel.key,
+        ...(channel.model !== undefined ? { model: channel.model } : {}),
+        kinds: groupMembers.get(channel.key) ?? [channel.key],
         view: viewOf(channel),
       });
     }
-    // 按通道键排序（字符串序）⇒ 读口输出稳定、可 diff。
-    summaries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    // 旧通道在前，显式模型再按模型名排序 ⇒ 读口输出稳定、可 diff。
+    summaries.sort((a, b) =>
+      a.key < b.key
+        ? -1
+        : a.key > b.key
+          ? 1
+          : (a.model ?? '') < (b.model ?? '')
+            ? -1
+            : (a.model ?? '') > (b.model ?? '')
+              ? 1
+              : 0
+    );
     return summaries;
   };
 
@@ -6222,6 +6269,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     deps.logger(line);
   };
 
+  const rateLimitProbeModel = (kind: AgentKind, model: string | null): string | null =>
+    kind === 'openclaw' && model !== null && model.trim().length > 0 ? model : null;
+  const rateLimitProbeModelLabel = (model: string | null): string => model ?? 'default';
+  const rateLimitProbeSpawnOptions = (input: {
+    readonly model: string | null;
+    readonly signal: AbortSignal;
+    readonly timeoutMs: number;
+  }): SpawnOptions => ({
+    timeoutMs: input.timeoutMs,
+    maxOutputEvents: RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS,
+    signal: input.signal,
+    ...(input.model !== null ? { model: input.model } : {}),
+  });
+
   /**
    * 通道剩余冷却毫秒（@since task_264）—— 拿不到就返回 undefined（**不编 0**）。
    *
@@ -6229,8 +6290,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   或这一轮结算被换代保护丢弃（迟到的旧终态）
    *   ⇒ 这时「剩余 0」是**假话**，日志里应写 unknown。
    */
-  const cooldownRemainingMs = (kind: AgentKind): number | undefined => {
-    const view = breaker.stateOf(kind);
+  const cooldownRemainingMs = (kind: AgentKind, model?: string | null): number | undefined => {
+    const view = breaker.stateOf(kind, model);
     if (view.cooldownUntil <= 0) return undefined;
     const remaining = view.cooldownUntil - breakerNow();
     return remaining > 0 ? remaining : undefined;
@@ -6270,9 +6331,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /** 熔断窗判据（来源：gateway `breakerGateBlock`；返回非 null = 改道这条候选被窗压住）。 */
   const bootCrashBreakerBlock = (
     snapshot: TaskRateLimitSnapshot,
-    kind: AgentKind
+    kind: AgentKind,
+    model?: string | null
   ): string | null => {
-    const channel = snapshot.channels.find((item) => item.kinds.some((itemKind) => itemKind === kind));
+    const scopedModel = kind === 'openclaw' ? (model ?? undefined) : undefined;
+    const channel = snapshot.channels.find(
+      (item) => item.kinds.some((itemKind) => itemKind === kind) && item.model === scopedModel
+    );
     if (channel === undefined) return null; // 没记录 = 通道没病 = 放行
     if (channel.view.status !== 'open') return null;
     if (channel.view.cooldownUntil - snapshot.now <= 0) return null;
@@ -6345,7 +6410,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const kind = profile.agentKind ?? null;
       if (kind === null || !isBindableAgentKind(kind)) continue;
       if (!isCharacterAvailable(profile.id)) continue;
-      if (bootCrashBreakerBlock(rateLimitSnapshot(), kind) !== null) continue;
+      if (bootCrashBreakerBlock(rateLimitSnapshot(), kind, profile.model) !== null) continue;
       if (bootCrashRequiredEnv(kind).length > 0) continue;
       // 池归属按**角色**解（不是按通道折叠）：同通道的两个角色可以落在不同的池里。
       const pool = resolveCharacterPool({
@@ -7019,7 +7084,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         .getState()
         .characters.find((item) => item.id === task.characterId)?.agentKind;
       if (!kind) return;
-      breaker.noteZeroOutputDeath(kind);
+      breaker.noteZeroOutputDeath(kind, nominalModelOfTask(task.id));
     } catch (error) {
       logger(`[task-service] 零产出判死进账抛错（不影响失败收尾）：${describe(error)}`);
     }
@@ -7089,10 +7154,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     kind: AgentKind,
     real: TaskTransportPort,
     taskId: string,
-    hooks?: BreakerSpawnHooks
+    hooks: BreakerSpawnHooks | undefined,
+    model: string | null
   ): TaskTransportPort => ({
     async *spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
-      let admission = breaker.admit(kind);
+      const nominalModel = model;
+      let admission = breaker.admit(kind, nominalModel);
       if (!admission.allowed && admission.blockedBy === 'probe_busy' && hooks?.waitForProbeSlot) {
         // @since task_1797270673953_105：**半开试通位被占** ⇒ 这一路原地等，不烧单。
         //   why：进程压根没拉起（零工作），判死就是白死 —— 而判死会让编组任务连坐
@@ -7102,7 +7169,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         hooks?.onDefer?.(admission);
         logger(`[task-service] ${kind} 熔断试通位被占，等待放行：${admission.message ?? ''}`);
         logRateLimit(`[task-service] 熔断暂挂（等待试通位） kind=${kind} 任务=${taskId}`);
-        const resumed = await breaker.waitForAdmission(kind, { signal: options?.signal });
+        const resumed = await breaker.waitForAdmission(kind, { signal: options?.signal, model: nominalModel });
         if (resumed) {
           admission = resumed;
         }
@@ -7117,7 +7184,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   边界纪律：探针走 {@link rawTransportFor}（与心跳同路）—— **绝不**创建
         //   正式任务的 CLI 进程；顺延只写「失败次数 +1」这条证据，冷却点仍只由
         //   上游证据推动（mission_1797712759344_10 纪律）。
-        const view = breaker.stateOf(kind);
+        const view = breaker.stateOf(kind, nominalModel);
         const probeGate =
           admission.blockedBy === 'probe_busy'
             ? 'skip_healthy' // 单飞纪律：试通位被占 ⇒ 不再另发探针，走既有等待/快速失败
@@ -7128,7 +7195,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               });
         if (probeGate === 'probe_now') {
           const probeAt = breakerNow();
-          logRateLimit(`[task-service] 冷却到期但通道仍不可用 ⇒ 派单前置探针 kind=${kind} 任务=${taskId}`);
+          const probeModel = rateLimitProbeModel(kind, nominalModel);
+          logRateLimit(
+            `[task-service] 冷却到期但通道仍不可用 ⇒ 派单前置探针 kind=${kind} model=${rateLimitProbeModelLabel(probeModel)} 任务=${taskId}`
+          );
           let probeOutcome: RateLimitProbeOutcome;
           try {
             // executor 仿既有心跳探测（runDueHeartbeat）：最小提示 + 有界等待 +
@@ -7137,11 +7207,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             let ok = false;
             let reason: string | undefined = '探针未给出终态';
             const spawnedAt = breakerNow();
-            for await (const event of rawTransportFor(kind).spawn(RATE_LIMIT_HEARTBEAT_PROMPT, {
-              timeoutMs: RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS,
-              maxOutputEvents: RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS,
-              signal: probeController.signal,
-            })) {
+            for await (const event of rawTransportFor(kind).spawn(
+              RATE_LIMIT_HEARTBEAT_PROMPT,
+              rateLimitProbeSpawnOptions({
+                model: probeModel,
+                timeoutMs: RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS,
+                signal: probeController.signal,
+              })
+            )) {
               if (event.type === 'message') {
                 ok = true;
                 reason = undefined;
@@ -7182,26 +7255,34 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             failures: view.heartbeatFailures + 1,
           });
           if (disposition.action === 'proceed') {
-            logRateLimit(`[task-service] 前置探针成功 ⇒ 放行派单 kind=${kind} 实耗=${probeOutcome.elapsedMs}ms 任务=${taskId}`);
+            logRateLimit(
+              `[task-service] 前置探针成功 ⇒ 放行派单 kind=${kind} model=${rateLimitProbeModelLabel(probeModel)} 实耗=${probeOutcome.elapsedMs}ms 任务=${taskId}`
+            );
           } else {
-            logger(`[task-service] ${kind} 前置探针失败，任务留延后档：${disposition.detail}`);
-            logRateLimit(`[task-service] 派单前置探针失败 kind=${kind} 死因=${disposition.failureCode} 顺延=${disposition.extendCooldownMs}ms 任务=${taskId}`);
+            logger(
+              `[task-service] ${kind} 前置探针失败（model=${rateLimitProbeModelLabel(probeModel)}），任务留延后档：${disposition.detail}`
+            );
+            logRateLimit(
+              `[task-service] 派单前置探针失败 kind=${kind} model=${rateLimitProbeModelLabel(probeModel)} 死因=${disposition.failureCode} 顺延=${disposition.extendCooldownMs}ms 任务=${taskId}`
+            );
           }
           // **证据先落熔断器**（探针证据与心跳证据同权）：把下一次心跳提到此刻 →
           //   认领 → 结算。失败档结算**不动冷却点** —— 顺延由本条拒派事件口头交代，
           //   冷却点只由上游证据推动（mission_1797712759344_10 纪律）。
           //   认领不到（无排期 / 名额被占）⇒ 跳过证据结算，不硬造。
-          breaker.requestHeartbeatNow(kind);
-          const lease = breaker.claimHeartbeat();
+          breaker.requestHeartbeatNow(kind, probeModel);
+          const lease = breaker.claimHeartbeat(kind, probeModel);
           if (lease !== null) {
             const outcome = disposition.action === 'proceed' ? 'done' : 'failed';
             const result = breaker.settleHeartbeat(lease, outcome);
-            logRateLimit(`[task-service] 前置探针证据结算 kind=${lease.kind} 结果=${outcome} 生效=${result.applied ? '是' : '否'} 任务=${taskId}`);
+            logRateLimit(
+              `[task-service] 前置探针证据结算 kind=${lease.kind} model=${rateLimitProbeModelLabel(probeModel)} 结果=${outcome} 生效=${result.applied ? '是' : '否'} 任务=${taskId}`
+            );
           }
           scheduleHeartbeat();
           if (disposition.action === 'proceed') {
             // 探针成功 ⇒ 重新问闸（观察态已回健康）：该放就放，落到下方既有放行路径。
-            admission = breaker.admit(kind);
+            admission = breaker.admit(kind, probeModel);
             if (admission.allowed) {
               logRateLimit(`[task-service] 探针放行 ⇒ 重新准入通过 kind=${kind} 任务=${taskId}`);
             } else {
@@ -7244,7 +7325,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           //   通道在等心跳给证据时来了活 ⇒ 别让这一单等满 15 分钟，把心跳提到此刻。
           //   受探测地板约束（同一通道两次探测之间至少隔 minIntervalMs）⇒
           //   不会变成「每个被拒的派单都探一次」（那是探针自旋）。
-          if (admission.blockedBy === 'heartbeat_pending' && breaker.requestHeartbeatNow(kind)) {
+          if (admission.blockedBy === 'heartbeat_pending' && breaker.requestHeartbeatNow(kind, nominalModel)) {
             scheduleHeartbeat();
             logRateLimit(`[task-service] 有派单需求 ⇒ 提前探 kind=${kind} 任务=${taskId}`);
           }
@@ -7268,14 +7349,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
       // 准入通过 ⇒ 进程**真的要拉起**了（会话留痕的「执行开始」只在这一刻记）。
       hooks?.onAdmitted?.();
-      // —— 模型事实（@since task_1797910368377_15）：这一轮的**名义模型** ——
-      //   角色档案里请求的那个（请求侧事实；实跑侧要等 CLI 回执）。
-      const nominalModel = nominalModelOfTask(taskId);
+      // —— 模型事实（@since task_1797910368377_15）：名义模型已在准入前解析，
+      //   熔断状态、探针与正式任务共用同一份角色档案事实。
       // ① **熔断改道**（@since task_1797910368377_15）：这一轮是**探活放行**
       //   （通道降级后只放一路去取新证据）⇒ 路由变了 ⇒ 必产一条切换事件（不可静默）。
       //   why 看通道态而不是看 admission：admitInner 在「观察态异常且等待窗已过」那条路上
       //   把通道置成 half_open 再放行 —— 那一拍就是改道（判据唯一：熔断器自己的状态）。
-      if (breaker.stateOf(kind).status === 'half_open') {
+      if (breaker.stateOf(kind, nominalModel).status === 'half_open') {
         const reroute = resolveModelSwitch({
           taskId,
           at: Date.now(),
@@ -7311,7 +7391,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       ): void => {
         if (settled) return;
         settled = true;
-        const result = breaker.settle(kind, admission.generation, outcome, retryAfterMs, rateLimit);
+        const result = breaker.settle(kind, admission.generation, outcome, retryAfterMs, rateLimit, nominalModel);
         scheduleHeartbeat();
         // 观测日志（@since task_264 / task_268）：结构化的一行 ——
         //   谁被限了 / 什么分类 / 冷却多久 / **这次结算生效了没有**。
@@ -7321,11 +7401,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 冷却毫秒取**熔断器此刻的真实冷却剩余**；取不到（没开闸 / 迟到终态）写 unknown，
         //   **绝不编 0**（0 会被读成「没有冷却」，那是假话）。
         if (outcome !== 'rate_limited' && result.applied) return;
-        const cooldown = cooldownRemainingMs(kind);
+        const cooldown = cooldownRemainingMs(kind, nominalModel);
         const classification =
           outcome === 'rate_limited'
             ? (rateLimit?.rateLimitKind ?? 'transient')
-            : (breaker.stateOf(kind).lastKind ?? 'unknown');
+            : (breaker.stateOf(kind, nominalModel).lastKind ?? 'unknown');
         logRateLimit(
           `[task-service] 限流结算 kind=${kind} 分类=${classification} 冷却=${cooldown === undefined ? 'unknown' : `${cooldown}ms`} 生效=${result.applied ? '是' : '否'}${result.applied ? '' : ' 原因=换代前派出的任务'} 任务=${taskId}`
         );
@@ -7379,14 +7459,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * @param taskId 本轮任务号（@since task_264）：熔断日志要指名是哪条任务。
    * @param hooks 会话留痕钩子（@since task_1797157995870_15）：闸的准入裁决落地时通知调用方
    *   「这单到底拉起进程了没有」—— 缺省 = 不留痕（其它派发路径的既有行为逐字不变）。
+   * @param model 本轮实际承接角色的有效模型；缺省保留原任务名义模型口径。
    */
   const transportFor = (
     kind: AgentKind,
     taskId: string,
-    hooks?: BreakerSpawnHooks
+    hooks?: BreakerSpawnHooks,
+    model: string | null = nominalModelOfTask(taskId)
   ): TaskTransportPort => {
     const real = rawTransportFor(kind);
-    return wrapWithRateLimitBreaker(kind, real, taskId, hooks);
+    return wrapWithRateLimitBreaker(kind, real, taskId, hooks, model);
   };
 
   /**
@@ -7447,13 +7529,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     activeHeartbeat = { lease, controller };
     let outcome: ChannelHeartbeatOutcome = 'failed';
     let detail = '心跳未给出终态';
-    logRateLimit(`[task-service] 通道心跳探测开始 kind=${lease.kind} generation=${lease.generation}`);
+    const probeModel = lease.model ?? null;
+    logRateLimit(
+      `[task-service] 通道心跳探测开始 kind=${lease.kind} model=${rateLimitProbeModelLabel(probeModel)} generation=${lease.generation}`
+    );
     try {
-      for await (const event of rawTransportFor(lease.kind).spawn(RATE_LIMIT_HEARTBEAT_PROMPT, {
-        timeoutMs: RATE_LIMIT_HEARTBEAT_TIMEOUT_MS,
-        maxOutputEvents: RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS,
-        signal: controller.signal,
-      })) {
+      for await (const event of rawTransportFor(lease.kind).spawn(
+        RATE_LIMIT_HEARTBEAT_PROMPT,
+        rateLimitProbeSpawnOptions({
+          model: probeModel,
+          timeoutMs: RATE_LIMIT_HEARTBEAT_TIMEOUT_MS,
+          signal: controller.signal,
+        })
+      )) {
         if (event.type === 'message') {
           outcome = 'done';
           detail = '上游已返回最小响应';
@@ -7478,7 +7566,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       if (stillStarted) {
         const result = breaker.settleHeartbeat(lease, outcome);
         logRateLimit(
-          `[task-service] 通道心跳结算 kind=${lease.kind} 结果=${outcome} 生效=${result.applied ? '是' : '否'} 下次=${breaker.nextHeartbeatAt() ?? 'none'} 详情=${detail}`
+          `[task-service] 通道心跳结算 kind=${lease.kind} model=${rateLimitProbeModelLabel(probeModel)} 结果=${outcome} 生效=${result.applied ? '是' : '否'} 下次=${breaker.nextHeartbeatAt() ?? 'none'} 详情=${detail}`
         );
       }
       if (activeHeartbeat?.lease.token === lease.token) activeHeartbeat = null;
@@ -12625,7 +12713,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       try {
         // 续轮跟着**执行中的车道**走（@since task_1798430768293_14）：首发改道后 kind / 模型 / 车道画像
         //   都按 roundKind / roundCharacter 取（此前闭包只认首发 kind ⇒ 改道后一追加重启指令就回死池）。
-        const transport = transportFor(roundKind, task.id);
+        const transport = transportFor(roundKind, task.id, undefined, roundCharacter.model ?? null);
         // 车道画像（@since task_1797493732943_7）：续轮与首发同一车道口径（idle 窗口展开见 spawn 参数）。
         const steerLane = laneOfCharacter(roundCharacter.id, roundKind);
         // 续轮换新进程（@since task_1797371362163_5）：续轮是**新的 spawn** ⇒ idle / wall-clock
@@ -12911,7 +12999,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   冷却期内的快速失败、pull / 续段路径的既有语义**逐字不动**。
         waitForProbeSlot: true,
       });
-      let transport = transportFor(roundKind, task.id, transportHooksFor(roundKind));
+      let transport = transportFor(roundKind, task.id, transportHooksFor(roundKind), roundCharacter.model ?? null);
       // —— 车道预热探针 + 池级改道环（@since task_1797483518554_3 · task_1798430768293_14）——
       //   车道闲置超过阈值 ⇒ **首单派前**先发 1-token ping 等端点挂载完成，**再**放正式 spawn。
       //   预热失败 / 超时 ⇒ **池级故障**（@since task_1798430768293_14 · mission_1798419025184_65）：端点死了，
@@ -12998,7 +13086,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         roundCharacter = targetProfile;
         taskLane = laneOfCharacter(roundCharacter.id, roundKind);
         occupyLaneSlot(task.characterId, taskLane);
-        transport = transportFor(roundKind, task.id, transportHooksFor(roundKind));
+        transport = transportFor(roundKind, task.id, transportHooksFor(roundKind), roundCharacter.model ?? null);
         prompt = promptFor(roundKind);
       }
       if (warmup !== null && warmup.disposition === 'reject') {
@@ -13305,7 +13393,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               if (rerouteProfile !== undefined && rerouteProfile.agentKind != null) {
                 roundKind = rerouteProfile.agentKind;
                 roundCharacter = rerouteProfile;
-                transport = transportFor(roundKind, task.id, transportHooksFor(roundKind));
+                transport = transportFor(roundKind, task.id, transportHooksFor(roundKind), roundCharacter.model ?? null);
               }
               bootCrashContinue = true;
               break;
@@ -13476,7 +13564,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       );
     };
     try {
-      const transport = transportFor(kind, task.id);
+      const transport = transportFor(kind, task.id, undefined, character.model ?? null);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
       recorder.step(task.id, '计划已批准', '续段执行');
       /** 瞬时过载退避的轮次状态（@since task_1797546021157_1）—— 同一轮里多次重拉共用一份。 */
