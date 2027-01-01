@@ -136,6 +136,7 @@ import {
   wrapModelRequestTimeoutTransport,
 } from './model-request-timeout';
 import {
+  OPENCLAW_EXEC_PROVISION_TIMEOUT_DEFAULT_MS,
   provisionTimeoutAppliesTo,
   wrapProvisionTimeoutTransport,
 } from './provision-timeout';
@@ -490,16 +491,22 @@ export function createNodeCliTransportFactory(
     //   窗口到点且三信号（输出事件 / 工作区变更 / 会话事件推进）皆零且可读 ⇒ 中止本轮，
     //   合成 error{code:'idle_timeout'} fail-fast（死亡来源链 cat=provision_timeout）；
     //   任一信号命中 ⇒ 解除计时，流逐条透传。预热 ping 不带工作区 ⇒ 天然豁免。
-    //   分工：本单先动手（120s < mrt 180s），abort 会终结 mrt 进行中的尝试 ⇒ 不双杀；
-    //   mrt 保留请求级重试兜底；m19 是分钟级兜底，两者判死口径同源（首句 空闲超时：）。
+    //   分工：网关形态本单先动手（120s < mrt 180s）；exec 形态缺省 300s 覆盖真实模型冷启动、
+    //   冷编译与首次工具调用。mrt 保留请求级重试兜底；m19 是分钟级兜底，判死口径同源（首句 空闲超时：）。
     //   per-task 窗口（@since task_1798591680085_7）：任务合同 provision_timeout_ms ⇒
     //   executionOptionsFor ⇒ SpawnOptions.provisionTimeoutMs ⇒ 包装层**逐轮 spawn** 时优先取它
     //   （包装是工厂级的 —— 每 kind 一次，per-task 值只有 spawn options 带得进来；
     //   事故 task_1798588978752_15 / _20 / _23：qwen 本地 35B 冷启动 120s 三连死，
     //   派单端 idle_timeout_ms=300000 与受理段窗口根本不是同一个东西）。
-    //   缺省（任务没点名）= 120000ms 口径、日志、死因文案逐字不变。
+    //   缺省（任务没点名）：exec=true 用 B06a 真实探针验证过的 300000ms；网关形态与其它任务
+    //   仍回落 120000ms。显式 per-task 值优先级不变，idle / 墙钟 / G2 / 失败判据均不碰。
     const provisionGuarded = provisionTimeoutAppliesTo(kind)
-      ? wrapProvisionTimeoutTransport(guarded, { logger: options.logger })
+      ? wrapProvisionTimeoutTransport(guarded, {
+          logger: options.logger,
+          ...(options.adapterOptions?.exec === true
+            ? { timeoutMs: OPENCLAW_EXEC_PROVISION_TIMEOUT_DEFAULT_MS }
+            : {}),
+        })
       : guarded;
     // openclaw 通道的网关形态 ⇒ worker 本体不在 Stratix 的隔离组里（留痕，见上面的注释）。
     if (kind === 'openclaw' && options.adapterOptions?.exec !== true && !openclawGatewayFormNoted) {

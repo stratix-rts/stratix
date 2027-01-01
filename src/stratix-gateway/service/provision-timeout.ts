@@ -35,8 +35,8 @@
  * ============ 与既有两道防线的分工（不重复杀，不互相代管）============
  *   - model-request-timeout（mrt）：**请求级**窗口（180s / 车道画像），管「首个模型请求
  *     之后的每一段静默」，判据 = 同一套三信号。它**不专门管受理段**（本轮首次武装计时
- *     从 spawn 调用起算，语义与 mrt 重叠但窗口更短、且解封时刻不同 —— 见下）；
- *   - 本模块（provision-timeout）：**受理段**窗口（缺省 120s，短于 mrt 的 180s），
+ *     从 spawn 调用起算，语义与 mrt 重叠；网关形态窗口更短，exec 形态用 300s 冷启动窗，解封时刻不同 —— 见下）；
+ *   - 本模块（provision-timeout）：**受理段**窗口（普通缺省 120s；OpenClaw exec 缺省 300s），
  *     首个非 accepted 事件或任一拍产出证据命中即永久解封；后续静默交回运行期护栏；
  *   - m19（probe-dispatch + disposition）：**分钟级**空闲兜底（10 分钟零事件判死 + 自动落
  *     failed），只看传输流、不接探针 —— 它是最后兜底，不是判活依据。
@@ -83,6 +83,17 @@ import type { AgentKind } from '../../core/types';
  *   （mrt 每拍判活 ⇒ 即便两道都武装着，真挂起也是本模块先动手）。
  */
 export const PROVISION_TIMEOUT_DEFAULT_MS = 120_000;
+
+/**
+ * OpenClaw 嵌入式 exec 形态的**受理段缺省窗口**（ms）。
+ *
+ * B06a R4 的两个真实探针在 120s 窗内均遭 provision_timeout；仅把探针窗口改为 300s 后，
+ * 探针 A completed、usage 正常，探针 B 取消与清零正常，后续 R5 四项全绿。真实模型冷启动、
+ * 冷编译与首次工具调用因此统一使用这条既有探针验证过的有限窗口；任务显式值仍优先。
+ * 本常量只由 `options.adapterOptions.exec === true` 的 OpenClaw 装配分支引用，网关形态、
+ * 其它执行体与普通任务继续使用 {@link PROVISION_TIMEOUT_DEFAULT_MS}。
+ */
+export const OPENCLAW_EXEC_PROVISION_TIMEOUT_DEFAULT_MS = 300_000;
 
 /**
  * **死因分类**（死亡来源链的 `cat`）。
@@ -191,7 +202,7 @@ export function wrapProvisionTimeoutTransport<T extends TaskTransportPort>(
       // —— per-task 受理段窗口（@since task_1798591680085_7）——
       //   任务合同 provision_timeout_ms 经 executionOptionsFor 展开进本轮 spawn options
       //   （SpawnOptions.provisionTimeoutMs）；显式给了正整数就优先于包装级 options.timeoutMs
-      //   （服务级缺省 120000ms）—— 包装是**工厂级**的（每 kind 包一次），包装点拿不到任务，
+      //   （普通缺省 120000ms；exec 由工厂传入 300000ms）—— 包装是**工厂级**的（每 kind 包一次），包装点拿不到任务，
       //   per-task 值只有逐轮的 spawn options 带得进来（mrt 车道画像经 options0 取窗口同款风格）。
       //   why 正整数门槛：0 / 负数 / 非有限没有「窗口」语义（0 会把计时器变成全速空转），
       //   按缺省口径回落 —— 不抛错、不打断派单链（可选整数的既有守门风格）。
