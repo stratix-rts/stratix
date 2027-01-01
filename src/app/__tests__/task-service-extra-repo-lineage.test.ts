@@ -568,94 +568,117 @@ describe('附加仓交付血统 · 服务侧接线 + 读面复现（mission_38�
   });
 });
 
-describe('附加仓交付血统 · 重启后持久恢复（registry 的 deliveryAudit.extraRwChanges）', () => {
-  /** 注入恢复端口的第二实例（重启模拟）：不注入 ⇒ 缺省读口会去读真盘，单测绝不走那条。 */
-  function makeRestoredHarness(options: {
-    readonly facts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]>;
-    /** 信封的改动面（缺省 = mission_38 的纯报告交付 ⇒ 读面豁免重评会试图自动关单）。 */
-    readonly changes?: readonly string[];
-  }) {
-    resetBus();
-    const store = createStore();
+// 重启恢复夹具同时供注入端口与真实 registry 读口两组用例使用。
+/** 注入恢复端口的第二实例（重启模拟）：不注入 ⇒ 缺省读口会去读真盘，单测绝不走那条。 */
+function makeRestoredHarness(options: {
+  readonly facts?: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]>;
+  /** 信封的改动面（缺省 = mission_38 的纯报告交付 ⇒ 读面豁免重评会试图自动关单）。 */
+  readonly changes?: readonly string[];
+  readonly additionalTaskIds?: readonly string[];
+  readonly omitDefaultTask?: boolean;
+  readonly onRecoveredFacts?: (
+    facts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null,
+  ) => void;
+}) {
+  resetBus();
+  const store = createStore();
+  store.setState((state) => ({
+    ...state,
+    characters: [CHARACTER],
+    detectedAgents: [...DETECTED],
+    missions: [{
+      id: MISSION_ID,
+      title: '附加仓血统收口',
+      phase: 'awaiting_review',
+      unitIds: [],
+      checkpoints: [{
+        at: 2,
+        note: `交付血统检查：改动 附加仓 ${WORLD_REPO}（基点 ${WORLD_BASE} → ${WORLD_DELIVERED}）`,
+      }],
+      createdAt: 1,
+    }],
+    tasks: options.omitDefaultTask ? [] : [{
+      id: 'task-restored-1',
+      characterId: CHARACTER.id,
+      prompt: '交付一份报告（附加仓里有代码改动）',
+      status: 'completed',
+      createdAt: 900,
+      startedAt: 910,
+      endedAt: 920,
+      output: '执行完毕',
+      missionId: MISSION_ID,
+      workspace: {
+        branch: 'stratix/extra-repo',
+        retain: true,
+        delivery: {
+          allowedPaths: ['reports'],
+          forbiddenPaths: [],
+          verificationCommands: ['npm test'],
+        },
+      },
+    }],
+  }));
+  for (const id of options.additionalTaskIds ?? []) {
     store.setState((state) => ({
       ...state,
-      characters: [CHARACTER],
-      detectedAgents: [...DETECTED],
-      missions: [{
-        id: MISSION_ID,
-        title: '附加仓血统收口',
-        phase: 'awaiting_review',
-        unitIds: [],
-        checkpoints: [{
-          at: 2,
-          note: `交付血统检查：改动 附加仓 ${WORLD_REPO}（基点 ${WORLD_BASE} → ${WORLD_DELIVERED}）`,
-        }],
-        createdAt: 1,
-      }],
-      tasks: [{
-        id: 'task-restored-1',
+      tasks: [...(state.tasks ?? []), {
+        id,
         characterId: CHARACTER.id,
-        prompt: '交付一份报告（附加仓里有代码改动）',
+        prompt: '阻止目标集合提前完成的附加名册任务',
         status: 'completed',
         createdAt: 900,
         startedAt: 910,
         endedAt: 920,
         output: '执行完毕',
         missionId: MISSION_ID,
-        workspace: {
-          branch: 'stratix/extra-repo',
-          retain: true,
-          delivery: {
-            allowedPaths: ['reports'],
-            forbiddenPaths: [],
-            verificationCommands: ['npm test'],
-          },
-        },
       }],
     }));
-    const manager = createTaskManager({ store, now: () => 2000 });
-    const missionManager = createMissionManager({ store });
-    const extraProbe = makeExtraProbe('off-master');
-    const deps: TaskServiceDeps = {
-      getState: (): WorldState => store.getState(),
-      createTransport: () => {
-        throw new Error('重启后的实例不派新任务');
-      },
-      taskManager: manager,
-      persistTask: () => undefined,
-      cwdProvider: () => '/tmp/project-root',
-      deliveryLineageProbe: () => 'off-master',
-      extraRepoDeliveryLineageProbe: extraProbe.probe,
-      extraRepoDeliveryFacts: () => options.facts,
-    };
-    const service = createTaskService(deps);
-    const stop = service.start();
-    const host: McpHost = {
-      ...createCoreMcpHost({ store }),
-      dispatchCommand: (command) => {
-        if (command.type === 'mission.complete') {
-          missionManager.completeMission(command.missionId);
-          return;
-        }
-        if (command.type === 'mission.checkpoint') {
-          // 豁免重评关单前先落证据留痕（与主夹具同一条桥）—— 抛了会被读面的 catch 吞掉。
-          missionManager.checkpointMission(command.missionId, command.note);
-          return;
-        }
-        throw new Error(`本夹具不支持命令 ${command.type}`);
-      },
-      // 信封读面：改动面缺省 = mission_38 的纯报告交付 ⇒ 豁免重评会按「已并回」判并试图关单
-      //   （关单那一步被恢复的守门拒住 —— 正是要钉的形状）。
-      taskResults: fakeTaskResults(() => envelopeOf({
-        headCommit: 'report-commit',
-        changes: options.changes ?? [...REPORT_ONLY],
-        mainProbe: 'off-master',
-      })),
-      deliveryLineage: () => false,
-    };
-    return { store, missionManager, extraProbe, stop, host };
   }
+  const manager = createTaskManager({ store, now: () => 2000 });
+  const missionManager = createMissionManager({ store });
+  const extraProbe = makeExtraProbe('off-master');
+  const deps: TaskServiceDeps = {
+    getState: (): WorldState => store.getState(),
+    createTransport: () => {
+      throw new Error('重启后的实例不派新任务');
+    },
+    taskManager: manager,
+    persistTask: () => undefined,
+    cwdProvider: () => '/tmp/project-root',
+    deliveryLineageProbe: () => 'off-master',
+    extraRepoDeliveryLineageProbe: extraProbe.probe,
+    ...(options.facts ? { extraRepoDeliveryFacts: () => options.facts ?? null } : {}),
+    ...(options.onRecoveredFacts ? { onExtraRepoDeliveryFactsRecovered: options.onRecoveredFacts } : {}),
+  };
+  const service = createTaskService(deps);
+  const stop = service.start();
+  const host: McpHost = {
+    ...createCoreMcpHost({ store }),
+    dispatchCommand: (command) => {
+      if (command.type === 'mission.complete') {
+        missionManager.completeMission(command.missionId);
+        return;
+      }
+      if (command.type === 'mission.checkpoint') {
+        // 豁免重评关单前先落证据留痕（与主夹具同一条桥）—— 抛了会被读面的 catch 吞掉。
+        missionManager.checkpointMission(command.missionId, command.note);
+        return;
+      }
+      throw new Error(`本夹具不支持命令 ${command.type}`);
+    },
+    // 信封读面：改动面缺省 = mission_38 的纯报告交付 ⇒ 豁免重评会按「已并回」判并试图关单
+    //   （关单那一步被恢复的守门拒住 —— 正是要钉的形状）。
+    taskResults: fakeTaskResults(() => envelopeOf({
+      headCommit: 'report-commit',
+      changes: options.changes ?? [...REPORT_ONLY],
+      mainProbe: 'off-master',
+    })),
+    deliveryLineage: () => false,
+  };
+  return { store, missionManager, extraProbe, stop, host };
+}
 
+describe('附加仓交付血统 · 重启后持久恢复（registry 的 deliveryAudit.extraRwChanges）', () => {
   it('① 重启模拟：新实例从恢复端口拿到差量 ⇒ 显式关单被拒 + 读面豁免重评不自动关单', async () => {
     const facts = new Map([[MISSION_ID, [extraRepoDeliveryOf('task-restored-1', worldDelivery())]]]);
     const h = makeRestoredHarness({ facts });
@@ -803,4 +826,485 @@ describe('附加仓交付血统 · 重启后持久恢复（registry 的 delivery
     const orphan = assembleExtraRepoDeliveryFacts([entries[0]!], new Map());
     expect(orphan.size).toBe(0);
   });
+});
+
+
+describe('附加仓交付血统 · registry 有界扫描与完整校验', () => {
+  interface RegistryReadMetrics {
+    readonly bytesRead: () => number;
+    readonly jsonParseSizes: readonly number[];
+    readonly recoveredFacts: () => ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined;
+  }
+
+  async function withRegistry(
+    raw: string | null,
+    additionalTaskIds: readonly string[],
+    run: (harness: ReturnType<typeof makeRestoredHarness>, metrics: RegistryReadMetrics) => Promise<void>,
+    options: { readonly emptyRoster?: boolean } = {},
+  ): Promise<void> {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'registry-scan-'));
+    const previousDataDir = process.env.STRATIX_DATA_DIR;
+    process.env.STRATIX_DATA_DIR = dataDir;
+    let bytesRead = 0;
+    let recoveredFacts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined;
+    let notifyReadDone: () => void = () => undefined;
+    const readDone = new Promise<void>((resolve) => { notifyReadDone = resolve; });
+    const jsonParseSizes: number[] = [];
+    const originalParse = JSON.parse;
+    const parseSpy = jest.spyOn(JSON, 'parse').mockImplementation((text: string) => {
+      jsonParseSizes.push(text.length);
+      return originalParse(text);
+    });
+    const originalReadFile = fs.readFile;
+    const readFileSpy = jest.spyOn(fs, 'readFile').mockImplementation(async (filePath, options) => {
+      try {
+        const result = await originalReadFile(filePath, options);
+        bytesRead += typeof result === 'string' ? Buffer.byteLength(result) : result.byteLength;
+        return result;
+      } finally {
+        notifyReadDone();
+      }
+    });
+    const originalOpen = fs.open;
+    const openSpy = jest.spyOn(fs, 'open').mockImplementation(async (filePath, flags) => {
+      try {
+        const handle = await originalOpen(filePath, flags);
+        const read = handle.read.bind(handle);
+        handle.read = (async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+          const result = await read(buffer, offset, length, position);
+          bytesRead += result.bytesRead;
+          return result;
+        }) as typeof handle.read;
+        const close = handle.close.bind(handle);
+        handle.close = async () => {
+          try {
+            return await close();
+          } finally {
+            notifyReadDone();
+          }
+        };
+        return handle;
+      } catch (error) {
+        notifyReadDone();
+        throw error;
+      }
+    });
+    if (raw !== null) {
+      await fs.mkdir(path.join(dataDir, 'task-workspaces'), { recursive: true });
+      await fs.writeFile(path.join(dataDir, 'task-workspaces', 'registry.json'), raw, 'utf8');
+    }
+    const h = makeRestoredHarness({
+      additionalTaskIds,
+      omitDefaultTask: options.emptyRoster,
+      onRecoveredFacts: (facts) => { recoveredFacts = facts; },
+    });
+    try {
+      await readDone;
+      await flush();
+      await run(h, {
+        bytesRead: () => bytesRead,
+        jsonParseSizes,
+        recoveredFacts: () => recoveredFacts,
+      });
+    } finally {
+      h.stop();
+      parseSpy.mockRestore();
+      readFileSpy.mockRestore();
+      openSpy.mockRestore();
+      if (previousDataDir === undefined) delete process.env.STRATIX_DATA_DIR;
+      else process.env.STRATIX_DATA_DIR = previousDataDir;
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  }
+
+  it('大 registry 不整档 JSON.parse；跨块 extraRwChanges 与转义内容仍完整恢复', async () => {
+    const target = JSON.stringify({
+      taskId: 'task-restored-1',
+      deliveryAudit: {
+        extraRwChanges: [{
+          ...worldDelivery(),
+          committedPaths: ['src/雪".ts', 'src/line\nbreak.ts'],
+          ignored: '引号 "、反斜杠 \\ 与 Unicode \u96ea',
+        }],
+      },
+    }, null, 2);
+    const head = '{"tasks":[{"taskId":"outside","payload":"';
+    const tail = '"},\n' + target + '\n]}';
+    const padding = 256 * 1024 - head.length - tail.indexOf('"extraRwChanges"') - 7;
+    const raw = head + 'x'.repeat(padding) + tail;
+    expect(raw.indexOf('"extraRwChanges"')).toBeLessThan(256 * 1024);
+    expect(raw.indexOf('"extraRwChanges"')).toBeGreaterThan(256 * 1024 - 32);
+
+    await withRegistry(raw, [], async (h, metrics) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
+      expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
+      expect(metrics.bytesRead()).toBe(Buffer.byteLength(raw));
+      expect(Math.max(...metrics.jsonParseSizes)).toBeLessThan(raw.length);
+    });
+  });
+
+  it('目标读完后仍校验到文件尾，保留分块读取但不提前返回', async () => {
+    const target = JSON.stringify({ taskId: 'task-restored-1', deliveryAudit: { extraRwChanges: [worldDelivery()] } });
+    const raw = `{"tasks":[${target},{"taskId":"outside","payload":"${'x'.repeat(700_000)}"}]}`;
+    await withRegistry(raw, [], async (h, metrics) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
+      expect(metrics.bytesRead()).toBe(Buffer.byteLength(raw));
+      expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
+    });
+  });
+
+  it('损坏 JSON 返回 null，不把先扫到的半截事实交给守门', async () => {
+    const target = JSON.stringify({ taskId: 'task-restored-1', deliveryAudit: { extraRwChanges: [worldDelivery()] } });
+    const raw = `{"tasks":[${target},{"taskId":`;
+    await withRegistry(raw, ['task-not-in-registry'], async (h) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+      expect(phaseOf(h.store)).toBe('done');
+      expect(h.extraProbe.calls).toEqual([]);
+    });
+  });
+
+  it('读取失败同样 no-throw 降级，不恢复事实', async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'registry-read-failure-'));
+    const previousDataDir = process.env.STRATIX_DATA_DIR;
+    process.env.STRATIX_DATA_DIR = dataDir;
+    let notifyAttempted: () => void = () => undefined;
+    const attempted = new Promise<void>((resolve) => { notifyAttempted = resolve; });
+    const openSpy = jest.spyOn(fs, 'open').mockImplementation(async () => {
+      notifyAttempted();
+      throw new Error('模拟 EIO');
+    });
+    const h = makeRestoredHarness({});
+    try {
+      await attempted;
+      await flush();
+      expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+      expect(phaseOf(h.store)).toBe('done');
+      expect(h.extraProbe.calls).toEqual([]);
+    } finally {
+      h.stop();
+      openSpy.mockRestore();
+      if (previousDataDir === undefined) delete process.env.STRATIX_DATA_DIR;
+      else process.env.STRATIX_DATA_DIR = previousDataDir;
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('缺失文件与名册外任务都保持无恢复事实的旧行为', async () => {
+    await withRegistry(null, [], async (h) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+      expect(phaseOf(h.store)).toBe('done');
+      expect(h.extraProbe.calls).toEqual([]);
+    });
+    const unrelated = JSON.stringify({
+      tasks: [{ taskId: 'outside', deliveryAudit: { extraRwChanges: [worldDelivery()] } }],
+    });
+    await withRegistry(unrelated, [], async (h) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+      expect(phaseOf(h.store)).toBe('done');
+      expect(h.extraProbe.calls).toEqual([]);
+    });
+  });
+
+
+describe('附加仓交付血统 · registry 确定性差分（真实恢复读口）', () => {
+  interface RegistryReferenceEntry {
+    readonly taskId: string;
+    readonly deliveryAudit?: { readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[] };
+  }
+
+  function referenceFacts(
+    raw: string,
+    additionalTaskIds: readonly string[] = [],
+    emptyRoster = false,
+  ): ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null {
+    try {
+      const registry = JSON.parse(raw) as { readonly tasks?: unknown };
+      const tasks = Array.isArray(registry.tasks) ? registry.tasks : [];
+      const entries = tasks.flatMap((item): RegistryReferenceEntry[] => {
+        if (!item || typeof item !== 'object') return [];
+        const entry = item as {
+          readonly taskId?: unknown;
+          readonly deliveryAudit?: { readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[] };
+        };
+        return typeof entry.taskId === 'string'
+          ? [{ taskId: entry.taskId, deliveryAudit: entry.deliveryAudit }]
+          : [];
+      });
+      const roster = new Map<string, string>();
+      if (!emptyRoster) roster.set('task-restored-1', MISSION_ID);
+      for (const taskId of additionalTaskIds) roster.set(taskId, MISSION_ID);
+      return assembleExtraRepoDeliveryFacts(entries, roster);
+    } catch {
+      return null;
+    }
+  }
+
+  function serializeFacts(
+    facts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined,
+  ): string {
+    return JSON.stringify(facts === undefined ? '<恢复读口未回报>' : facts === null ? null : [...facts]);
+  }
+
+  async function expectReferenceMatch(raw: string, additionalTaskIds: readonly string[] = []): Promise<void> {
+    const expected = referenceFacts(raw, additionalTaskIds);
+    await withRegistry(raw, additionalTaskIds, async (_h, metrics) => {
+      expect(serializeFacts(metrics.recoveredFacts())).toBe(serializeFacts(expected));
+    });
+  }
+
+  const deliveredAgain = {
+    ...worldDelivery(),
+    headCommitTo: '1f9eac3bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    committedPaths: ['src/second.ts'],
+  };
+  const invalid = { ...worldDelivery(), known: false };
+  const target = (change: TaskDeliveryExtraRwChange = worldDelivery()): string => JSON.stringify({
+    taskId: 'task-restored-1',
+    deliveryAudit: { extraRwChanges: [change] },
+  });
+  const validRaw = `{"tasks":[${target()}]}`;
+
+  it.each([
+    {
+      name: '重复 taskId：有效 → 有效，后一个有效 deliveries 覆盖',
+      raw: `{"tasks":[${target()},${target(deliveredAgain)}]}`,
+    },
+    {
+      name: '重复 taskId：无效 → 有效，不得被首个条目触发早停',
+      raw: `{"tasks":[${target(invalid)},${target(deliveredAgain)}]}`,
+    },
+    {
+      name: '重复 taskId：有效 → 无效，保留前一个有效 deliveries',
+      raw: `{"tasks":[${target()},${target(invalid)}]}`,
+    },
+    {
+      name: 'registry taskId 首尾空白先 trim 再查名册',
+      raw: `{"tasks":[${JSON.stringify({ taskId: ' \ttask-restored-1\n ', deliveryAudit: { extraRwChanges: [worldDelivery()] } })}]}`,
+    },
+    {
+      name: '重复 deliveryAudit：后一个空对象覆盖前一个 extraRwChanges',
+      raw: `{"tasks":[{"taskId":"task-restored-1","deliveryAudit":${JSON.stringify({ extraRwChanges: [worldDelivery()] })},"deliveryAudit":{}}]}`,
+    },
+    {
+      name: '重复根 tasks：后一个键决定最终任务数组',
+      raw: `{"tasks":[${target()}],"tasks":[]}`,
+    },
+    {
+      name: 'extraRwChanges 在 taskId 前：与旧 JSON.parse 顺序无关语义一致',
+      raw: `{"tasks":[{"deliveryAudit":${JSON.stringify({ extraRwChanges: [worldDelivery()] })},"taskId":"task-restored-1"}]}`,
+    },
+    {
+      name: '重复 taskId 后置为目标：前置 extraRwChanges 仍需保留',
+      raw: `{"tasks":[{"taskId":"outside","deliveryAudit":${JSON.stringify({ extraRwChanges: [worldDelivery()] })},"taskId":"task-restored-1"}]}`,
+    },
+    {
+      name: '目标之后 JSON 损坏：不得返回已扫描的半截事实',
+      raw: `{"tasks":[${target()}],"broken":`,
+    },
+    {
+      name: '缺失 tasks：空恢复表',
+      raw: '{"other":[]}',
+    },
+    {
+      name: '非数组 tasks：空恢复表',
+      raw: '{"tasks":{}}',
+    },
+    {
+      name: '缺失目标任务：空恢复表',
+      raw: '{"tasks":[{"taskId":"outside"}]}',
+    },
+    {
+      name: '合法目标：参考与新读口相同的控制案例',
+      raw: validRaw,
+    },
+    {
+      name: '名册外任务的 null 差量也保持旧 no-throw 降级',
+      raw: '{"tasks":[{"taskId":"outside","deliveryAudit":{"extraRwChanges":[null]}}]}',
+    },
+  ])('$name', async ({ raw }) => {
+    await expectReferenceMatch(raw);
+  });
+
+  it('空名册目标仍读完并返回空恢复表', async () => {
+    const expected = referenceFacts(validRaw, [], true);
+    await withRegistry(validRaw, [], async (_h, metrics) => {
+      expect(serializeFacts(metrics.recoveredFacts())).toBe(serializeFacts(expected));
+    }, { emptyRoster: true });
+  });
+
+  const DIFFERENTIAL_SEED = 0x51a7e123;
+  const DIFFERENTIAL_CASE_COUNT = 480;
+
+  interface DifferentialCase {
+    readonly raw: string;
+    readonly additionalTaskIds: readonly string[];
+    readonly emptyRoster: boolean;
+  }
+
+  function randomSource(seed: number): () => number {
+    let state = seed >>> 0;
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let value = state;
+      value = Math.imul(value ^ (value >>> 15), value | 1);
+      value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+      return ((value ^ (value >>> 14)) >>> 0) / 0x1_0000_0000;
+    };
+  }
+
+  function escapedKey(key: string, random: () => number): string {
+    if (random() < 0.55) return JSON.stringify(key);
+    const index = Math.floor(random() * key.length);
+    const escape = `\\u${key.charCodeAt(index).toString(16).padStart(4, '0')}`;
+    return `"${key.slice(0, index)}${escape}${key.slice(index + 1)}"`;
+  }
+
+  function fillerRaw(random: () => number): string {
+    const values = [
+      JSON.stringify({
+        text: '雪 😀 引号 " 反斜杠 \\ 换行\n',
+        nested: [true, null, -12.5e3, { tasks: 'nested-not-root', deliveryAudit: [] }],
+      }),
+      JSON.stringify(['跨层', { extraRwChanges: 'nested-not-task' }, 0.125, false]),
+      JSON.stringify(null),
+      JSON.stringify(-0.000125e10),
+    ];
+    return values[Math.floor(random() * values.length)]!;
+  }
+
+  function changeRaw(caseIndex: number, entryIndex: number, random: () => number): string {
+    if (random() < 0.04) return 'null';
+    const headCommitTo = (caseIndex * 16 + entryIndex + 1).toString(16).padStart(40, '0');
+    const change: Record<string, unknown> = {
+      ...worldDelivery(),
+      repo: random() < 0.25 ? '/tmp/雪😀/"\\repo' : WORLD_REPO,
+      headCommitTo,
+      committedPaths: random() < 0.3 ? ['src/雪😀".ts', 'src/line\nbreak.ts'] : [`src/${caseIndex}-${entryIndex}.ts`],
+      filler: '可忽略字段',
+    };
+    const invalidKind = Math.floor(random() * 8);
+    if (invalidKind === 0) change.known = false;
+    else if (invalidKind === 1) change.attributable = false;
+    else if (invalidKind === 2) change.headCommitFrom = headCommitTo;
+    else if (invalidKind === 3) change.headCommitTo = 'not-a-commit';
+    else if (invalidKind === 4) delete change.headCommitFrom;
+    return JSON.stringify(change);
+  }
+
+  function extraChangesRaw(caseIndex: number, random: () => number): string {
+    const nonArray = random();
+    if (nonArray < 0.05) return 'null';
+    if (nonArray < 0.09) return '{}';
+    if (nonArray < 0.12) return '"not-an-array"';
+    const count = Math.floor(random() * 4);
+    return `[${Array.from({ length: count }, (_, index) => changeRaw(caseIndex, index, random)).join(',')}]`;
+  }
+
+  function auditRaw(caseIndex: number, random: () => number): string {
+    if (random() < 0.08) return random() < 0.5 ? 'null' : '[]';
+    const properties = [`${escapedKey('extraRwChanges', random)}:${extraChangesRaw(caseIndex, random)}`];
+    if (random() < 0.16) properties.push(`${escapedKey('extraRwChanges', random)}:${extraChangesRaw(caseIndex, random)}`);
+    if (random() < 0.45) properties.push(`"filler":${fillerRaw(random)}`);
+    return `{${properties.join(',')}}`;
+  }
+
+  function taskRaw(caseIndex: number, random: () => number): string {
+    if (random() < 0.06) return random() < 0.5 ? 'null' : '[]';
+    const taskIds: unknown[] = [
+      'task-restored-1',
+      'task-not-in-registry',
+      ' \ttask-restored-1\n ',
+      'outside',
+      '',
+      null,
+      42,
+    ];
+    const finalTaskId = taskIds[Math.floor(random() * taskIds.length)];
+    const idProperty = `${escapedKey('taskId', random)}:${JSON.stringify(finalTaskId)}`;
+    const auditProperty = `${escapedKey('deliveryAudit', random)}:${auditRaw(caseIndex, random)}`;
+    const properties = random() < 0.5 ? [idProperty, auditProperty] : [auditProperty, idProperty];
+    if (random() < 0.28) properties.unshift(`${escapedKey('taskId', random)}:${JSON.stringify(random() < 0.5 ? 'outside' : ' task-not-in-registry ')}`);
+    if (random() < 0.25) properties.push(`${escapedKey('deliveryAudit', random)}:${random() < 0.45 ? '{}' : auditRaw(caseIndex, random)}`);
+    if (random() < 0.55) properties.push(`"filler":${fillerRaw(random)}`);
+    return `{${properties.join(',')}}`;
+  }
+
+  function alignMarkerAtChunk(raw: string, marker: string, offset: number): string {
+    const markerIndex = raw.indexOf(marker);
+    expect(markerIndex).toBeGreaterThanOrEqual(0);
+    const markerBytes = Buffer.byteLength(raw.slice(0, markerIndex));
+    const overhead = Buffer.byteLength('{"pad":"') + Buffer.byteLength('",');
+    const padding = 256 * 1024 + offset - markerBytes - overhead;
+    expect(padding).toBeGreaterThan(0);
+    return `{"pad":"${'x'.repeat(padding)}",${raw.slice(1)}`;
+  }
+
+  function corruptRaw(raw: string, random: () => number): string {
+    const kind = Math.floor(random() * 5);
+    if (kind === 0) return raw.slice(0, 1 + Math.floor(random() * (raw.length - 1)));
+    if (kind === 1) return `${raw} trailing`;
+    if (kind === 2) return `${raw.slice(0, Math.floor(raw.length / 2))}\u0001${raw.slice(Math.floor(raw.length / 2))}`;
+    if (kind === 3) return raw.replace(':', '::');
+    return raw.replace('"taskId"', '"taskId');
+  }
+
+  function makeDifferentialCase(caseIndex: number, random: () => number): DifferentialCase {
+    let raw: string;
+    if (caseIndex < 24) {
+      const unicodeTarget = {
+        ...worldDelivery(),
+        committedPaths: ['src/😀.ts'],
+      };
+      raw = `{"tasks":[${caseIndex % 3 === 0
+        ? `{"deliveryAudit":{"extraRwChanges":[${JSON.stringify(unicodeTarget)}]},"taskId":"task-restored-1"}`
+        : target(unicodeTarget)}]}`;
+      raw = alignMarkerAtChunk(raw, caseIndex % 2 === 0 ? '"extraRwChanges"' : '😀', caseIndex % 9 - 4);
+    } else {
+      const rootKind = random();
+      if (rootKind < 0.025) raw = 'null';
+      else if (rootKind < 0.05) raw = '[]';
+      else if (rootKind < 0.07) raw = '42';
+      else {
+        const properties = [`"filler":${fillerRaw(random)}`];
+        const tasks = Array.from({ length: Math.floor(random() * 5) }, () => taskRaw(caseIndex, random));
+        const tasksProperty = `${escapedKey('tasks', random)}:[${tasks.join(',')}]`;
+        if (rootKind > 0.12) properties.push(tasksProperty);
+        if (random() < 0.12) properties.push(`${escapedKey('tasks', random)}:${random() < 0.5 ? 'null' : '{}'}`, tasksProperty);
+        if (random() < 0.2) properties.push(`${escapedKey('tasks', random)}:${random() < 0.4 ? '[]' : `[${taskRaw(caseIndex, random)}]`}`);
+        if (random() < 0.35) properties.push(`"tail":${fillerRaw(random)}`);
+        raw = `{${properties.join(',')}}`;
+      }
+      if (random() < 0.24) raw = corruptRaw(raw, random);
+    }
+    return {
+      raw,
+      additionalTaskIds: ['task-not-in-registry'],
+      emptyRoster: caseIndex % 97 === 0,
+    };
+  }
+
+  it(`固定 seed=${DIFFERENTIAL_SEED} 的 ${DIFFERENTIAL_CASE_COUNT} 例与旧 JSON.parse 恢复口径一致`, async () => {
+    const random = randomSource(DIFFERENTIAL_SEED);
+    for (let caseIndex = 0; caseIndex < DIFFERENTIAL_CASE_COUNT; caseIndex += 1) {
+      const testCase = makeDifferentialCase(caseIndex, random);
+      const expected = referenceFacts(testCase.raw, testCase.additionalTaskIds, testCase.emptyRoster);
+      try {
+        await withRegistry(testCase.raw, testCase.additionalTaskIds, async (_h, metrics) => {
+          expect(serializeFacts(metrics.recoveredFacts())).toBe(serializeFacts(expected));
+          if (testCase.raw.length > 1024) {
+            expect(Math.max(...metrics.jsonParseSizes)).toBeLessThan(testCase.raw.length);
+          }
+        }, { emptyRoster: testCase.emptyRoster });
+      } catch (error) {
+        const raw = testCase.raw.length <= 4096
+          ? testCase.raw
+          : `${testCase.raw.slice(0, 256)}…[总长 ${testCase.raw.length}，按 seed/case 重建]…${testCase.raw.slice(-256)}`;
+        throw new Error(
+          `差分失败 seed=${DIFFERENTIAL_SEED} case=${caseIndex}\nraw=${raw}\n` +
+          `expected=${serializeFacts(expected)}\n${error instanceof Error ? error.stack : String(error)}`,
+        );
+      }
+    }
+  }, 120_000);
+});
 });

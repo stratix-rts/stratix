@@ -3481,6 +3481,10 @@ export interface TaskServiceDeps {
    * 单测注入可控假件，不依赖缺省读口（不读真盘）。
    */
   readonly extraRepoDeliveryFacts?: () => ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null;
+  /** 缺省恢复读口完成后的观测口（含 null / 空表）；异常只记日志，不改变恢复快照。 */
+  readonly onExtraRepoDeliveryFactsRecovered?: (
+    facts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null,
+  ) => void;
   /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
@@ -5129,12 +5133,276 @@ export function assembleExtraRepoDeliveryFacts(
   return byMissionId;
 }
 
-/** 登记处文件的最小形状（只认要读的键 —— 不整包 import 带 fs 的 lifecycle-node 模块）。 */
-interface RegistryFileShape {
-  readonly tasks?: readonly {
-    readonly taskId?: string;
-    readonly deliveryAudit?: { readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[] };
-  }[];
+const REGISTRY_SCAN_CHUNK_BYTES = 256 * 1024;
+
+interface RegistryScanEntry {
+  readonly taskId: string;
+  readonly deliveryAudit?: { readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[] };
+}
+
+interface RegistryTaskScan {
+  taskId?: unknown;
+  extraRwChanges?: unknown;
+}
+
+interface JsonScanFrame {
+  readonly kind: 'object' | 'array';
+  readonly propertyKey: string | null;
+  state: 'keyOrEnd' | 'key' | 'colon' | 'value' | 'valueOrEnd' | 'commaOrEnd';
+  key: string | null;
+  task?: RegistryTaskScan;
+}
+
+interface RegistryCapture {
+  readonly kind: 'taskId' | 'extraRwChanges';
+  readonly task: RegistryTaskScan;
+  raw: string;
+  containerDepth: number | null;
+}
+
+/** 只物化 taskId 与 extraRwChanges；其余字符串和对象在流上校验后即丢弃。 */
+function createRegistryExtraRepoScanner() {
+  const entries: RegistryScanEntry[] = [];
+  const stack: JsonScanFrame[] = [];
+  let rootState: 'value' | 'end' = 'value';
+  let rootIsNull = false;
+  let mode: 'none' | 'key' | 'string' | 'number' | 'literal' = 'none';
+  let tokenRaw = '';
+  let literal = '';
+  let escaped = false;
+  let hasEscape = false;
+  let unicodeRemaining = 0;
+  let capture: RegistryCapture | null = null;
+
+  const fail = (): never => {
+    throw new SyntaxError('registry.json 不是完整有效的 JSON');
+  };
+  const isTasksArray = (frame: JsonScanFrame | undefined): boolean =>
+    frame?.kind === 'array' && frame.propertyKey === 'tasks';
+  const appendCapture = (char: string): void => {
+    if (capture) capture.raw += char;
+  };
+  const finishCapture = (container = false): void => {
+    if (!capture || (!container && capture.containerDepth !== null)) return;
+    const value = JSON.parse(capture.raw) as unknown;
+    if (capture.kind === 'taskId') capture.task.taskId = value;
+    else capture.task.extraRwChanges = value;
+    capture = null;
+  };
+  const commitTask = (task: RegistryTaskScan): void => {
+    if (typeof task.taskId !== 'string') return;
+    entries.push({
+      taskId: task.taskId.trim(),
+      ...(Array.isArray(task.extraRwChanges)
+        ? { deliveryAudit: { extraRwChanges: task.extraRwChanges as readonly TaskDeliveryExtraRwChange[] } }
+        : {}),
+    });
+  };
+  const beginValue = (char: string): void => {
+    const captureBeforeValue = capture !== null;
+    const parent = stack[stack.length - 1];
+    if (parent) parent.state = 'commaOrEnd';
+    else {
+      if (rootState !== 'value') fail();
+      rootState = 'end';
+      rootIsNull = char === 'n';
+    }
+
+    const taskFrame = stack.length === 3 && isTasksArray(stack[1]) ? stack[2] : undefined;
+    const task = taskFrame?.task;
+    if (stack.length === 1 && parent?.kind === 'object' && parent.key === 'tasks') entries.length = 0;
+    if (task && parent?.key === 'deliveryAudit') task.extraRwChanges = undefined;
+    if (task && parent?.key === 'taskId') {
+      capture = { kind: 'taskId', task, raw: char, containerDepth: null };
+    } else if (
+      stack.length === 4 &&
+      isTasksArray(stack[1]) &&
+      stack[2]?.task &&
+      stack[3]?.propertyKey === 'deliveryAudit' &&
+      parent?.key === 'extraRwChanges'
+    ) {
+      capture = { kind: 'extraRwChanges', task: stack[2].task, raw: char, containerDepth: null };
+    }
+
+    if (captureBeforeValue) appendCapture(char);
+    if (char === '"') {
+      mode = 'string';
+      tokenRaw = '';
+      escaped = false;
+      hasEscape = false;
+      unicodeRemaining = 0;
+      return;
+    }
+    if (char === '{') {
+      const propertyKey = parent?.kind === 'object' ? parent.key : null;
+      const frame: JsonScanFrame = { kind: 'object', propertyKey, state: 'keyOrEnd', key: null };
+      if (stack.length === 2 && isTasksArray(stack[1])) frame.task = {};
+      stack.push(frame);
+      if (capture?.containerDepth === null) capture.containerDepth = stack.length;
+      return;
+    }
+    if (char === '[') {
+      const propertyKey = parent?.kind === 'object' ? parent.key : null;
+      stack.push({ kind: 'array', propertyKey, state: 'valueOrEnd', key: null });
+      if (capture?.containerDepth === null) capture.containerDepth = stack.length;
+      return;
+    }
+    if (char === '-' || (char >= '0' && char <= '9')) {
+      mode = 'number';
+      tokenRaw = char;
+      return;
+    }
+    if (char === 't' || char === 'f' || char === 'n') {
+      mode = 'literal';
+      literal = char === 't' ? 'true' : char === 'f' ? 'false' : 'null';
+      tokenRaw = char;
+      return;
+    }
+    fail();
+  };
+  const consumeString = (char: string): void => {
+    if (capture) capture.raw += char;
+    if (unicodeRemaining > 0) {
+      if (!/^[0-9a-f]$/i.test(char)) fail();
+      unicodeRemaining -= 1;
+      if (mode === 'key') tokenRaw += char;
+      return;
+    }
+    if (escaped) {
+      if (!/^["\\/bfnrtu]$/.test(char)) fail();
+      if (char === 'u') unicodeRemaining = 4;
+      escaped = false;
+      if (mode === 'key') tokenRaw += char;
+      return;
+    }
+    if (char === '\\') {
+      escaped = true;
+      hasEscape = true;
+      if (mode === 'key') tokenRaw += char;
+      return;
+    }
+    if (char === '"') {
+      const stringMode = mode;
+      mode = 'none';
+      if (stringMode === 'key') {
+        const frame = stack[stack.length - 1];
+        if (!frame || frame.kind !== 'object') fail();
+        frame.key = hasEscape ? JSON.parse(`"${tokenRaw}"`) as string : tokenRaw;
+        frame.state = 'colon';
+      } else {
+        finishCapture();
+      }
+      return;
+    }
+    if (char.charCodeAt(0) <= 0x1f) fail();
+    if (mode === 'key') tokenRaw += char;
+  };
+  const finishNumber = (): void => {
+    const value = JSON.parse(tokenRaw) as unknown;
+    if (typeof value !== 'number') fail();
+    mode = 'none';
+    finishCapture();
+  };
+  const closeContainer = (char: string): void => {
+    const frame = stack[stack.length - 1];
+    if (!frame) fail();
+    if (frame.kind === 'object') {
+      if (char !== '}' || (frame.state !== 'keyOrEnd' && frame.state !== 'commaOrEnd')) fail();
+    } else if (char !== ']' || (frame.state !== 'valueOrEnd' && frame.state !== 'commaOrEnd')) fail();
+    appendCapture(char);
+    stack.pop();
+    if (capture?.containerDepth === stack.length + 1) finishCapture(true);
+    if (frame.task) commitTask(frame.task);
+  };
+  const push = (text: string): void => {
+    for (let index = 0; index < text.length; index += 1) {
+      const char = text[index]!;
+      let again = true;
+      while (again) {
+        again = false;
+        if (mode === 'key' || mode === 'string') {
+          consumeString(char);
+          continue;
+        }
+        if (mode === 'number') {
+          if (/^[\s,}\]]$/.test(char)) {
+            finishNumber();
+            again = true;
+          } else {
+            tokenRaw += char;
+            appendCapture(char);
+          }
+          continue;
+        }
+        if (mode === 'literal') {
+          tokenRaw += char;
+          appendCapture(char);
+          if (char !== literal[tokenRaw.length - 1]) fail();
+          if (tokenRaw === literal) {
+            mode = 'none';
+            finishCapture();
+          }
+          continue;
+        }
+        if (/^\s$/.test(char)) {
+          appendCapture(char);
+          continue;
+        }
+        if (stack.length === 0) {
+          if (rootState === 'end') fail();
+          beginValue(char);
+          continue;
+        }
+        const frame = stack[stack.length - 1]!;
+        if (frame.kind === 'object') {
+          if (frame.state === 'keyOrEnd' || frame.state === 'key') {
+            if (char === '}' && frame.state === 'keyOrEnd') {
+              closeContainer(char);
+            } else if (char === '"') {
+              appendCapture(char);
+              mode = 'key';
+              tokenRaw = '';
+              escaped = false;
+              hasEscape = false;
+              unicodeRemaining = 0;
+            } else fail();
+          } else if (frame.state === 'colon') {
+            if (char !== ':') fail();
+            appendCapture(char);
+            frame.state = 'value';
+          } else if (frame.state === 'value') {
+            beginValue(char);
+          } else if (frame.state === 'commaOrEnd') {
+            if (char === '}') closeContainer(char);
+            else if (char === ',') {
+              appendCapture(char);
+              frame.state = 'key';
+            }
+            else fail();
+          }
+        } else if (frame.state === 'valueOrEnd' || frame.state === 'value') {
+          if (char === ']' && frame.state === 'valueOrEnd') closeContainer(char);
+          else beginValue(char);
+        } else if (frame.state === 'commaOrEnd') {
+          if (char === ']') closeContainer(char);
+          else if (char === ',') {
+            appendCapture(char);
+            frame.state = 'value';
+          }
+          else fail();
+        }
+      }
+    }
+  };
+  const finish = (): void => {
+    if (mode === 'number') finishNumber();
+    if (mode !== 'none' || stack.length > 0 || rootState !== 'end' || capture || rootIsNull) fail();
+  };
+  return {
+    entries,
+    push,
+    finish,
+  };
 }
 
 /**
@@ -5158,9 +5426,11 @@ async function readExtraRepoDeliveryFactsFromRegistry(
     const fsModule = 'node:fs/promises';
     const pathModule = 'node:path';
     const osModule = 'node:os';
+    const decoderModule = 'node:string_decoder';
     const fsp = (await import(/* @vite-ignore */ fsModule)) as typeof import('node:fs/promises');
     const path = (await import(/* @vite-ignore */ pathModule)) as typeof import('node:path');
     const os = (await import(/* @vite-ignore */ osModule)) as typeof import('node:os');
+    const { StringDecoder } = (await import(/* @vite-ignore */ decoderModule)) as typeof import('node:string_decoder');
     const env = typeof process !== 'undefined' && process.env ? process.env : {};
     const cwd = typeof process !== 'undefined' && typeof process.cwd === 'function' ? process.cwd() : '.';
     // 与 runtime-paths.resolveRuntimePaths 同一条 dataDir 口径（按需 inline，见上）。
@@ -5202,20 +5472,29 @@ async function readExtraRepoDeliveryFactsFromRegistry(
     }
     if (dataDir.length === 0) return null;
     const registryPath = path.join(dataDir, 'task-workspaces', 'registry.json');
-    const raw = await fsp.readFile(registryPath, 'utf8');
-    const registry = JSON.parse(raw) as RegistryFileShape;
-    const tasks = Array.isArray(registry.tasks) ? registry.tasks : [];
-    const entries = tasks
-      .filter((item): item is { taskId: string; deliveryAudit?: { extraRwChanges?: readonly TaskDeliveryExtraRwChange[] } } =>
-        typeof item?.taskId === 'string')
-      .map((item) => ({ taskId: item.taskId, deliveryAudit: item.deliveryAudit }));
     const missionIdByTaskId = new Map<string, string>();
     for (const task of stateTasks) {
       const missionId = task.missionId?.trim() ?? '';
       if (missionId.length > 0 && !missionIdByTaskId.has(task.id)) missionIdByTaskId.set(task.id, missionId);
     }
-    return assembleExtraRepoDeliveryFacts(entries, missionIdByTaskId);
+    const scanner = createRegistryExtraRepoScanner();
+    const handle = await fsp.open(registryPath, 'r');
+    const decoder = new StringDecoder('utf8');
+    const buffer = Buffer.allocUnsafe(REGISTRY_SCAN_CHUNK_BYTES);
+    try {
+      while (true) {
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        if (bytesRead === 0) break;
+        scanner.push(decoder.write(buffer.subarray(0, bytesRead)));
+      }
+      scanner.push(decoder.end());
+      scanner.finish();
+    } finally {
+      await handle.close();
+    }
+    return assembleExtraRepoDeliveryFacts(scanner.entries, missionIdByTaskId);
   } catch {
+
     return null;
   }
 }
@@ -6107,6 +6386,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     deps.extraRepoDeliveryFacts ? deps.extraRepoDeliveryFacts() : recoveredExtraRepoFacts;
   if (!deps.extraRepoDeliveryFacts) {
     void readExtraRepoDeliveryFactsFromRegistry(deps.getState().tasks ?? []).then((facts) => {
+      try {
+        deps.onExtraRepoDeliveryFactsRecovered?.(facts);
+      } catch (error) {
+        logger(`[task-service] 附加仓交付恢复观测口抛错：${describe(error)}`);
+      }
       if (facts && facts.size > 0) recoveredExtraRepoFacts = facts;
     });
   }
