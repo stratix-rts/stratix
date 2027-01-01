@@ -69,7 +69,14 @@ export interface EvalOptimizeInterruption {
 export interface EvalOptimizeUsage {
   /** 与 CLI transport 的 maxOutputEvents 同口径；本轮实际消耗，由执行适配器回报。 */
   readonly outputEvents: number;
-  /** 可选宿主成本单位（token/费用折算由适配器决定）；缺省为 0。 */
+  /**
+   * 宿主成本单位 —— **有真实同口径值才给；缺省 = unknown**。
+   *
+   * why 缺省不再是 0：上游没报时写 0 等于谎报「跑了但零成本」，硬预算门因此失去意义
+   *   （用户设 maxCostUnits 要的是真实同口径上限）。缺省 = unknown：loop 侧 charge 把它
+   *   记成持久事实 `budget.costUnitsUnknown`；显式 `costUnits: 0`（自定义适配器自报成本为 0）
+   *   仍是合法的已知零值，与 unknown 分开。
+   */
   readonly costUnits?: number;
   /**
    * 真实 token 读数（CLI 自报，经 transport 的 `event.usage` 透传）—— **可缺失**。
@@ -99,6 +106,14 @@ export interface EvalOptimizeBudget {
   readonly usedOutputEvents: number;
   readonly maxCostUnits: number | null;
   readonly usedCostUnits: number;
+  /**
+   * 「至少一个阶段把成本报成未知」的持久事实 —— 一旦置位保留到该 loop 终态：
+   * 重启对账、checkpoint、返修都不清除本标志。旧持久记录没此键按已知（false）处理；
+   * 已知且从未未知时该键**不存在**（保持旧回执键集，不迁移旧数据，`usedCostUnits` 类型不变）。
+   * 有 `maxCostUnits` 时本标志是不可证明的预算阻断（走既有 BudgetError → budget_exceeded）；
+   * 无 max 时只记录不阻断。不能用追加数字（additionalCostUnits）把未知洗白成已知。
+   */
+  readonly costUnitsUnknown?: boolean;
 }
 
 export interface EvalOptimizeWorkspace {
@@ -595,15 +610,33 @@ function optionalBudget(value: number | undefined, label: string): number | null
   return value === undefined ? null : positiveInteger(value, label);
 }
 
-function usageOf(usage: EvalOptimizeUsage): { readonly outputEvents: number; readonly costUnits: number } {
+function usageOf(
+  usage: EvalOptimizeUsage,
+): { readonly outputEvents: number; readonly costUnits: number | null } {
   if (!Number.isSafeInteger(usage.outputEvents) || usage.outputEvents < 0) {
     throw new Error('执行器回报了非法 outputEvents 用量');
   }
-  const costUnits = usage.costUnits ?? 0;
+  // undefined/null = 没报 ⇒ unknown（null）。显式 0 是**已知零值**，不得被 ?? 吞成
+  // unknown（把已知洗成未知与把未知洗成 0 都是谎报）；非法值照旧抛错。
+  const costUnits: unknown = usage.costUnits;
+  if (costUnits === undefined || costUnits === null) {
+    return { outputEvents: usage.outputEvents, costUnits: null };
+  }
   if (typeof costUnits !== 'number' || !Number.isFinite(costUnits) || costUnits < 0) {
     throw new Error('执行器回报了非法 costUnits 用量');
   }
   return { outputEvents: usage.outputEvents, costUnits };
+}
+
+/**
+ * 两处 budget_exceeded 文案共用的 costUnits 读法：unknown 时显示
+ * `costUnits=unknown(known=<usedCostUnits>)`（已知值同读，禁止只显示 0）；
+ * 已知时保持现有数字文案。公开 budget 里的 `costUnitsUnknown:true` 与 usedCostUnits 同读。
+ */
+function costUnitsBudgetText(budget: EvalOptimizeBudget): string {
+  return budget.costUnitsUnknown === true
+    ? `costUnits=unknown(known=${budget.usedCostUnits})`
+    : `costUnits=${budget.usedCostUnits}/${budget.maxCostUnits ?? '∞'}`;
 }
 
 function validAttempt(attempt: EvalOptimizeAttempt): EvalOptimizeAttempt {
@@ -908,7 +941,10 @@ export function createEvalOptimizeLoopService(
     if (now() >= state.budget.deadlineAt) throw new DeadlineError();
     const { budget } = state;
     if ((budget.maxOutputEvents !== null && budget.usedOutputEvents >= budget.maxOutputEvents)
-      || (budget.maxCostUnits !== null && budget.usedCostUnits >= budget.maxCostUnits)) {
+      || (budget.maxCostUnits !== null && budget.usedCostUnits >= budget.maxCostUnits)
+      // 有 max 时 costUnitsUnknown===true 是**不可证明的预算阻断**：未知无法证明不超限，
+      // 宁可走既有 BudgetError → budget_exceeded，也不拿「没超」假装已知。
+      || (budget.maxCostUnits !== null && budget.costUnitsUnknown === true)) {
       throw new BudgetError();
     }
   };
@@ -974,17 +1010,25 @@ export function createEvalOptimizeLoopService(
 
   const charge = (state: EvalOptimizeLoopState, usage: EvalOptimizeUsage): EvalOptimizeLoopState => {
     const actual = usageOf(usage);
+    const unknown = actual.costUnits === null;
     const next = persist({
       ...state,
       budget: {
         ...state.budget,
         usedOutputEvents: state.budget.usedOutputEvents + actual.outputEvents,
-        usedCostUnits: state.budget.usedCostUnits + actual.costUnits,
+        // unknown 不增加数值（绝不编造 0 顶替）；已知值照常累计。
+        usedCostUnits: state.budget.usedCostUnits + (actual.costUnits ?? 0),
+        // unknown 置位即持久事实：后续已知累计也不清除（重启/checkpoint/返修同理）。
+        // 已知且从未未知时该键不存在（保持旧回执键集）。
+        ...(unknown && state.budget.costUnitsUnknown !== true ? { costUnitsUnknown: true } : {}),
       },
     });
     const { budget } = next;
     if ((budget.maxOutputEvents !== null && budget.usedOutputEvents > budget.maxOutputEvents)
-      || (budget.maxCostUnits !== null && budget.usedCostUnits > budget.maxCostUnits)) {
+      || (budget.maxCostUnits !== null && budget.usedCostUnits > budget.maxCostUnits)
+      // 有 max 时 unknown 就是不可证明的预算阻断 —— 在 charge 当场拦下（尤其 review 阶段
+      // 首次 unknown），不许绕到 merge_confirmation；无 max 只记标志、不阻断。
+      || (budget.maxCostUnits !== null && budget.costUnitsUnknown === true)) {
       throw new BudgetError();
     }
     return next;
@@ -1182,6 +1226,13 @@ export function createEvalOptimizeLoopService(
     if (decision.decision === 'continue' || decision.decision === 'rework') {
       if (maxOutputEvents !== null && pending.budget.usedOutputEvents >= maxOutputEvents) {
         throw new DriverDecisionError('输出预算已耗尽，continue/rework 必须追加 outputEvents');
+      }
+      // 有 max 且成本未知 ⇒ 预算不可证明：即使追加 additionalCostUnits 也拒绝并说明原因
+      // （追加数字洗不白未知）；abort 不受影响，无 max 的续作不受此标志影响。
+      if (pending.budget.maxCostUnits !== null && pending.budget.costUnitsUnknown === true) {
+        throw new DriverDecisionError(
+          `成本预算不可证明（costUnits=unknown(known=${pending.budget.usedCostUnits})，maxCostUnits=${pending.budget.maxCostUnits}）：追加 additionalCostUnits 不能让未知变已知；请 abort 或改走可证明成本的路径`,
+        );
       }
       if (maxCostUnits !== null && pending.budget.usedCostUnits >= maxCostUnits) {
         throw new DriverDecisionError('成本预算已耗尽，continue/rework 必须追加 costUnits');
@@ -1558,7 +1609,7 @@ export function createEvalOptimizeLoopService(
       if (error instanceof BudgetError) {
         state = store.get(state.loopId) ?? state;
         return await requestDriver(state, 'budget_exceeded',
-          `跨轮共享预算已耗尽（outputEvents=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents ?? '∞'}，costUnits=${state.budget.usedCostUnits}/${state.budget.maxCostUnits ?? '∞'}）；待副驾决策追加预算或停止；现场保留`);
+          `跨轮共享预算已耗尽（outputEvents=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents ?? '∞'}，${costUnitsBudgetText(state.budget)}）；待副驾决策追加预算或停止；现场保留`);
       }
       if (error instanceof PhaseError) return human(state, error.reason, error.message);
       // task_251：修复轮用尽 —— 先把已记账的用量与审计读回来，再转人工（不丢证据、不重置账）。
@@ -1697,9 +1748,11 @@ export function createEvalOptimizeLoopService(
     // 已超预算：走既有预算失败路径（待副驾显式追加预算或停止），同样不恢复 running。
     const budgetExhausted = (state.budget.maxOutputEvents !== null
       && state.budget.usedOutputEvents >= state.budget.maxOutputEvents)
-      || (state.budget.maxCostUnits !== null && state.budget.usedCostUnits >= state.budget.maxCostUnits);
+      || (state.budget.maxCostUnits !== null && state.budget.usedCostUnits >= state.budget.maxCostUnits)
+      // 有 max 且成本未知：与运行时同一口径的不可证明阻断；标志本身随 budget 原样保留。
+      || (state.budget.maxCostUnits !== null && state.budget.costUnitsUnknown === true);
     if (budgetExhausted) {
-      const budgetText = `跨轮共享预算已耗尽（outputEvents=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents ?? '∞'}，costUnits=${state.budget.usedCostUnits}/${state.budget.maxCostUnits ?? '∞'}）`;
+      const budgetText = `跨轮共享预算已耗尽（outputEvents=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents ?? '∞'}，${costUnitsBudgetText(state.budget)}）`;
       if (!driverId || driverId === state.implementerId) {
         const next = human(audited, 'budget_exceeded', `重启对账：${summary}；${budgetText}，升级为人工处理`);
         return { state: next, phase, summary: interruption.summary };

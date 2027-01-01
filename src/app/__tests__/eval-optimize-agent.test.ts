@@ -746,10 +746,10 @@ test('task_1798827839442_4：实现者与复核者的真实 token / 实跑模型
   expect(state.status).toBe('needs_human');
   // 三个 token 键 + 实跑模型逐字一致（不四舍五入、不按事件数折算）。
   expect(state.attempts[0]?.implementation?.usage).toEqual({
-    outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
+    outputEvents: 1, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
   });
   expect(state.attempts[0]?.review?.usage).toEqual({
-    outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
+    outputEvents: 1, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
   });
   // outputEvents 仍按原口径（非 done 事件数）：token 进来**没有**改写它。
   expect(state.attempts[0]?.implementation?.usage.outputEvents).toBe(1);
@@ -785,7 +785,7 @@ test('task_1798827839442_4：复核坏输出的 detail.usage 与修复轮都不�
   );
   expect(failure).toBeInstanceOf(EvalOptimizeRepairableOutputError);
   expect((failure as EvalOptimizeRepairableOutputError).detail.usage).toEqual({
-    outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
+    outputEvents: 1, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
   });
 
   // 修复轮（续同一会话、只修格式）：成功那轮的 usage 同样带真实读数。
@@ -794,7 +794,7 @@ test('task_1798827839442_4：复核坏输出的 detail.usage 与修复轮都不�
     repair: { number: 1, error: '纯 JSON 校验失败', output: '我觉得没问题', sessionId: 'sess-review-1' },
   });
   expect(repaired.usage).toEqual({
-    outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
+    outputEvents: 1, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
   });
 });
 
@@ -816,7 +816,7 @@ test('task_1798827839442_4：error 事件与 done 非零退出都把已见 usage
   await expect(failing.run(implementInput(workspace))).rejects.toMatchObject({
     code: 'cli_error',
     message: 'CLI 自报失败',
-    usage: { outputEvents: 2, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL },
+    usage: { outputEvents: 2, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL },
   });
 
   const nonzero = createTaskEvalOptimizeAgent({
@@ -831,7 +831,7 @@ test('task_1798827839442_4：error 事件与 done 非零退出都把已见 usage
   // done 非零退出：已见到的读数不被抛错路径丢掉（done 自身没带 usage ⇒ 取最后见到的）。
   await expect(nonzero.run(implementInput(workspace))).rejects.toMatchObject({
     code: 'nonzero_exit',
-    usage: { outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL },
+    usage: { outputEvents: 1, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL },
   });
 });
 
@@ -848,8 +848,8 @@ test('task_1798827839442_4：上游没给 usage/model ⇒ 新键全部不存在�
     }),
   });
   const result = await agent.run(implementInput(workspace));
-  // 既有回执键集不变（outputEvents + costUnits），新键一个都不存在。
-  expect(Object.keys(result.usage).sort()).toEqual(['costUnits', 'outputEvents']);
+  // 回执键集只剩 outputEvents：costUnits 不再被编造成 0（缺省=unknown），token/model 键也不存在。
+  expect(Object.keys(result.usage).sort()).toEqual(['outputEvents']);
   expect(result.usage).not.toHaveProperty('inputTokens');
   expect(result.usage).not.toHaveProperty('outputTokens');
   expect(result.usage).not.toHaveProperty('totalTokens');
@@ -858,6 +858,32 @@ test('task_1798827839442_4：上游没给 usage/model ⇒ 新键全部不存在�
   expect(result.usage.outputEvents).toBe(1);
   expect(JSON.stringify(result.usage)).not.toContain('Tokens');
   expect(JSON.stringify(result.usage)).not.toContain('model');
+});
+
+test('eval-unknown-cost：agent 不再编造 costUnits=0 —— 上游没报成本 ⇒ costUnits 键不存在（缺省=unknown）', async () => {
+  const workspace = site();
+  const agent = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn: (): AsyncIterable<TransportEvent> => (async function *(): AsyncGenerator<TransportEvent> {
+        fs.writeFileSync(path.join(workspace.cwd, 'result.txt'), 'fixed\n');
+        yield { type: 'message', text: '首轮自称完成', usage: { ...REAL_USAGE }, model: REAL_MODEL };
+        yield { type: 'done', exitCode: 0, text: null, sessionId: null, usage: { ...REAL_USAGE }, model: REAL_MODEL };
+      })(),
+    }),
+  });
+  const result = await agent.run(implementInput(workspace));
+  // transport 没有同口径成本读数（costUsd 是美元口径，本单不引入美元/价格）⇒ 不写 0、
+  // 不拿 outputEvents 顶替：costUnits 键不存在 = unknown，由 loop 侧按 costUnitsUnknown 记账。
+  expect(result.usage).not.toHaveProperty('costUnits');
+  expect(Object.keys(result.usage).sort()).toEqual(['inputTokens', 'model', 'outputEvents', 'outputTokens', 'totalTokens']);
+  // token / model / outputEvents 保持上一交付行为逐字不变。
+  expect(result.usage.inputTokens).toBe(120);
+  expect(result.usage.outputTokens).toBe(30);
+  expect(result.usage.totalTokens).toBe(150);
+  expect(result.usage.model).toBe(REAL_MODEL);
+  expect(result.usage.outputEvents).toBe(1);
+  console.log('[eval-unknown-cost] agent usage keys =', Object.keys(result.usage).sort().join(','));
 });
 
 test('task_1798827839442_4：只给 usage 不给 model（或 model 为空串）⇒ model 键不存在，token 键照常在', async () => {
