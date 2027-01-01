@@ -86,6 +86,8 @@ describe('G2 交付体积守卫（task-delivery-node 接线）', () => {
       await fs.mkdir(path.join(fixture.root, 'reports/weak-model'), { recursive: true });
       await fs.writeFile(path.join(fixture.root, 'reports/weak-model/dump.bin'), 'x'.repeat(11), 'utf8');
 
+      git(fixture.root, ['add', '-A']);
+      git(fixture.root, ['commit', '-m', 'worker delivery']);
       const review = await runReview(fixture, 'task_1797390045006_1_sg_reject', {
         allowedPaths: ['reports/weak-model'],
       }, { fileSizeLimitBytes: 10, totalSizeLimitBytes: 1000 });
@@ -115,6 +117,8 @@ describe('G2 交付体积守卫（task-delivery-node 接线）', () => {
       await fs.mkdir(path.join(fixture.root, 'reports/weak-model'), { recursive: true });
       await fs.writeFile(path.join(fixture.root, 'reports/weak-model/dump.bin'), 'x'.repeat(11), 'utf8');
 
+      git(fixture.root, ['add', '-A']);
+      git(fixture.root, ['commit', '-m', 'worker delivery']);
       const review = await runReview(fixture, 'task_1797390045006_1_sg_exempt', {
         allowedPaths: ['reports/weak-model'],
         allowLargeFiles: true,
@@ -142,6 +146,8 @@ describe('G2 交付体积守卫（task-delivery-node 接线）', () => {
       await fs.mkdir(path.join(fixture.root, 'reports/weak-model'), { recursive: true });
       await fs.writeFile(path.join(fixture.root, 'reports/weak-model/note.txt'), 'ok\n', 'utf8');
 
+      git(fixture.root, ['add', '-A']);
+      git(fixture.root, ['commit', '-m', 'worker delivery']);
       const review = await runReview(fixture, 'task_1797390045006_1_sg_small', {
         allowedPaths: ['reports/weak-model'],
       }, { fileSizeLimitBytes: 10, totalSizeLimitBytes: 1000 });

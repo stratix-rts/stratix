@@ -1,11 +1,14 @@
 import {
   auditDeliverySize,
   auditTaskWriteScope,
+  auditUntrackedDeliveryFiles,
   normalizeRepoRelativePath,
   normalizeTaskDeliveryContract,
   supplementTaskAllowedPaths,
   taskDeliveryFailureText,
   taskFailureCode,
+  UNTRACKED_NOT_COMMITTED_FAILURE_PREFIX,
+  type TaskDeliveryAudit,
   type TaskDeliveryAuditWithSizeGuard,
   type TaskDeliveryReview,
 } from '@stratix-rts/task-engine';
@@ -262,5 +265,84 @@ describe('G2 delivery size guard', () => {
       .toBe('size_limit_exceeded');
     expect(taskDeliveryFailureText(review))
       .toContain('交付体积超限：dump.bin (61 bytes > 10 bytes 阈值)');
+  });
+});
+
+/**
+ * 未提交文件的两堆判定（@since task_1798636931699_8 · 事故 task_1798591671078_5）。
+ *
+ * 事故形状：completed 登记的 head 只含文档，15 个 spike 实现仍躺在工作区没进提交，
+ *   写范围审计把它们单列成「合同外未跟踪」后放行 ⇒ G2 全绿 ⇒ 空壳交付被当成完成。
+ */
+describe('未提交文件判定（合同内 / 合同外 / 全部已提交）', () => {
+  const contract = { allowedPaths: ['src/app', 'reports/weak-model'], forbiddenPaths: ['src/app/secrets'] };
+
+  it('分堆：合同内未提交 vs 合同外未提交（逐条点名、去重排序）', () => {
+    const audit = auditUntrackedDeliveryFiles([
+      'reports/weak-model/task_x.md',
+      'src/app/impl.ts',
+      'src/app/impl.ts',
+      'spike/scene.ts',
+      'src/app/secrets/key.ts',
+    ], contract);
+    expect(audit.status).toBe('failed');
+    // 合同内（实现没进提交）⇒ 另一档失败码的输入。
+    expect(audit.inScope).toEqual(['reports/weak-model/task_x.md', 'src/app/impl.ts']);
+    // 合同外 + 命中 forbidden ⇒ 越界未提交（判写范围违规）。
+    expect(audit.outOfScope).toEqual(['spike/scene.ts', 'src/app/secrets/key.ts']);
+  });
+
+  it('全部已提交（无未跟踪文件）⇒ passed，两堆皆空（既有 completed 语义不变）', () => {
+    expect(auditUntrackedDeliveryFiles([], contract)).toEqual({
+      status: 'passed', inScope: [], outOfScope: [],
+    });
+  });
+
+  it('段前缀口径与写范围审计同一把尺：目录条目覆盖其下全部路径', () => {
+    const audit = auditUntrackedDeliveryFiles(['src/app/deep/nested/file.ts'], contract);
+    expect(audit.inScope).toEqual(['src/app/deep/nested/file.ts']);
+    expect(audit.outOfScope).toEqual([]);
+  });
+
+  it('失败原因逐文件点名未提交的实现，并指引「提交」或「修正合同」', () => {
+    const audit: TaskDeliveryAudit = {
+      version: 1,
+      taskId: 'task_untracked',
+      status: 'failed',
+      failureCode: 'untracked_not_committed',
+      baseCommit: 'base',
+      headCommit: 'head',
+      changes: ['src/app/impl.ts'],
+      verificationCommands: ['true'],
+      verification: [],
+      writeScope: { status: 'passed', allowedPaths: ['src/app'], forbiddenPaths: [], violations: [] },
+      untrackedNotCommitted: ['src/app/impl.ts', 'src/app/other.ts'],
+      auditPath: '/tmp/delivery.json',
+      startedAt: '2026-12-30T00:00:00.000Z',
+      endedAt: '2026-12-30T00:00:01.000Z',
+    };
+    const review: TaskDeliveryReview = {
+      status: 'failed',
+      failureCode: 'untracked_not_committed',
+      auditPath: '/tmp/delivery.json',
+      audit,
+    };
+    const text = taskDeliveryFailureText(review);
+    expect(text).toContain('交付存在未提交实现');
+    expect(text).toContain('src/app/impl.ts、src/app/other.ts');
+    expect(text).toContain('提交这些文件');
+    // 前缀即判据：分类码必须落 untracked_not_committed（不是泛化的 task_failed）。
+    expect(taskFailureCode({ status: 'failed', output: text })).toBe('untracked_not_committed');
+  });
+
+  it('前缀互扰自证：新前缀与既有前缀互不为前缀（判定不受表内次序影响）', () => {
+    const existing = [
+      '零改动交付', '回合提前结束', '重启对账判死', '执行体失联', '写范围越界',
+      '交付体积超限', '交付验证失败', '交付证据不完整', '验收环境不齐', '缺战报',
+    ];
+    for (const prefix of existing) {
+      expect(UNTRACKED_NOT_COMMITTED_FAILURE_PREFIX.startsWith(prefix)).toBe(false);
+      expect(prefix.startsWith(UNTRACKED_NOT_COMMITTED_FAILURE_PREFIX)).toBe(false);
+    }
   });
 });

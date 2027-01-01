@@ -24,7 +24,9 @@ import type { TaskDeliveryContract } from '../../core/types';
 // 验收环境不可用的分类码（@since task_1798239073346_14 · 单 A）：与 `verification_failed` 同级
 //   的**判不了**语义 —— 环境补不齐 ⇒ 落它，**不**落 verification_failed（误杀健康交付）。
 import {
+  auditUntrackedDeliveryFiles,
   excludePresetPaths,
+  UNTRACKED_NOT_COMMITTED_FAILURE_CODE,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
   selectSideEffectExemptPaths,
 } from '@stratix-rts/task-engine';
@@ -201,19 +203,22 @@ type TaskDeliveryAuditWithSideEffectExclusions = TaskDeliveryAudit & {
 };
 
 /**
- * 写域外**未跟踪**文件在审计里的单列留痕（快照交付 R2 修面 · task_1797829760952_20）。
+ * 写域外**未跟踪**文件在审计里的单列留痕（快照交付 R2 修面 · task_1797829760952_20；
+ * 判罚口径已由 @since task_1798636931699_8 改回「越界即判死」）。
  *
- * why 单列不判死：验尸（事后取证）与救援（范围外交接保留）两条既有链路对「写域外但
- * 未跟踪」的文件只**单列清点**、从不判 write_scope_violation；G2 交付门禁却把同一批
- * 文件判死 ⇒ 三条链路口径分裂：合法救援现场被 G2 误杀（untracked dev-fallback 软链、
- * 诊断 scratch txt 均为此形态）。修面后的口径与既有两链对齐：
- *   - untracked-only 文件（`ls-files --others` 腿）不再计入 writeScope.violations，
- *     改单列 `observed_untracked` 留痕（仅确有时写键，形状不变纪律）；
- *   - tracked 腿（基点相对差量、基线漂移三眼差量）判定**逐字不变**，越界照旧判死 ——
- *     `write_scope_violation` 行为零放宽，已提交越界不因本修面洗白；
+ * 历史：R2 修面曾把「写域外但未跟踪」的文件从 writeScope.violations 里摘出、只单列留痕
+ *   （理由：验尸/救援两条链路对同一批文件只单列清点，G2 判死会造成口径分裂）。
+ * 事故 task_1798591671078_5 证明那个「不判死」是**空壳交付的成因**：实现没进任何提交
+ *   ⇒ 交付看起来干净 ⇒ 父会话看不到任何信号 ⇒ 未并回清单也是 0。
+ *
+ * 现行口径（@since task_1798636931699_8）：
+ *   - 写域外未跟踪文件**保留**在 writeScope.violations 里（逐条点名）⇒ 判
+ *     `write_scope_violation`；`observed_untracked` 仍单列留痕（父会话复核看得见清单）；
+ *   - 合同内未跟踪文件**另判一码** `untracked_not_committed`（不是越界，是「货没进提交」）；
+ *   - tracked 腿（基点相对差量、基线漂移三眼差量）判定**逐字不变**；
  *   - staged 未提交（`git add` 过）走基点差量腿 ⇒ 照旧判死（staging ≠ untracked）。
- * 明细口径：只记「untracked 且合同外」；untracked 合同内新文件合法进 changes 判定，
- * 不算 observed_untracked；scratch / 工具产物目录在枚举点已剔除，不在此列。
+ * 明细口径：只记「untracked 且合同外」；合同内未提交文件另记 `untrackedNotCommitted`；
+ * scratch / 预置目录 / 已知副产物豁免 / 工具产物目录在枚举点已剔除，不在此列。
  */
 type TaskDeliveryAuditWithObservedUntracked = TaskDeliveryAudit & {
   readonly observed_untracked?: readonly string[];
@@ -1785,9 +1790,13 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let preExemptionChanges: readonly string[] | undefined;
     let nodeModulesSymlink = false;
     try {
-      const [tracked, untracked, head, symlink, realNodeModulesDirectory] = await Promise.all([
+      const ignoredAllowedPathspecs = contract.allowedPaths.map((allowed) => `:(top,literal)${allowed}`);
+      const [tracked, untracked, ignoredAllowedUntracked, head, symlink, realNodeModulesDirectory] = await Promise.all([
         git(input.cwd, ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'], maxBuffer),
         git(input.cwd, ['ls-files', '--others', '--exclude-standard', '-z'], maxBuffer),
+        git(input.cwd, [
+          'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', ...ignoredAllowedPathspecs,
+        ], maxBuffer),
         git(input.cwd, ['rev-parse', 'HEAD'], maxBuffer),
         hasNodeModulesSymlink(input.cwd),
         hasRealNodeModulesDirectory(input.cwd),
@@ -1795,8 +1804,12 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       headCommit = head.trim();
       nodeModulesRealDirectory = realNodeModulesDirectory;
       nodeModulesSymlink = symlink;
-      const untrackedCandidates = nulLines(untracked)
-        .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
+      // ignored ≠ 无实现：只补扫合同明确允许的路径，既不漏 allowed+ignored 的货，
+      // 也不把 node_modules、构建缓存等全仓 ignored 产物卷进交付判定。
+      const untrackedCandidates = [...new Set([
+        ...nulLines(untracked),
+        ...nulLines(ignoredAllowedUntracked),
+      ])].sort().filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
       // 脚手架临时目录（@since task_1797609965342_7）在枚举点即剔除：不进 changes、
       // 不进体积守卫、不为它找耦合扫套件（与工具产物目录排除同一落点）；剔除留痕。
       scratchExclusions = untrackedCandidates.filter((file) => isScratchPath(file));
@@ -2040,34 +2053,41 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       };
     }
 
-    // ── 写域外未跟踪文件单列（快照交付 R2 修面 · task_1797829760952_20）──────────────
-    // 受保护路径重分类**之后**执行：protectedPathHits 先摘出留痕，这里再从剩余 violations
-    // 摘 untracked 腿 ⇒ 两个重分类互不吞并（protectedPathHits 留痕不受影响）。
-    // 只摘「untracked 且合同外」；tracked 越界照旧留在 violations 判死（零放宽）。
+    // ── 未提交文件（@since task_1798636931699_8 · 事故 task_1798591671078_5）──────────
+    // 事故形状（真机）：completed 登记的 head 只含文档，15 个 spike 实现仍躺在工作区
+    //   没进任何提交；写范围审计把它们单列成「合同外未跟踪」后**放行** ⇒ G2 全绿、
+    //   unmerged=0 ⇒ 父会话拿到的信号是「干净完成」，实际交付是**空壳**（货没进提交）。
+    // 修面口径（两堆都判失败，处置指引不同 —— 判据单源在引擎包的 auditUntrackedDeliveryFiles）：
+    //   ① 合同外未提交 ⇒ **保留写范围违规**（不再单列后放行）：越界就是越界，
+    //      文件清单留在 violations 里逐条点名；不自动 git add、不删产物（不吞证据）。
+    //   ② 合同内未提交 ⇒ 新判一码 untracked_not_committed：它**不是越界**（写范围没破），
+    //      破的是「交付必须真把货带进提交」⇒ 失败原因逐文件点名 + 指引（提交 / 改合同）。
+    // 既有排除语义**一字不变**：scratch 脚手架 / 预置目录 / 已知副产物豁免 / 通道工具
+    //   产物目录在枚举点已剔除（不进 changes ⇒ 也不进本判据）；受保护路径升档仍照旧。
     const untrackedSet = new Set(untrackedFiles);
+    // 只吃**剔除豁免产物之后**仍在 changes 里的未跟踪文件（豁免语义不变 ⇒ 本判据零动作）。
+    const deliveredUntracked = untrackedFiles.filter((file) => changes.includes(file));
+    const untrackedAudit = auditUntrackedDeliveryFiles(deliveredUntracked, effectiveContract);
+    // 合同外未提交：违规**保留**在 violations（不摘）⇒ 写范围判红；清单同时单列留痕。
     const observedUntracked = writeScope.violations.filter((violation) => untrackedSet.has(violation));
-    if (observedUntracked.length > 0) {
-      writeScope = {
-        ...writeScope,
-        status: writeScope.violations.length === observedUntracked.length ? 'passed' : 'failed',
-        violations: writeScope.violations.filter((violation) => !untrackedSet.has(violation)),
-      };
-    }
+    // 合同内未提交：实现没进提交 ⇒ 单列留痕 + 另判一码（见下方 failureCode 判定）。
+    const untrackedNotCommitted = untrackedAudit.inScope;
     // ── 合同外路径的显式判定（mission_1798204962797_43 · R1）──────────────────────────
     // 灰区路径（既不在合同 allowedPaths、也不在 forbiddenPaths）一律产出**带理由的判定**：
     //   ① 生效写域由组合根接线缺省白名单覆盖 ⇒ 显式放行留痕（allowed / default_wiring_scope）
     //      —— 此前这一格是**无声混过**（派单面把缺省条目自动并进 allowedPaths，回执里查不到
     //      任何结论 ⇒ 实证 task_1798201285815_37 的「静默通过」）；
     //   ② 生效写域由 import 贯通面派生覆盖 ⇒ 显式放行留痕（allowed / derived_scope，带依据）；
-    //   ③ 无人覆盖 ⇒ 按既有口径判越界（rejected）或按既有单列口径留痕（recorded，
-    //      未跟踪腿 / 受保护路径升档 —— 那两条既有重分类已各自留痕，此处只补判定结论）。
+    //   ③ 无人覆盖 ⇒ 按既有口径判越界（rejected）或按受保护路径升档口径留痕（recorded）。
     // 纯留痕：failureCode / G2 裁决口径一字不动（不新增拦截面）；合同内路径零判定。
+    // 未跟踪腿不再进 toleratedPaths：合同外未提交现在是**判死**（写范围违规保留），
+    //   不是「单列留痕」档 ⇒ 判定结论与 violations 一致（不两处口径打架）。
     const scopeDecisions: TaskDeliveryScopeDecision[] = decideTaskDeliveryScope({
       paths: writeScopePaths,
       allowedPaths: contract.allowedPaths,
       forbiddenPaths: contract.forbiddenPaths,
       derivedEntries: derivedScope ? derivedScope.entries : [],
-      toleratedPaths: [...protectedPathHits, ...observedUntracked],
+      toleratedPaths: [...protectedPathHits],
     });
 
     // ── G2 交付体积守卫（task_1797390045006_1 · 事故 GH001）──────────────────────────
@@ -2128,6 +2148,13 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         ? VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE
         : 'verification_failed';
     }
+    // 合同内未提交的实现（@since task_1798636931699_8 · 事故 task_1798591671078_5）：
+    //   排在既有失败码**之后** —— 既有码的相对优先序一字不动（写范围 > node_modules 实目录 >
+    //   验收），本码只插在验收之后、体积守卫之前：验收红着的时候，红因先归验收
+    //   （基线漂移复核那条救回路径也照旧能跑：它只对验收类失败生效）。
+    //   本码自己判的是「交付必须真把货带进提交」—— 验收命令若是「树必须干净」那类、
+    //   **因未提交而红**时，处置指引仍逐文件点名（审计里 untrackedNotCommitted 一项不缺）。
+    else if (untrackedNotCommitted.length > 0) failureCode = UNTRACKED_NOT_COMMITTED_FAILURE_CODE;
     else if (sizeGuard?.status === 'failed') failureCode = 'size_limit_exceeded';
     else if (evidenceError) failureCode = 'delivery_evidence_incomplete';
     else if (environment.status === 'unavailable') {
@@ -2294,6 +2321,10 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(baselineDrift ? { baselineDrift } : {}),
       ...(protectedPathHits.length > 0 ? { protectedPathHits } : {}),
       ...(observedUntracked.length > 0 ? { observed_untracked: observedUntracked } : {}),
+      // 合同内未提交的实现（@since task_1798636931699_8）：仅在**确有一批**时写键
+      //   （形状不变纪律：空则不写键，同 observed_untracked / sizeGuard）。
+      //   父会话复核时一眼看见「货没进提交的是哪几个文件」⇒ 失败原因逐文件点名。
+      ...(untrackedNotCommitted.length > 0 ? { untrackedNotCommitted } : {}),
       ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
       ...(presetPathExclusions.length > 0 ? { presetPathExclusions } : {}),
       ...(sideEffectExclusions.length > 0

@@ -519,6 +519,9 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       ...(entry?.outOfScopeUntracked !== undefined
         ? { outOfScopeUntracked: entry.outOfScopeUntracked }
         : {}),
+      ...(deliveryAudit?.untrackedNotCommitted !== undefined
+        ? { untrackedNotCommitted: deliveryAudit.untrackedNotCommitted }
+        : {}),
       verification,
       writeScope: deliveryAudit ? {
         status: deliveryAudit.writeScope.status,

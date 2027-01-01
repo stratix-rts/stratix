@@ -590,13 +590,16 @@ test('并行任务声明同一分支时后者如实失败，绝不共用工作�
 });
 
 
-test('G2 合规精确文件与目录前缀通过，untracked 和真实验证输出进入持久审计', async () => {
+test('G2 合规精确文件与目录前缀通过（worker 已提交），真实验证输出进入持久审计', async () => {
   const repo = await makeRepo();
   const dataDir = await tempDir('stratix-g2-pass-data-');
   const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
     await writeFile(path.join(options!.cwd!, 'tracked.txt'), 'allowed exact\n', 'utf8');
     await mkdir(path.join(options!.cwd!, 'new-dir'), { recursive: true });
     await writeFile(path.join(options!.cwd!, 'new-dir', 'nested.txt'), 'allowed prefix\n', 'utf8');
+    // worker 自行提交（合同口径：单 commit）⇒ 交付头里真有这些货。
+    execFileSync('git', ['add', '-A'], { cwd: options!.cwd });
+    execFileSync('git', ['commit', '-m', 'worker delivery'], { cwd: options!.cwd });
     yield { type: 'message', text: 'worker 自称完成且测试通过' };
     yield { type: 'done', exitCode: 0, text: null, sessionId: null };
   }] });
@@ -676,7 +679,7 @@ test('G2 forbidden 优先于 allowed，越界任务 failed、mission 不 done �
   expect(existsSync(entry.artifactDirectory!)).toBe(true);
 });
 
-test('G2 验证命令写入 untracked 合同外文件 ⇒ 单列留痕不判死（R2 修面）', async () => {
+test('G2 验证命令写出合同外未跟踪文件 ⇒ 判写范围违规（不再单列后放行）', async () => {
   const repo = await makeRepo();
   const dataDir = await tempDir('stratix-g2-verification-scope-data-');
   const h = makeHarness({ repo, dataDir, scripts: [async function* () {
@@ -696,19 +699,19 @@ test('G2 验证命令写入 untracked 合同外文件 ⇒ 单列留痕不判死�
   await waitFor(() => h.settled.length === 1, 'G2 验证命令越界收尾');
 
   expect(h.settled).toHaveLength(1);
-  // R2 修面（task_1797829760952_20）：验证命令写出的文件未 add ⇒ untracked 腿单列留痕，
-  // 不再判 write_scope_violation；committed 腿判定不变（见下一测试）。
-  expect(h.settled[0].status).toBe('completed');
-  expect(h.missionSettled).toHaveLength(1);
-  expect(h.missionSettled[0].status).toBe('completed');
-  expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+  // 判罚口径（@since task_1798636931699_8）：写域外未跟踪文件不再「单列后放行」——
+  // 事故 task_1798591671078_5 里 15 个未提交的实现正是这样溜过 G2 ⇒ 交付空壳。
+  // 现在逐条点名判 write_scope_violation；产物不自动 git add、不被吞掉。
+  expect(h.settled[0].status).toBe('failed');
+  expect(h.settled[0].output).toContain('写范围越界：verification-only.txt');
+  expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('failed');
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
-  expect(entry).toMatchObject({ outcome: 'completed', deliveryAudit: {
-    status: 'passed', failureCode: null,
+  expect(entry).toMatchObject({ outcome: 'failed', deliveryAudit: {
+    status: 'failed', failureCode: 'write_scope_violation',
     changes: ['verification-only.txt'],
-    writeScope: { status: 'passed', violations: [] },
+    writeScope: { status: 'failed', violations: ['verification-only.txt'] },
   } });
-  // 单列留痕：明细在审计与 registry 条目里，父会话复核看得见留下了什么。
+  // 单列留痕仍在（父会话复核看得见清单）；但不再因此放行。
   expect(entry.deliveryAudit?.observed_untracked).toEqual(['verification-only.txt']);
   expect(entry.outOfScopeUntracked).toEqual(['verification-only.txt']);
   const verification = entry.deliveryAudit?.verification ?? [];
@@ -721,11 +724,42 @@ test('G2 验证命令写入 untracked 合同外文件 ⇒ 单列留痕不判死�
     observed_untracked?: string[];
   };
   expect(audit).toMatchObject({
-    failureCode: null,
+    failureCode: 'write_scope_violation',
     changes: ['verification-only.txt'],
-    writeScope: { violations: [] },
+    writeScope: { violations: ['verification-only.txt'] },
   });
   expect(audit.observed_untracked).toEqual(['verification-only.txt']);
+});
+
+test('G2 验证命令的副产物登记进明确豁免 ⇒ 照旧放行（豁免排除语义零放宽）', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-verification-exempt-data-');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* () {
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const verificationCommand = 'node -e "require(\'fs\').writeFileSync(\'verification-only.txt\', \'written by verification\'); process.exit(0)"';
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '验证命令副产物豁免', missionId: 'mission_verification_exempt', workspace: {
+      branch: 'agent/g2-verification-exempt', retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: [],
+        sideEffectExemptPaths: ['verification-only.txt'],
+        verificationCommands: [verificationCommand],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, 'G2 验证命令副产物豁免收尾');
+
+  // 「修正合同」这条出路：副产物登记进明确豁免 ⇒ 枚举点既有排除语义照旧 ⇒ 不判死。
+  expect(h.settled[0].status).toBe('completed');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({ outcome: 'completed', deliveryAudit: {
+    status: 'passed', failureCode: null,
+    writeScope: { status: 'passed', violations: [] },
+  } });
+  expect(entry.deliveryAudit?.sideEffectExclusions).toEqual(['verification-only.txt']);
+  expect(entry.deliveryAudit?.observed_untracked).toBeUndefined();
 });
 
 test('G2 worker 提交合同外文件 ⇒ 照旧 write_scope_violation（committed 腿零放宽）', async () => {
@@ -761,7 +795,7 @@ test('G2 worker 提交合同外文件 ⇒ 照旧 write_scope_violation（committ
   expect(entry.outOfScopeUntracked).toBeUndefined();
 });
 
-test('G2 untracked 合同外文件单列：审计留痕、settlement 单列 outOfScopeUntracked', async () => {
+test('G2 越界 untracked：判写范围违规（不再单列后放行），清单逐条点名', async () => {
   const repo = await makeRepo();
   const dataDir = await tempDir('stratix-g2-untracked-handoff-data-');
   const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
@@ -781,13 +815,17 @@ test('G2 untracked 合同外文件单列：审计留痕、settlement 单列 outO
   if (!task) throw new Error('派单失败');
   await waitFor(() => h.settled.length === 1, 'G2 untracked 单列收尾');
 
-  expect(h.settled[0].status).toBe('completed');
+  // 越界未提交必须判失败（@since task_1798636931699_8 · 事故 task_1798591671078_5）：
+  //   此前单列后放行 ⇒ 交付看着干净、实际货没进任何提交 ⇒ 空壳交付被当成完成。
+  expect(h.settled[0].status).toBe('failed');
+  expect(h.settled[0].output).toContain('写范围越界：handoff-only.md');
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
   expect(entry.deliveryAudit).toMatchObject({
-    status: 'passed', failureCode: null,
+    status: 'failed', failureCode: 'write_scope_violation',
     changes: ['handoff-only.md', 'tracked.txt'],
-    writeScope: { status: 'passed', violations: [] },
+    writeScope: { status: 'failed', violations: ['handoff-only.md'] },
   });
+  // 单列留痕仍在（父会话复核看得见清单）；但不再因此放行。
   expect(entry.deliveryAudit?.observed_untracked).toEqual(['handoff-only.md']);
   // settlement：untracked 腿单列；outOfScopeFiles（tracked 腿）保持缺席。
   expect(entry.outOfScopeUntracked).toEqual(['handoff-only.md']);
@@ -862,7 +900,8 @@ test('gitignore 内 allowedPaths 的改动不进 WIP，无提交无报告命中�
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
   expect(entry.deliveryAudit).toMatchObject({
     status: 'failed', failureCode: 'verification_failed',
-    baseCommit: entry.baseCommit, headCommit: entry.baseCommit, changes: [],
+    baseCommit: entry.baseCommit, headCommit: entry.baseCommit,
+    changes: ['tmp/result.ts'], untrackedNotCommitted: ['tmp/result.ts'],
   });
   // 被忽略的交付不再被 -f 硬塞进快照：HEAD 停在基线，基线之后零提交；
   // 盘上文件仅留作现场（保留语义照旧），但提交树里绝不出现。
@@ -972,6 +1011,8 @@ test('running 补授权后首次交付审计与收尾快照使用合并后合同
     addedPaths: ['reports/weak-model'],
     g2: null,
   });
+  git(lease.cwd, 'add', 'reports/weak-model/grant.md');
+  git(lease.cwd, 'commit', '-m', 'worker authorized delivery');
 
   const review = await lease.reviewDelivery();
   expect(review).toMatchObject({

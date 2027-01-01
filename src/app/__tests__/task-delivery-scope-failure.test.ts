@@ -1,4 +1,5 @@
 import { execFileSync } from 'child_process';
+import { existsSync } from 'fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -258,8 +259,7 @@ test('脚手架临时目录豁免：scratch 内未跟踪文件不判越界，合
   await mkdir(path.join(fixture.lease.cwd, '.stratix-scratch', 'probe'), { recursive: true });
   await writeFile(path.join(fixture.lease.cwd, '.stratix-scratch/probe/run.log'), 'scaffold\n', 'utf8');
   await writeFile(path.join(fixture.lease.cwd, 'foo.txt'), 'bare violation\n', 'utf8');
-  // R2 修面（task_1797829760952_20）：untracked 合同外文件改单列不判死 ⇒
-  // 「合同外裸文件照旧判死」改走 committed 腿；scratch 脚手架保持 untracked。
+  // 普通越界走 committed 腿；scratch 脚手架保持 untracked，仍在枚举点豁免。
   git(fixture.lease.cwd, 'add', 'foo.txt');
   git(fixture.lease.cwd, 'commit', '-m', 'bare violation');
 
@@ -346,34 +346,39 @@ test('合同命令偶发红：自动复跑一次；复跑绿 ⇒ 任务 complete
   expect(envelopeRecords[0]?.rerun?.exitCode).toBe(0);
 });
 
-test('G2 untracked 合同外文件单列不判死：信封 g2.observed_untracked 计数、workspace 带明细', async () => {
+test('G2 越界 untracked：判写范围违规（不再单列后放行），清单逐条点名', async () => {
   const fixture = await makeFixture('task_scope_untracked_envelope', PASSING_COMMANDS);
   await writeFile(path.join(fixture.lease.cwd, 'allowed.txt'), 'compliant change\n', 'utf8');
-  // 范围外交接文件：保持 untracked（**不 add**），R2 修面后单列留痕。
+  // 范围外交接文件：保持 untracked（**不 add**）—— 越界未提交必须判失败
+  // （@since task_1798636931699_8 · 事故 task_1798591671078_5：此前单列后放行 ⇒
+  //   交付看着干净、实际货没进任何提交 ⇒ 空壳交付被当成完成）。
   await writeFile(path.join(fixture.lease.cwd, 'handoff-only.md'), 'not part of delivery\n', 'utf8');
 
   const review = await fixture.lease.reviewDelivery();
   expect(review).toMatchObject({
-    status: 'passed',
-    failureCode: null,
+    status: 'failed',
+    failureCode: 'write_scope_violation',
     audit: {
       changes: ['allowed.txt', 'handoff-only.md'],
-      writeScope: { status: 'passed', violations: [] },
+      writeScope: { status: 'failed', violations: ['handoff-only.md'] },
     },
   });
-  // 单列留痕：明细在审计里，父会话复核看得见留下了什么。
+  // 单列留痕仍在（父会话复核看得见留下了什么）；但**不再**因此放行。
   expect(review!.audit.observed_untracked).toEqual(['handoff-only.md']);
+  // 不吞产物：文件仍在盘上，且**没有**被自动 git add。
+  expect(existsSync(path.join(fixture.lease.cwd, 'handoff-only.md'))).toBe(true);
+  expect(git(fixture.lease.cwd, 'diff', '--cached', '--name-only')).toBe('');
 
-  const settlement = await fixture.lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
+  const settlement = await fixture.lease.settle({ outcome: 'failed', sessionLog: '{"type":"failed"}\n' });
   // settlement：untracked 腿单列 outOfScopeUntracked（范围外交接保留语义不变）。
   expect(settlement.outOfScopeUntracked).toEqual(['handoff-only.md']);
   expect(settlement.outOfScopeFiles).toBeUndefined();
 
-  const envelope = await readEnvelope(fixture, 'completed');
-  expect(envelope?.status).toBe('completed');
+  const envelope = await readEnvelope(fixture, 'failed');
+  expect(envelope?.status).toBe('failed');
   // 信封只投影计数（明细走 workspace / registry），且仅审计带键时才出现。
   expect(envelope?.g2?.observed_untracked).toBe(1);
-  expect(envelope?.g2).toMatchObject({ observed_untracked: 1 });
+  expect(envelope?.g2).toMatchObject({ observed_untracked: 1, failureCode: 'write_scope_violation' });
   expect(Object.keys(envelope?.g2 ?? {})).toEqual([
     'status', 'failureCode', 'baseCommit', 'headCommit', 'changes', 'verification', 'auditPath', 'observed_untracked',
   ]);
@@ -381,7 +386,7 @@ test('G2 untracked 合同外文件单列不判死：信封 g2.observed_untracked
   expect(envelope?.outOfScopeUntracked).toEqual(['handoff-only.md']);
 });
 
-test('验尸：WIP 上的 untracked 合同外文件单列 observed_untracked 不判死', async () => {
+test('验尸：WIP 上的越界 untracked 同样判写范围违规（不再单列后放行）', async () => {
   const fixture = await makeFixture('task_scope_untracked_pm', PASSING_COMMANDS);
   await writeFile(path.join(fixture.lease.cwd, 'allowed.txt'), 'uncommitted allowed\n', 'utf8');
   await writeFile(path.join(fixture.lease.cwd, 'handoff-only.md'), 'untracked handoff\n', 'utf8');
@@ -391,14 +396,19 @@ test('验尸：WIP 上的 untracked 合同外文件单列 observed_untracked 不
   expect(settlement.headCommit).not.toBe(fixture.baseCommit);
   const review = await fixture.lease.postMortem!();
   expect(review).toMatchObject({
-    status: 'passed',
-    failureCode: null,
-    audit: { headCommit: settlement.headCommit, writeScope: { status: 'passed', violations: [] } },
+    status: 'failed',
+    failureCode: 'write_scope_violation',
+    audit: {
+      headCommit: settlement.headCommit,
+      writeScope: { status: 'failed', violations: ['handoff-only.md'] },
+    },
   });
   expect(review!.audit.observed_untracked).toEqual(['handoff-only.md']);
 
   const envelope = await readEnvelope(fixture, 'failed');
   // 没跑过 G2 ⇒ g2 仍是 null（验尸不许冒充 G2），验尸结果自带计数投影。
   expect(envelope?.g2).toBeNull();
-  expect(envelope?.postMortem).toMatchObject({ status: 'passed', observed_untracked: 1 });
+  expect(envelope?.postMortem).toMatchObject({
+    status: 'failed', failureCode: 'write_scope_violation', observed_untracked: 1,
+  });
 });

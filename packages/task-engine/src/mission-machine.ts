@@ -1,5 +1,6 @@
 import {
   MISSION_REPORT_MISSING_FAILURE_CODE,
+  UNTRACKED_NOT_COMMITTED_FAILURE_CODE,
   VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
 } from './delivery-gates';
 import { filterInstanceScope, scopeOf } from './entity-scope';
@@ -521,6 +522,11 @@ export const GATE_SEMANTIC_FAILURE_CODES: ReadonlySet<string> = new Set([
   'write_scope_violation',
   'delivery_evidence_incomplete',
   'node_modules_real_directory',
+  // 「交付存在未提交实现」（@since task_1798636931699_8 · 事故 task_1798591671078_5）：
+  //   交付工作区里还有**没进任何提交**的合同内文件 ⇒ 门禁判「货没进交付」。
+  //   它是**门禁红**（不通过）的结论，不是进程崩溃 ⇒ 崩溃改判不许覆盖它
+  //   （覆盖即绕过门禁 —— 与同族门禁码同一把尺）。
+  UNTRACKED_NOT_COMMITTED_FAILURE_CODE,
 ]);
 
 /**

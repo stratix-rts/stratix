@@ -335,7 +335,7 @@ describe('G2 内置提交空白检查', () => {
     }
   }, 60_000);
 
-  it('干净提交照常 passed，未跟踪文件 skip 可见，合同显式 diff --check 原样保留', async () => {
+  it('干净提交的内置检查仍绿，合同内未跟踪另判未提交，显式 diff --check 原样保留', async () => {
     const fixture = await makeFixtureRepo();
     try {
       await fs.writeFile(
@@ -356,8 +356,9 @@ describe('G2 内置提交空白检查', () => {
         verificationCommands: ['git diff --check'],
       }, 'task_builtin_whitespace_clean', 30_000);
 
-      expect(review.status).toBe('passed');
-      expect(review.failureCode).toBeNull();
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('untracked_not_committed');
+      expect(review.audit.untrackedNotCommitted).toEqual(['src/app/services/untracked.txt']);
       expect(review.audit.verification).toHaveLength(2);
       const [contractRecord, builtinRecord] = review.audit.verification as Array<
         typeof review.audit.verification[number] & { kind?: string; locations?: readonly string[] }
@@ -808,9 +809,8 @@ describe('通道工具产物目录排除（.git-shadow 误伤案）', () => {
       await fs.writeFile(path.join(fixture.root, '.git-shadow', 'notes.md'), 'plain dir\n', 'utf8');
       // 写范围外再放一个普通业务文件，确认越界判定语义没有被排除逻辑放松。
       await fs.writeFile(path.join(fixture.root, 'outside.txt'), 'outside\n', 'utf8');
-      // R2 修面：untracked 合同外文件改单列留痕、不再判死 ⇒ 「越界照旧判罚」断言改由
-      // committed 腿（outside.txt 提交）守护；notes.md 保持 untracked —— 逐文件枚举探针
-      // 仍有效，且经 observed_untracked 单列对照（枚举不折叠、排除逻辑不碰它）。
+      // outside.txt 走 committed 腿，notes.md 保持 untracked；两腿都越界判死，
+      // 逐文件枚举探针仍经 observed_untracked 对照（不折叠、排除逻辑不碰它）。
       git(fixture.root, ['add', '--', 'outside.txt']);
       git(fixture.root, ['commit', '-m', 'out of scope plain shadow']);
 
@@ -824,9 +824,8 @@ describe('通道工具产物目录排除（.git-shadow 误伤案）', () => {
         .toContain('.git-shadow/notes.md');
       expect(review.status).toBe('failed');
       expect(review.failureCode).toBe('write_scope_violation');
-      // committed 腿照旧判死；untracked 的 notes.md 走单列（逐文件枚举 ⇒ 明细精确到文件，
-      // 不是「.git-shadow/」折叠条目）。
-      expect(review.audit.writeScope.violations).toEqual(['outside.txt']);
+      // committed 与 untracked 两腿都判死；observed_untracked 只含未提交的 notes.md。
+      expect(review.audit.writeScope.violations).toEqual(['.git-shadow/notes.md', 'outside.txt']);
       expect(review.audit.observed_untracked).toEqual(['.git-shadow/notes.md']);
       // 确有排除才写字段：这次零排除 ⇒ 审计不出现 toolArtifactExclusions（形状不变）。
       expect(Object.keys(review.audit).some((key) => key === 'toolArtifactExclusions')).toBe(false);
@@ -1289,11 +1288,11 @@ describe('G2 写范围判官 · 快照基点链上溯（快照基点 + 并 maste
   }, 60_000);
 });
 
-describe('G2 写域外未跟踪文件单列（快照交付 R2 修面 · task_1797829760952_20）', () => {
-  it('untracked 合同外 ⇒ 放行不判死：审计单列 observed_untracked 明细，changes 送审集合不变', async () => {
+describe('G2 写域外未跟踪文件（不得形成空壳交付）', () => {
+  it('untracked 合同外 ⇒ 写范围判死：violations 与 observed_untracked 都逐文件点名', async () => {
     const fixture = await makeFixtureRepo();
     try {
-      // 合同内 tracked 改动 + 合同外 untracked 新文件（**不 add**，就是 untracked）。
+      // 合同内新文件 + 合同外 untracked 新文件（都不 add）；越界失败码优先。
       await fs.writeFile(
         path.join(fixture.root, 'src/app/services/delivery-ping.ts'),
         'export interface DeliveryPing { note?: string; version?: number }\n',
@@ -1306,11 +1305,11 @@ describe('G2 写域外未跟踪文件单列（快照交付 R2 修面 · task_179
         verificationCommands: ['node -e "process.exit(0)"'],
       }, 'task_untracked_handoff_executor', 30_000);
 
-      // 合同内 tracked 改动照常过；untracked 合同外不再判死。
-      expect(review.status).toBe('passed');
-      expect(review.failureCode).toBeNull();
-      expect(review.audit.writeScope.status).toBe('passed');
-      expect(review.audit.writeScope.violations).toEqual([]);
+      // 合同外 untracked 保留写范围违规；文件清单同时单列，不吞证据。
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('write_scope_violation');
+      expect(review.audit.writeScope.status).toBe('failed');
+      expect(review.audit.writeScope.violations).toEqual(['handoff-only.md']);
       // 单列留痕：明细在手，父会话复核看得见留下了什么。
       expect(review.audit.observed_untracked).toEqual(['handoff-only.md']);
       // changes 仍含该文件（送审集合语义不动：文件仍可见、仍进 evidence）。
