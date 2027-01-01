@@ -288,11 +288,14 @@ def is_probe_sleep(member, sleep_seconds):
 def locate_probe(procs, marker, sleep_seconds, worktree, gate_ns):
     """在一帧快照里找探针：worker 的 shell + 它的 sleep 后代。找不到返回 None。
 
-    正路（by_marker=True）：argv 里带标记的进程里**最里层**的那个就是探针 shell（外面可能还套着工具自己的 shell）。
+    正路（by_marker=True）：argv 里带标记、且 argv[0] 是 sh / bash / dash 的进程里**最里层**的那个就是探针 shell
+      （命令合同本来就用 sh；bwrap init/monitor、openclaw、MainThread 即使 argv 带标记也不是 shell）。
     兜底（by_marker=False）：worker 的工具要是把命令经 stdin / 脚本文件喂给 shell，argv 里就没有标记 ⇒
       改按「不在门禁 ns 里的探针 sleep」反查，且它的祖先里得有这次任务的 openclaw agent exec。"""
     needle = marker.encode()
-    marked = [member for member in procs.values() if needle in member.raw]
+    marked = [member for member in procs.values()
+              if needle in member.raw
+              and os.path.basename(member.argv[0] if member.argv else "") in {"sh", "bash", "dash"}]
     kids = child_map(procs)
     pairs = []
     for shell in marked:
@@ -318,6 +321,29 @@ def locate_probe(procs, marker, sleep_seconds, worktree, gate_ns):
     leaf = next((item for item in sleeps if item.sid == procs[shell].sid), sleeps[0])
     detached = [item for item in sleeps if item.sid != procs[shell].sid]
     return {"shell": procs[shell], "leaf": leaf, "detached": detached, "sleeps": sleeps, "by_marker": by_marker}
+
+
+def self_test_locate_probe():
+    """同一帧里 bwrap 与真 sh 都带 marker 时，正路只能选真 sh。"""
+    marker = "SAC-B06A-SELF-TEST"
+
+    def member(pid, ppid, argv):
+        info = Proc()
+        info.pid, info.ppid, info.pgid, info.sid = pid, ppid, pid, pid
+        info.state, info.start, info.name = "S", 1, os.path.basename(argv[0])
+        info.ns, info.nspid = "pid:[task]", [str(pid), str(pid)]
+        info.argv = argv
+        info.raw = b"\0".join(part.encode() for part in argv) + b"\0"
+        return info
+
+    wrapper = member(20, 10, ["bwrap", "--unshare-pid", "sh", "-c", "echo " + marker])
+    agent = member(30, 20, ["openclaw"])
+    shell = member(40, 30, ["sh", "-c", "echo " + marker])
+    leaf = member(50, 40, ["sleep", "10"])
+    found = locate_probe({item.pid: item for item in (wrapper, agent, shell, leaf)},
+                         marker, 10, "/unused", "pid:[gate]")
+    assert found is not None and found["by_marker"] is True
+    assert found["shell"] is shell and found["leaf"] is leaf
 
 
 def inner_pid(member):
@@ -768,6 +794,8 @@ class Gate:
         marker = "SAC-B06A-%s-%s" % (self.run_id, label)
         sleep_seconds = PROBE_A_SLEEP_S if label == "A" else PROBE_B_SLEEP_S
         command = probe_command(marker, sleep_seconds, with_setsid=label == "B")
+        # R4 实证：真实 qwen 冷启动叠加工具调用会超过默认 120s，两个探针都在产出前被 provision_timeout 误判；
+        # 300s 是 300000ms 的有限受理窗，不是无限等待，也不改 G2、写范围、锁、PID 或任务失败判据。
         assigned = self.mcp.call("stratix_task_assign", {
             "character": self.character_id,
             "prompt": probe_prompt(marker, command),
@@ -775,6 +803,7 @@ class Gate:
             "workspace": {},
             "allowedPaths": ["README.md"],
             "allowEmptyDelivery": True,  # 只读探针允许零交付；写范围与越界审计不变。
+            "provisionTimeoutMs": 300000,
             "verificationCommands": ["pwd"],
             "origin": "script",
             "driver": DRIVER,
@@ -1532,6 +1561,7 @@ def main(argv):
         signal.signal(sig, on_signal)
     try:
         options = parse_options(argv)
+        self_test_locate_probe()
     except GateError as error:
         print("[gate] %s" % error, file=sys.stderr)
         return EXIT_ABORT
