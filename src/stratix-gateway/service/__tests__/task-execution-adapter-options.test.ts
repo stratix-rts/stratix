@@ -31,9 +31,23 @@ import {
   resolveServiceAdapterOptions,
 } from '../task-execution';
 import {
+  PROVISION_TIMEOUT_DEFAULT_MS,
+  wrapProvisionTimeoutTransport,
+} from '../provision-timeout';
+import {
   readDshModelEndpointParseRecord,
   resetDshModelEndpointParseRecordForTests,
 } from '../../../app/services/cli-transport/dsh-endpoint';
+
+jest.mock('../provision-timeout', () => {
+  const actual = jest.requireActual('../provision-timeout') as typeof import('../provision-timeout');
+  return {
+    ...actual,
+    wrapProvisionTimeoutTransport: jest.fn(actual.wrapProvisionTimeoutTransport),
+  };
+});
+
+const wrapProvisionTimeoutTransportMock = wrapProvisionTimeoutTransport as unknown as jest.Mock;
 
 /** 哨兵串：告警文案里不许出现它（配置串里可能混着密钥）。 */
 const SENTINEL = 'sk-SENTINEL-DO-NOT-LOG';
@@ -407,6 +421,37 @@ describe('service 侧接线：开关真的落到 openclaw transport 的 argv 上
       '--json',
       '列目录',
     ]);
+  });
+});
+
+describe('OpenClaw exec 的 provision 缺省窗口（@since mission_1798808406843_4）', () => {
+  beforeEach(() => {
+    wrapProvisionTimeoutTransportMock.mockClear();
+  });
+
+  const provisionOptionsFor = (exec?: boolean): Record<string, unknown> | undefined => {
+    createNodeCliTransportFactory({ adapterOptions: exec === undefined ? {} : { exec } })('openclaw');
+    expect(wrapProvisionTimeoutTransportMock).toHaveBeenCalledTimes(1);
+    return wrapProvisionTimeoutTransportMock.mock.calls[0]?.[1];
+  };
+
+  test('exec=true ⇒ 实际护栏装配窗口 300000ms', () => {
+    expect(provisionOptionsFor(true)?.timeoutMs).toBe(300_000);
+  });
+
+  test('exec=false / 未指定 ⇒ 仍走普通缺省 120000ms（不显式覆盖包装级缺省）', () => {
+    for (const exec of [false, undefined] as const) {
+      wrapProvisionTimeoutTransportMock.mockClear();
+      const options = provisionOptionsFor(exec);
+      expect(options?.timeoutMs).toBeUndefined();
+      expect(options?.timeoutMs ?? PROVISION_TIMEOUT_DEFAULT_MS).toBe(120_000);
+    }
+  });
+
+  test('其它执行体不安装 OpenClaw provision 护栏', () => {
+    createNodeCliTransportFactory({ adapterOptions: { exec: true } })('dsh');
+    createNodeCliTransportFactory({ adapterOptions: { exec: true } })('claude-code');
+    expect(wrapProvisionTimeoutTransportMock).not.toHaveBeenCalled();
   });
 });
 

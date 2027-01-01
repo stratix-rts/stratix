@@ -268,7 +268,7 @@ describe('受理段快速失败护栏：适用范围', () => {
     expect(provisionTimeoutAppliesTo('custom:abc')).toBe(false);
   });
 
-  it('缺省窗口 120s：短于 mrt 的 180s（受理段先到期先裁决）', () => {
+  it('普通缺省窗口 120s（exec 专用窗口的装配回归见 task-execution-adapter-options）', () => {
     expect(PROVISION_TIMEOUT_DEFAULT_MS).toBe(120_000);
   });
 });
@@ -402,6 +402,34 @@ describe('受理段快速失败护栏：per-task 窗口（@since task_1798591680
       expect(failure).toMatchObject({ type: 'error', code: 'idle_timeout' });
       if (failure?.type !== 'error') throw new Error('应当是 error 事件');
       expect(failure.message).toContain('20ms 内三信号皆零');
+    }
+  });
+
+  it('exec 缺省 300000ms 下，显式 120000 / 240000 原样优先（观测定时器，不真等待）', async () => {
+    const setIntervalSpy = jest.spyOn(global, 'setInterval');
+    try {
+      for (const provisionTimeoutMs of [undefined, 120_000, 240_000] as const) {
+        const { transport } = fakeTransport([
+          { kind: 'events', events: [{ type: 'done', exitCode: 0, text: '好了', sessionId: null }] },
+        ]);
+        const wrapped = wrapProvisionTimeoutTransport(transport, {
+          timeoutMs: 300_000,
+          workspaceGitActivityProbe: NO_COMMIT_PROBE,
+          workspaceDirtyProbe: () => '',
+          sessionEventLivenessProbe: NO_SESSION_PROBE,
+        });
+        const out: TransportEvent[] = [];
+        for await (const event of wrapped.spawn('干活', {
+          workspace: WORKSPACE,
+          ...(provisionTimeoutMs !== undefined ? { provisionTimeoutMs } : {}),
+        })) {
+          out.push(event);
+        }
+        expect(out).toHaveLength(1);
+      }
+      expect(setIntervalSpy.mock.calls.map((call) => call[1])).toEqual([300_000, 120_000, 240_000]);
+    } finally {
+      setIntervalSpy.mockRestore();
     }
   });
 
