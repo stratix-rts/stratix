@@ -313,6 +313,13 @@ export interface TransportUsage {
   readonly output: number;
   /** 合计 token 数。 */
   readonly total: number;
+  /**
+   * 缓存命中部分（@since task_1798833566736_16）—— **只收 cache read / hit 一族**
+   * （openclaw `usage.cacheRead`）；cache **写入**（`cacheWrite` / `cache_creation_*`）不算命中、不收。
+   * 上游缺席 ⇒ **键不存在**（不拿 0 冒充「读到了零命中」——「没报」与「报了 0」是两个事实；
+   * 与 core/usage/usage-extract.ts 文件头禁止事项 4 同一口径）。
+   */
+  readonly cached?: number;
 }
 
 /**

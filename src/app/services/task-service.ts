@@ -3499,7 +3499,8 @@ export interface TaskServiceDeps {
    *   渲染层 —— 与 persistTask / onTaskSettled 同一族 fire-and-forget 端口。
    * 口径（与 wake-adapter 的 usage 捕获同款）：done / error 两分支各报一次（catch 分支是
    *   本服务自身的故障，transport 没跑完整回合，不报）；round = pipeline.attempts（认领次数）；
-   *   event.usage 缺席 ⇒ 不报（不编造）；cachedTokens / pool / model 无源 ⇒ 如实省略。
+   *   event.usage 缺席 ⇒ 不报（不编造）；cachedTokens 只在 usage.cached 有值时才有源
+   *   （@since task_1798833566736_16；缺席 ⇒ 键不存在，不默认写 0）；pool / model 无源 ⇒ 如实省略。
    * 上报口抛错只记日志：记账坏掉不能把回合收尾拖死。
    */
   readonly onPullRoundUsage?: (event: UsageEvent) => void;
@@ -9902,6 +9903,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           taskId,
           round: task.pipeline?.attempts ?? 0,
           inputTokens: usage.input,
+          // 缓存命中（@since task_1798833566736_16）：只在信封 usage 带了 cached 时才带这个键；
+          // 缺席 ⇒ 键不存在（**不默认写 0** —— 「没报」与「报了 0」是两个事实）。
+          ...(usage.cached !== undefined ? { cachedTokens: usage.cached } : {}),
           outputTokens: usage.output,
           at: Date.now(),
         });

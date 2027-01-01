@@ -6268,6 +6268,79 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
     expect(taskOf(throwing, thrownTask.id).status).toBe('failed');
   });
 
+  test('回合上报 token 用量：usage 带 cached ⇒ 上报事件带同值 cachedTokens（done 与 error 两分支同口径）', async () => {
+    // done 分支：cached=80 ⇒ 上报事件 cachedTokens=80（键在、值同）。
+    const doneH = makePullHarness({
+      scripts: [
+        scripted(
+          message('干着'),
+          done('干完了', { input: 120, output: 40, total: 160, cached: 80 }),
+        ),
+      ],
+    });
+    const doneTask = await claimedPull(doneH);
+    // 上报发生在回合收尾裁决之前：round 必须在起跑前捕获（与上面既有用例同一口径）。
+    const doneAttemptsBeforeRound = taskOf(doneH, doneTask.id).pipeline?.attempts ?? 0;
+    expect(await doneH.service.runPullTaskRound({ taskId: doneTask.id })).toMatchObject({ ok: true });
+    expect(doneH.roundUsage).toEqual([
+      {
+        taskId: doneTask.id,
+        round: doneAttemptsBeforeRound,
+        inputTokens: 120,
+        cachedTokens: 80,
+        outputTokens: 40,
+        at: expect.any(Number),
+      },
+    ]);
+
+    // error 分支：同口径 —— 带 cached 就带 cachedTokens。
+    const errH = makePullHarness({
+      scripts: [
+        scripted({
+          type: 'error',
+          message: '上游炸了',
+          code: 'timeout',
+          usage: { input: 7, output: 3, total: 10, cached: 2 },
+        }),
+      ],
+    });
+    const errTask = await claimedPull(errH);
+    const errAttemptsBeforeRound = taskOf(errH, errTask.id).pipeline?.attempts ?? 0;
+    expect(await errH.service.runPullTaskRound({ taskId: errTask.id })).toMatchObject({
+      ok: true,
+      round: { action: 'failed' },
+    });
+    expect(errH.roundUsage).toEqual([
+      {
+        taskId: errTask.id,
+        round: errAttemptsBeforeRound,
+        inputTokens: 7,
+        cachedTokens: 2,
+        outputTokens: 3,
+        at: expect.any(Number),
+      },
+    ]);
+  });
+
+  test('回合上报 token 用量：usage 没带 cached ⇒ 上报事件无 cachedTokens 键（不默认写 0，上报行为不变）', async () => {
+    const h = makePullHarness({
+      scripts: [scripted(message('干着'), done('干完了', { input: 120, output: 40, total: 160 }))],
+    });
+    const task = await claimedPull(h);
+    const attemptsBeforeRound = taskOf(h, task.id).pipeline?.attempts ?? 0;
+    expect(await h.service.runPullTaskRound({ taskId: task.id })).toMatchObject({ ok: true });
+    expect(h.roundUsage).toHaveLength(1);
+    // 键集与改动前逐字相同：cachedTokens 键**不存在**（不是「存在但为 0/undefined」）。
+    expect(Object.keys(h.roundUsage[0])).not.toContain('cachedTokens');
+    expect(h.roundUsage[0]).toEqual({
+      taskId: task.id,
+      round: attemptsBeforeRound,
+      inputTokens: 120,
+      outputTokens: 40,
+      at: expect.any(Number),
+    });
+  });
+
   test('同一条任务在本进程至多一轮在途：第二轮被拒且不重复 spawn；首轮结束后在途记录清掉', async () => {
     const gate = gated([message('开头')], [done('开头')]);
     const h = makePullHarness({ scripts: [gate.script] });
