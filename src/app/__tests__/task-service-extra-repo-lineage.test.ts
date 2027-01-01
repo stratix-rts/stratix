@@ -568,94 +568,112 @@ describe('附加仓交付血统 · 服务侧接线 + 读面复现（mission_38�
   });
 });
 
-describe('附加仓交付血统 · 重启后持久恢复（registry 的 deliveryAudit.extraRwChanges）', () => {
-  /** 注入恢复端口的第二实例（重启模拟）：不注入 ⇒ 缺省读口会去读真盘，单测绝不走那条。 */
-  function makeRestoredHarness(options: {
-    readonly facts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]>;
-    /** 信封的改动面（缺省 = mission_38 的纯报告交付 ⇒ 读面豁免重评会试图自动关单）。 */
-    readonly changes?: readonly string[];
-  }) {
-    resetBus();
-    const store = createStore();
+// 重启恢复夹具同时供注入端口与真实 registry 读口两组用例使用。
+/** 注入恢复端口的第二实例（重启模拟）：不注入 ⇒ 缺省读口会去读真盘，单测绝不走那条。 */
+function makeRestoredHarness(options: {
+  readonly facts?: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]>;
+  /** 信封的改动面（缺省 = mission_38 的纯报告交付 ⇒ 读面豁免重评会试图自动关单）。 */
+  readonly changes?: readonly string[];
+  readonly additionalTaskIds?: readonly string[];
+}) {
+  resetBus();
+  const store = createStore();
+  store.setState((state) => ({
+    ...state,
+    characters: [CHARACTER],
+    detectedAgents: [...DETECTED],
+    missions: [{
+      id: MISSION_ID,
+      title: '附加仓血统收口',
+      phase: 'awaiting_review',
+      unitIds: [],
+      checkpoints: [{
+        at: 2,
+        note: `交付血统检查：改动 附加仓 ${WORLD_REPO}（基点 ${WORLD_BASE} → ${WORLD_DELIVERED}）`,
+      }],
+      createdAt: 1,
+    }],
+    tasks: [{
+      id: 'task-restored-1',
+      characterId: CHARACTER.id,
+      prompt: '交付一份报告（附加仓里有代码改动）',
+      status: 'completed',
+      createdAt: 900,
+      startedAt: 910,
+      endedAt: 920,
+      output: '执行完毕',
+      missionId: MISSION_ID,
+      workspace: {
+        branch: 'stratix/extra-repo',
+        retain: true,
+        delivery: {
+          allowedPaths: ['reports'],
+          forbiddenPaths: [],
+          verificationCommands: ['npm test'],
+        },
+      },
+    }],
+  }));
+  for (const id of options.additionalTaskIds ?? []) {
     store.setState((state) => ({
       ...state,
-      characters: [CHARACTER],
-      detectedAgents: [...DETECTED],
-      missions: [{
-        id: MISSION_ID,
-        title: '附加仓血统收口',
-        phase: 'awaiting_review',
-        unitIds: [],
-        checkpoints: [{
-          at: 2,
-          note: `交付血统检查：改动 附加仓 ${WORLD_REPO}（基点 ${WORLD_BASE} → ${WORLD_DELIVERED}）`,
-        }],
-        createdAt: 1,
-      }],
-      tasks: [{
-        id: 'task-restored-1',
+      tasks: [...(state.tasks ?? []), {
+        id,
         characterId: CHARACTER.id,
-        prompt: '交付一份报告（附加仓里有代码改动）',
+        prompt: '阻止目标集合提前完成的附加名册任务',
         status: 'completed',
         createdAt: 900,
         startedAt: 910,
         endedAt: 920,
         output: '执行完毕',
         missionId: MISSION_ID,
-        workspace: {
-          branch: 'stratix/extra-repo',
-          retain: true,
-          delivery: {
-            allowedPaths: ['reports'],
-            forbiddenPaths: [],
-            verificationCommands: ['npm test'],
-          },
-        },
       }],
     }));
-    const manager = createTaskManager({ store, now: () => 2000 });
-    const missionManager = createMissionManager({ store });
-    const extraProbe = makeExtraProbe('off-master');
-    const deps: TaskServiceDeps = {
-      getState: (): WorldState => store.getState(),
-      createTransport: () => {
-        throw new Error('重启后的实例不派新任务');
-      },
-      taskManager: manager,
-      persistTask: () => undefined,
-      cwdProvider: () => '/tmp/project-root',
-      deliveryLineageProbe: () => 'off-master',
-      extraRepoDeliveryLineageProbe: extraProbe.probe,
-      extraRepoDeliveryFacts: () => options.facts,
-    };
-    const service = createTaskService(deps);
-    const stop = service.start();
-    const host: McpHost = {
-      ...createCoreMcpHost({ store }),
-      dispatchCommand: (command) => {
-        if (command.type === 'mission.complete') {
-          missionManager.completeMission(command.missionId);
-          return;
-        }
-        if (command.type === 'mission.checkpoint') {
-          // 豁免重评关单前先落证据留痕（与主夹具同一条桥）—— 抛了会被读面的 catch 吞掉。
-          missionManager.checkpointMission(command.missionId, command.note);
-          return;
-        }
-        throw new Error(`本夹具不支持命令 ${command.type}`);
-      },
-      // 信封读面：改动面缺省 = mission_38 的纯报告交付 ⇒ 豁免重评会按「已并回」判并试图关单
-      //   （关单那一步被恢复的守门拒住 —— 正是要钉的形状）。
-      taskResults: fakeTaskResults(() => envelopeOf({
-        headCommit: 'report-commit',
-        changes: options.changes ?? [...REPORT_ONLY],
-        mainProbe: 'off-master',
-      })),
-      deliveryLineage: () => false,
-    };
-    return { store, missionManager, extraProbe, stop, host };
   }
+  const manager = createTaskManager({ store, now: () => 2000 });
+  const missionManager = createMissionManager({ store });
+  const extraProbe = makeExtraProbe('off-master');
+  const deps: TaskServiceDeps = {
+    getState: (): WorldState => store.getState(),
+    createTransport: () => {
+      throw new Error('重启后的实例不派新任务');
+    },
+    taskManager: manager,
+    persistTask: () => undefined,
+    cwdProvider: () => '/tmp/project-root',
+    deliveryLineageProbe: () => 'off-master',
+    extraRepoDeliveryLineageProbe: extraProbe.probe,
+    ...(options.facts ? { extraRepoDeliveryFacts: () => options.facts ?? null } : {}),
+  };
+  const service = createTaskService(deps);
+  const stop = service.start();
+  const host: McpHost = {
+    ...createCoreMcpHost({ store }),
+    dispatchCommand: (command) => {
+      if (command.type === 'mission.complete') {
+        missionManager.completeMission(command.missionId);
+        return;
+      }
+      if (command.type === 'mission.checkpoint') {
+        // 豁免重评关单前先落证据留痕（与主夹具同一条桥）—— 抛了会被读面的 catch 吞掉。
+        missionManager.checkpointMission(command.missionId, command.note);
+        return;
+      }
+      throw new Error(`本夹具不支持命令 ${command.type}`);
+    },
+    // 信封读面：改动面缺省 = mission_38 的纯报告交付 ⇒ 豁免重评会按「已并回」判并试图关单
+    //   （关单那一步被恢复的守门拒住 —— 正是要钉的形状）。
+    taskResults: fakeTaskResults(() => envelopeOf({
+      headCommit: 'report-commit',
+      changes: options.changes ?? [...REPORT_ONLY],
+      mainProbe: 'off-master',
+    })),
+    deliveryLineage: () => false,
+  };
+  return { store, missionManager, extraProbe, stop, host };
+}
 
+describe('附加仓交付血统 · 重启后持久恢复（registry 的 deliveryAudit.extraRwChanges）', () => {
   it('① 重启模拟：新实例从恢复端口拿到差量 ⇒ 显式关单被拒 + 读面豁免重评不自动关单', async () => {
     const facts = new Map([[MISSION_ID, [extraRepoDeliveryOf('task-restored-1', worldDelivery())]]]);
     const h = makeRestoredHarness({ facts });
@@ -802,5 +820,172 @@ describe('附加仓交付血统 · 重启后持久恢复（registry 的 delivery
     // 名册里没有的任务（task-a 不给映射）⇒ 整桶缺席，不进恢复集。
     const orphan = assembleExtraRepoDeliveryFacts([entries[0]!], new Map());
     expect(orphan.size).toBe(0);
+  });
+});
+
+
+describe('附加仓交付血统 · registry 有界扫描与目标早停', () => {
+  interface RegistryReadMetrics {
+    readonly bytesRead: () => number;
+    readonly jsonParseSizes: readonly number[];
+  }
+
+  async function withRegistry(
+    raw: string | null,
+    additionalTaskIds: readonly string[],
+    run: (harness: ReturnType<typeof makeRestoredHarness>, metrics: RegistryReadMetrics) => Promise<void>,
+  ): Promise<void> {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'registry-scan-'));
+    const previousDataDir = process.env.STRATIX_DATA_DIR;
+    process.env.STRATIX_DATA_DIR = dataDir;
+    let bytesRead = 0;
+    let notifyReadDone: () => void = () => undefined;
+    const readDone = new Promise<void>((resolve) => { notifyReadDone = resolve; });
+    const jsonParseSizes: number[] = [];
+    const originalParse = JSON.parse;
+    const parseSpy = jest.spyOn(JSON, 'parse').mockImplementation((text: string) => {
+      jsonParseSizes.push(text.length);
+      return originalParse(text);
+    });
+    const originalReadFile = fs.readFile;
+    const readFileSpy = jest.spyOn(fs, 'readFile').mockImplementation(async (filePath, options) => {
+      try {
+        const result = await originalReadFile(filePath, options);
+        bytesRead += typeof result === 'string' ? Buffer.byteLength(result) : result.byteLength;
+        return result;
+      } finally {
+        notifyReadDone();
+      }
+    });
+    const originalOpen = fs.open;
+    const openSpy = jest.spyOn(fs, 'open').mockImplementation(async (filePath, flags) => {
+      try {
+        const handle = await originalOpen(filePath, flags);
+        const read = handle.read.bind(handle);
+        handle.read = (async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+          const result = await read(buffer, offset, length, position);
+          bytesRead += result.bytesRead;
+          return result;
+        }) as typeof handle.read;
+        const close = handle.close.bind(handle);
+        handle.close = async () => {
+          try {
+            return await close();
+          } finally {
+            notifyReadDone();
+          }
+        };
+        return handle;
+      } catch (error) {
+        notifyReadDone();
+        throw error;
+      }
+    });
+    if (raw !== null) {
+      await fs.mkdir(path.join(dataDir, 'task-workspaces'), { recursive: true });
+      await fs.writeFile(path.join(dataDir, 'task-workspaces', 'registry.json'), raw, 'utf8');
+    }
+    const h = makeRestoredHarness({ additionalTaskIds });
+    try {
+      await readDone;
+      await flush();
+      await run(h, { bytesRead: () => bytesRead, jsonParseSizes });
+    } finally {
+      h.stop();
+      parseSpy.mockRestore();
+      readFileSpy.mockRestore();
+      openSpy.mockRestore();
+      if (previousDataDir === undefined) delete process.env.STRATIX_DATA_DIR;
+      else process.env.STRATIX_DATA_DIR = previousDataDir;
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  }
+
+  it('大 registry 不整档 JSON.parse；跨块 extraRwChanges 与转义内容仍完整恢复', async () => {
+    const target = JSON.stringify({
+      taskId: 'task-restored-1',
+      deliveryAudit: {
+        extraRwChanges: [{
+          ...worldDelivery(),
+          committedPaths: ['src/雪".ts', 'src/line\nbreak.ts'],
+          ignored: '引号 "、反斜杠 \\ 与 Unicode \u96ea',
+        }],
+      },
+    }, null, 2);
+    const head = '{"tasks":[{"taskId":"outside","payload":"';
+    const tail = '"},\n' + target + '\n]}';
+    const padding = 256 * 1024 - head.length - tail.indexOf('"extraRwChanges"') - 7;
+    const raw = head + 'x'.repeat(padding) + tail;
+    expect(raw.indexOf('"extraRwChanges"')).toBeLessThan(256 * 1024);
+    expect(raw.indexOf('"extraRwChanges"')).toBeGreaterThan(256 * 1024 - 32);
+
+    await withRegistry(raw, [], async (h, metrics) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
+      expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
+      expect(metrics.bytesRead()).toBe(Buffer.byteLength(raw));
+      expect(Math.max(...metrics.jsonParseSizes)).toBeLessThan(raw.length);
+    });
+  });
+
+  it('名册目标全部读到后早停，后续大块内容不读', async () => {
+    const target = JSON.stringify({ taskId: 'task-restored-1', deliveryAudit: { extraRwChanges: [worldDelivery()] } });
+    const raw = `{"tasks":[${target},{"taskId":"outside","payload":"${'x'.repeat(700_000)}"}]}`;
+    await withRegistry(raw, [], async (h, metrics) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
+      expect(metrics.bytesRead()).toBeLessThan(Buffer.byteLength(raw));
+      expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
+    });
+  });
+
+  it('损坏 JSON 返回 null，不把先扫到的半截事实交给守门', async () => {
+    const target = JSON.stringify({ taskId: 'task-restored-1', deliveryAudit: { extraRwChanges: [worldDelivery()] } });
+    const raw = `{"tasks":[${target},{"taskId":`;
+    await withRegistry(raw, ['task-not-in-registry'], async (h) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+      expect(phaseOf(h.store)).toBe('done');
+      expect(h.extraProbe.calls).toEqual([]);
+    });
+  });
+
+  it('读取失败同样 no-throw 降级，不恢复事实', async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'registry-read-failure-'));
+    const previousDataDir = process.env.STRATIX_DATA_DIR;
+    process.env.STRATIX_DATA_DIR = dataDir;
+    let notifyAttempted: () => void = () => undefined;
+    const attempted = new Promise<void>((resolve) => { notifyAttempted = resolve; });
+    const openSpy = jest.spyOn(fs, 'open').mockImplementation(async () => {
+      notifyAttempted();
+      throw new Error('模拟 EIO');
+    });
+    const h = makeRestoredHarness({});
+    try {
+      await attempted;
+      await flush();
+      expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+      expect(phaseOf(h.store)).toBe('done');
+      expect(h.extraProbe.calls).toEqual([]);
+    } finally {
+      h.stop();
+      openSpy.mockRestore();
+      if (previousDataDir === undefined) delete process.env.STRATIX_DATA_DIR;
+      else process.env.STRATIX_DATA_DIR = previousDataDir;
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('缺失文件与名册外任务都保持无恢复事实的旧行为', async () => {
+    await withRegistry(null, [], async (h) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+      expect(phaseOf(h.store)).toBe('done');
+      expect(h.extraProbe.calls).toEqual([]);
+    });
+    const unrelated = JSON.stringify({
+      tasks: [{ taskId: 'outside', deliveryAudit: { extraRwChanges: [worldDelivery()] } }],
+    });
+    await withRegistry(unrelated, [], async (h) => {
+      expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+      expect(phaseOf(h.store)).toBe('done');
+      expect(h.extraProbe.calls).toEqual([]);
+    });
   });
 });
