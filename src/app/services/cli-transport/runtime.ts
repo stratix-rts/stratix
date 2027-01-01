@@ -60,6 +60,15 @@
  *   目标目录不可写时注入 MISE_STATE_DIR（免跟踪）或直接带可读原因快速失败。
  *   why 在这层：这是唯一「所有 CLI 都会经过」的 spawn 口，各 adapter 零改动。
  *
+ * mise 状态目录的**沙箱感知重定向**（@since task_1798792828100_12 · R3）：宿主预检跑在
+ *   网关宿主进程里 ⇒ 它回答「宿主可写吗」；只读根沙箱里的子进程面对的是另一把尺
+ *   （「沙箱里可写吗」）⇒ 宿主说可写不代表沙箱里能写（真机：mise 建 tracked-configs
+ *   软链时报 Read-only file system (os error 30)，task_1798789942975_7）。
+ *   ⇒ 白名单算出来后，按**沙箱事实**再判一次：现有状态目录不在沙箱可写洞内 ⇒
+ *   MISE_STATE_DIR 指向 <dataDir>/mise-state（父级已 bind 成 rw）⇒ 零 EROFS。
+ *   口径见 mise-tracked-configs.ts 的 resolveMiseSandboxStateDir；接线在 spawn-env.ts 的
+ *   applyMiseSandboxRemediation（runtime → spawn-env → mise-tracked-configs，六通道同一边界）。
+ *
  * cwd 供给（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）：子进程工作目录由注入的
  *   `CwdProvider` 端口供给（缺省实现返回 undefined ⇒ 与今天逐字节一致）—— 见「resolveCwd」。
  *
@@ -122,7 +131,7 @@ import {
   type SandboxPolicy,
 } from './sandbox-whitelist';
 import { SESSION_EVENT_STEP_TOLERANCE_MS } from './session-event-liveness';
-import { resolveSpawnEnv } from './spawn-env';
+import { applyMiseSandboxRemediation, resolveSpawnEnv } from './spawn-env';
 import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import { isTimeoutReapReason, TASK_TIMEOUT_REAP_REASON } from './timeout-reason';
 import {
@@ -1242,19 +1251,6 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       };
       return;
     }
-    const env = executionEnvironment
-      ? {
-        ...resolveTaskExecutionEnv(envAssembly.env, executionEnvironment),
-        // —— world 路径自持（worker 会话版，@since task_1798158934073_6）——
-        //   与门禁**同一把尺、同一解析源**：解析发生在 lifecycle prepare（world-path.ts 的
-        //   同一条链），这里只把租约携带的事实展开进 worker 会话进程 env。
-        //   键缺席（未命中 / 显式关闭）⇒ env 与今天逐字一致（零回退）；
-        //   普通聊天不带 executionEnvironment ⇒ 走上面分支，永不注入。
-        ...(executionEnvironment.worldPath !== undefined
-          ? { [WORLD_PATH_ENV_VAR]: executionEnvironment.worldPath }
-          : {}),
-      }
-      : envAssembly.env;
     // —— 拉起前一刻（@since task_253）——
     //   `resolveCwd(effective)` **只算一次**：既传给工厂，也留给失败诊断钩子
     //   （诊断方要按「子进程实际在哪儿跑」去找 CLI 自己的会话日志）。
@@ -1298,6 +1294,44 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           : {}),
       })
       : undefined;
+    // —— 沙箱感知的 mise 状态目录重定向（@since task_1798792828100_12 · R3）——
+    //   为什么这一步在**宿主预检之后**：宿主预检跑在网关宿主进程里 ⇒ 它回答的是
+    //   「**宿主**可写吗」；而子进程跑在 bwrap 的 `--ro-bind / /` 里 ⇒ 决定 EROFS 的是
+    //   「**沙箱里**可写吗」（真机根因：task_1798789942975_7 —— 宿主 `~/.local/state/mise`
+    //   可写 ⇒ 宿主预检 kind=ok ⇒ 零注入；沙箱内同一条路径只读 ⇒ mise 建 tracked-configs
+    //   软链时报 Read-only file system (os error 30)）。
+    //   为什么能在这里拿到「沙箱事实」：白名单此刻才算出来（cwd 在预检之后才解析 ⇒
+    //   预检不通过时连 cwdProvider 都不会被碰）⇒ 可写洞清单是**本轮真实**的那份。
+    //   口径（见 mise-tracked-configs.ts 的 resolveMiseSandboxStateDir）：
+    //     ① 非沙箱 / 非只读根 ⇒ 逐字不变（普通聊天与非沙箱任务零影响）；
+    //     ② 现有状态目录已在沙箱可写洞内 ⇒ 保留（零注入）；
+    //     ③ 不在洞内 ⇒ MISE_STATE_DIR 指向 <dataDir>/mise-state（该目录的父级已由生产
+    //        沙箱 bind 成 rw）⇒ 让 mise 自己建 tracked-configs ⇒ 零 EROFS。
+    //   **不开新 rw 洞**（只挪状态目录，不动白名单）；不改用户配置项；不改模型/凭据。
+    const envAssemblyFinal = applyMiseSandboxRemediation(envAssembly, {
+      env: { ...process.env, ...envAssembly.env },
+      sandbox: sandbox
+        ? { roRoot: true, writableDirs: sandbox.writableDirs }
+        : undefined,
+      fallbackDirs: resolveMiseFallbackDirs(executionEnvironment),
+    });
+    // 新增的告警（沙箱重定向那一行）单独打：宿主持有 env 组装那一段已经打过自己的。
+    for (const warning of envAssemblyFinal.warnings.slice(envAssembly.warnings.length)) {
+      logger(`[cli-transport] ${warning}`);
+    }
+    const env = executionEnvironment
+      ? {
+        ...resolveTaskExecutionEnv(envAssemblyFinal.env, executionEnvironment),
+        // —— world 路径自持（worker 会话版，@since task_1798158934073_6）——
+        //   与门禁**同一把尺、同一解析源**：解析发生在 lifecycle prepare（world-path.ts 的
+        //   同一条链），这里只把租约携带的事实展开进 worker 会话进程 env。
+        //   键缺席（未命中 / 显式关闭）⇒ env 与今天逐字一致（零回退）；
+        //   普通聊天不带 executionEnvironment ⇒ 走上面分支，永不注入。
+        ...(executionEnvironment.worldPath !== undefined
+          ? { [WORLD_PATH_ENV_VAR]: executionEnvironment.worldPath }
+          : {}),
+      }
+      : envAssemblyFinal.env;
     // —— 本轮**实际** argv（@since task_1798054656838_27 · R3 · spawn 留痕）——
     //   留痕用的就是这一份数组（与真正 spawn 的那份**同一个对象**）⇒ 留痕不会与事实漂移。
     const spawnArgs = adapter.buildArgs(prompt, buildOptions);
@@ -3310,12 +3344,23 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           // 没有独占的远端会话（按 agent 路由的那种形态）⇒ 不执行任何命令 —— 绝不去中止别人的会话。
           note = REMOTE_STOP_NO_SESSION_NOTE;
         } else {
-          // env 与主命令同一套组装；**不带** executionEnvironment（这条命令走的是网关，不是任务工作区）。
+          // env 与主命令**最终生效的那一份**同一套；**不带** executionEnvironment
+          // （这条命令走的是网关，不是任务工作区）。
+          //
+          // why 是 env 而不是 envAssembly.env（@since task_1798795181907_4 · R4）：
+          //   envAssembly.env 是**宿主预检之后、沙箱重定向之前**的那一份。R3 把
+          //   「沙箱感知的 mise 状态目录重定向」（applyMiseSandboxRemediation，runtime.ts:1311）
+          //   与「任务 env 展开」（resolveTaskExecutionEnv）都放在它**之后** ⇒ 主命令
+          //   真正拿到的是 env（runtime.ts:1321），中止命令拿的是 envAssembly.env
+          //   ⇒ 两者**不是同一套环境**（真机差异：主命令 env 有 MISE_STATE_DIR=…/mise-state，
+          //   中止命令 env 没有）⇒ 中止命令跑在一个与主命令分叉的环境里。
+          //   取 env ⇒ 逐键同一套（沙箱感知后的 MISE_STATE_DIR、既有 NODE_OPTIONS、
+          //   调用方 env、任务 env 键全部一致）。
           const evidence = await stopRemoteRun(
             adapter,
             stopHooks,
             launchSessionId,
-            envAssembly.env,
+            env,
             deps.factory,
             logger
           );
