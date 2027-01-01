@@ -19,7 +19,10 @@
 
 import path from 'path';
 
-import { openclawExecConfigOverride } from '../../../app/services/cli-transport/adapters/openclaw';
+import {
+  buildOpenclawExecArgs,
+  openclawExecConfigOverride,
+} from '../../../app/services/cli-transport/adapters/openclaw';
 import type { CliTransport } from '../../../app/services/cli-transport/transport';
 import {
   OPENCLAW_EXEC_ENV_VAR,
@@ -352,6 +355,9 @@ describe('service 侧接线：开关真的落到 openclaw transport 的 argv 上
       cwd: WORKTREE,
       model: MODEL,
     });
+    const productionArgs = buildOpenclawExecArgs('列目录', { cwd: WORKTREE, model: MODEL });
+    const configPath = productionArgs[productionArgs.indexOf('--config') + 1];
+    expect(configPath).toBeDefined();
     expect(args).toEqual([
       'agent',
       'exec',
@@ -359,6 +365,8 @@ describe('service 侧接线：开关真的落到 openclaw transport 的 argv 上
       WORKTREE,
       '--model',
       MODEL,
+      '--config',
+      configPath,
       '--config-override',
       JSON.stringify(openclawExecConfigOverride()),
       '--json',
