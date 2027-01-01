@@ -68,7 +68,9 @@
  *
  * ============ 嵌入式 exec 形态（@since B06a · SAC，缺省关）============
  *   开关 `STRATIX_OPENCLAW_EXEC=1`（解析在 stratix-gateway/service/task-execution.ts）⇒ 本 adapter 改走
- *   `openclaw agent exec --cwd <任务 worktree> --model <角色模型> --config-override '<json>' --json -- <prompt>`：
+ *   `openclaw agent exec --cwd <任务 worktree> --model <角色模型> --config <环境配置> --config-override '<json>' --json -- <prompt>`：
+ *   - 启动前给每轮一个独立 `OPENCLAW_STATE_DIR`，并把它与原配置路径写进环境；CLI 仍从原配置 / SecretRef
+ *     解析凭据，不读值、不复制，也不关闭网关锁或所有权校验；
  *   - agent 循环跑在**这个 CLI 进程里**（不是网关侧的 run）⇒ 它和它起的 shell 都是引擎（service 进程）
  *     的后代、都落在 Stratix 给这次 spawn 建的 bwrap PID namespace 里 —— killTree 之后不需要再去中止谁；
  *   - **一轮一会话**：exec 没有 `--session-id`，临时状态目录跑完即删 ⇒ 不种 uuid、不上送 session 事件
@@ -84,6 +86,8 @@
 
 import { randomUUID } from 'crypto';
 import { mkdir } from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
 
 import {
   classifyRateLimitKind,
@@ -382,14 +386,31 @@ export function openclawExecConfigOverride(): {
   };
 }
 
+/** exec 的配置路径：逐次显式值优先；缺省从当前用户 home 解析，不固定任何机器上的用户目录。 */
+function resolveOpenclawExecConfigPath(
+  spawnOptions: SpawnOptions,
+  options: Pick<OpenclawAdapterOptions, 'env'>
+): string {
+  return (
+    spawnOptions.env?.OPENCLAW_CONFIG_PATH ??
+    options.env?.OPENCLAW_CONFIG_PATH ??
+    process.env.OPENCLAW_CONFIG_PATH ??
+    path.join(os.homedir(), '.openclaw', 'openclaw.json')
+  );
+}
+
 /**
  * `openclaw agent exec` 的 argv（**纯函数**；exec 形态的**唯一**拼法，门禁脚本拿它对照真机进程的 cmdline）。
  *
- * 顺序即合同：`--cwd`（与派单 cwd 同源）→ `--model`（角色绑定了才带）→ `--config-override` → `--json`
- * → `--` → prompt（位置参数）。
- * 不带 `--local` / `--agent` / `--session-id`：exec 本来就是本地内嵌、一轮一会话。
+ * 顺序即合同：`--cwd`（与派单 cwd 同源）→ `--model`（角色绑定了才带）→ `--config`（与 prepare 同源）
+ * → `--config-override` → `--json` → `--` → prompt（位置参数）。
+ * 不带 `--local` / `--agent` / `--session-id` / `--state-dir`：exec 本来就是本地内嵌、一轮一会话。
  */
-export function buildOpenclawExecArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
+export function buildOpenclawExecArgs(
+  prompt: string,
+  spawnOptions: SpawnOptions = {},
+  options: Pick<OpenclawAdapterOptions, 'env'> = {}
+): readonly string[] {
   const args: string[] = ['agent', 'exec'];
   // --cwd 与派单 cwd 同源：runtime 把「子进程实际拿到的工作目录」回填进 spawnOptions.cwd
   // （node-process.ts 给 bwrap 的是同一个值）⇒ agent 的工作区就是任务 worktree，不会一处一个样。
@@ -397,6 +418,7 @@ export function buildOpenclawExecArgs(prompt: string, spawnOptions: SpawnOptions
   // 角色级模型绑定：原样透传、不解释、不校验（与下面网关路径同一口径）。
   const model = spawnOptions.model;
   if (model) args.push('--model', model);
+  args.push('--config', resolveOpenclawExecConfigPath(spawnOptions, options));
   args.push('--config-override', JSON.stringify(openclawExecConfigOverride()), '--json');
   // `--` 之后全是位置参数（上游 commander 的字面量分隔符）：以 `-` 开头的合同不会被当成未知旗标。
   args.push('--', prompt);
@@ -524,11 +546,13 @@ export function openclawExecExitEvent(exitCode: number, stderrTailText: string):
 
 /**
  * exec 形态的 spawn 前准备（见文件头「嵌入式 exec 形态」）—— 本文件里唯一的一处文件系统动作：
- * 一次 `mkdir -p`（**不是 spawn**）。上游启动时会在 `TMPDIR` 下 `mkdtemp` 临时状态目录，目录不存在
- * 就直接抛 ⇒ 这里先把钉过去的目录建出来。建不出来 ⇒ 抛出去（runtime 报 `spawn_failed`，不假装能跑）。
+ * 每轮建一个独立 bootstrap 目录（**不是 spawn**）。它通过启动前的 `OPENCLAW_STATE_DIR` 隔离 ambient state，
+ * 避免 CLI 在 bwrap PID namespace 里误拿网关锁；`OPENCLAW_CONFIG_PATH` 与 argv 的 `--config` 共用同一解析，
+ * 只传原配置路径，不读取或复制其中的凭据。目录建不出来 ⇒ 抛出去（runtime 报 `spawn_failed`）。
  *
  * env 口径：`TMPDIR` **钉死**为配置给的那一个（赢过逐次 env / STRATIX_CLI_ENV / 宿主的 TMPDIR）——
- * 「worker 的临时文件落在哪」是通道级配置，不许被单次派单悄悄改掉。没配 `tmpDir` ⇒ 不碰 TMPDIR。
+ * 「worker 的临时文件落在哪」是通道级配置，不许被单次派单悄悄改掉。没配 `tmpDir` ⇒ 不碰 TMPDIR，
+ * bootstrap 改落系统临时目录。
  */
 async function prepareOpenclawExec(
   spawnOptions: SpawnOptions,
@@ -541,7 +565,12 @@ async function prepareOpenclawExec(
       'openclaw exec 形态一轮一会话，续接不了已有会话（上游没有 --session-id）；请去掉 sessionId，或关闭 STRATIX_OPENCLAW_EXEC'
     );
   }
-  if (options.tmpDir !== undefined) await mkdir(options.tmpDir, { recursive: true });
+  const configPath = resolveOpenclawExecConfigPath(spawnOptions, options);
+  const bootstrapDir = path.join(
+    options.tmpDir ?? os.tmpdir(),
+    `openclaw-exec-bootstrap-${randomUUID()}`
+  );
+  await mkdir(bootstrapDir, { recursive: true });
   return {
     ...spawnOptions,
     // 会话 id 归一成 null（调用方给的是 undefined / null / 空串都一样）：runtime 的 `done.sessionId`
@@ -550,6 +579,8 @@ async function prepareOpenclawExec(
     env: {
       ...options.env,
       ...(spawnOptions.env ?? {}),
+      OPENCLAW_STATE_DIR: bootstrapDir,
+      OPENCLAW_CONFIG_PATH: configPath,
       ...(options.tmpDir !== undefined ? { TMPDIR: options.tmpDir } : {}),
     },
   };
@@ -690,7 +721,7 @@ export function createOpenclawAdapter(options: OpenclawAdapterOptions = {}): Cli
     outputMode: 'json',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
       // 嵌入式 exec 形态：另一套 argv（见文件头「嵌入式 exec 形态」）；开关关着时下面一行都不走。
-      if (options.exec) return buildOpenclawExecArgs(prompt, spawnOptions);
+      if (options.exec) return buildOpenclawExecArgs(prompt, spawnOptions, options);
       const args: string[] = ['agent'];
       if (options.local) args.push('--local');
       // 角色级模型绑定（见文件头 @since）：openclaw 的模型旗标是 `--model <id>`
