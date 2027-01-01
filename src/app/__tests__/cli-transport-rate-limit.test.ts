@@ -509,6 +509,106 @@ const detectedClaude: DetectedAgent = {
   path: '/usr/local/bin/claude',
 };
 
+const QWEN_MODEL = 'newapi/qwen4-35b-a3b';
+const GLM_MODEL = 'newapi/glm-5.4';
+
+const openclawCharacter = (id: string, model: string): CharacterView => ({
+  ...character,
+  id,
+  name: id,
+  agentKind: 'openclaw',
+  model,
+});
+
+const detectedOpenclaw: DetectedAgent = {
+  kind: 'openclaw',
+  tier: 'T1',
+  installed: true,
+  status: 'installed',
+  version: '1.0.0',
+  path: '/usr/local/bin/openclaw',
+};
+
+describe('openclaw 显式模型：健康、准入与心跳按模型分域', () => {
+  const setup = () => {
+    let at = 1_000_000;
+    const breaker = createRateLimitBreaker({
+      now: () => at,
+      baseCooldownMs: 1_000,
+      heartbeatBaseIntervalMs: 500,
+      heartbeatMinIntervalMs: 0,
+      quotaGroups: [['claude-code', 'minimax']],
+    });
+    return { breaker, advance: (ms: number) => { at += ms; } };
+  };
+
+  test('GLM 失败不连坐 qwen；qwen 成功也不给 GLM 或默认通道回岗', () => {
+    const { breaker } = setup();
+    const glm = breaker.admit('openclaw', GLM_MODEL);
+    const fallback = breaker.admit('openclaw');
+    breaker.settle('openclaw', glm.generation, 'rate_limited', undefined, undefined, GLM_MODEL);
+    breaker.settle('openclaw', fallback.generation, 'rate_limited');
+
+    const qwen = breaker.admit('openclaw', QWEN_MODEL);
+    expect(qwen.allowed).toBe(true);
+    breaker.settle('openclaw', qwen.generation, 'done', undefined, undefined, QWEN_MODEL);
+
+    expect(breaker.stateOf('openclaw', QWEN_MODEL).observation).toBe('healthy');
+    expect(breaker.stateOf('openclaw', GLM_MODEL)).toMatchObject({
+      status: 'open',
+      observation: 'degraded',
+      failures: 1,
+    });
+    expect(breaker.stateOf('openclaw')).toMatchObject({ status: 'open', failures: 1 });
+    expect(breaker.admit('openclaw', GLM_MODEL).allowed).toBe(false);
+    expect(breaker.admit('openclaw').allowed).toBe(false);
+  });
+
+  test('qwen 心跳租约归属 qwen；它的成功不清 GLM 失败计数或冷却点', () => {
+    const { breaker, advance } = setup();
+    const glm = breaker.admit('openclaw', GLM_MODEL);
+    const qwen = breaker.admit('openclaw', QWEN_MODEL);
+    breaker.settle('openclaw', glm.generation, 'rate_limited', undefined, undefined, GLM_MODEL);
+    breaker.settle('openclaw', qwen.generation, 'rate_limited', undefined, undefined, QWEN_MODEL);
+    const glmCooldown = breaker.stateOf('openclaw', GLM_MODEL).cooldownUntil;
+    advance(501);
+
+    const glmLease = breaker.claimHeartbeat();
+    expect(glmLease?.model).toBe(GLM_MODEL);
+    breaker.settleHeartbeat(glmLease!, 'failed');
+    const qwenLease = breaker.claimHeartbeat();
+    expect(qwenLease?.model).toBe(QWEN_MODEL);
+    breaker.settleHeartbeat(qwenLease!, 'done');
+
+    expect(breaker.stateOf('openclaw', QWEN_MODEL)).toMatchObject({
+      status: 'closed',
+      observation: 'healthy',
+      failures: 0,
+    });
+    expect(breaker.stateOf('openclaw', GLM_MODEL)).toMatchObject({
+      status: 'open',
+      observation: 'degraded',
+      cooldownUntil: glmCooldown,
+      failures: 1,
+      heartbeatFailures: 1,
+    });
+    expect(breaker.admit('openclaw', GLM_MODEL).allowed).toBe(false);
+  });
+
+  test('无显式模型与其它 AgentKind 保持旧键；claude-code+minimax 配额组不拆', () => {
+    const { breaker } = setup();
+    const explicit = breaker.admit('openclaw', GLM_MODEL);
+    breaker.settle('openclaw', explicit.generation, 'rate_limited', undefined, undefined, GLM_MODEL);
+    expect(breaker.admit('openclaw').allowed).toBe(true);
+
+    const claude = breaker.admit('claude-code', GLM_MODEL);
+    breaker.settle('claude-code', claude.generation, 'rate_limited', undefined, undefined, GLM_MODEL);
+    expect(breaker.stateOf('claude-code', QWEN_MODEL).status).toBe('open');
+    expect(breaker.stateOf('minimax').status).toBe('open');
+    expect(breaker.admit('minimax', QWEN_MODEL).allowed).toBe(false);
+  });
+});
+
 /** minimax 角色（@since task_260：测「配额分组」—— minimax 与 claude-code 共用一条熔断通道）。 */
 const minimaxCharacter: CharacterView = {
   ...character,
@@ -1934,6 +2034,7 @@ describe('task-service：上游恢复由心跳发现，而不是拿正式任务�
       });
       expect(harness.calls[1].options).not.toHaveProperty('cwd');
       expect(harness.calls[1].options).not.toHaveProperty('sessionId');
+      expect(harness.calls[1].options).not.toHaveProperty('model');
       expect(harness.service.rateLimitSnapshot().channels[0].view.status).toBe('closed');
 
       const after = harness.assign('恢复后的正式任务');
@@ -1948,6 +2049,78 @@ describe('task-service：上游恢复由心跳发现，而不是拿正式任务�
     }
   });
 });
+
+test('定时心跳按最近失败角色的显式 qwen 模型探测，失败日志也归因到该模型', async () => {
+  jest.useFakeTimers();
+  let at = 5_000_000;
+  const logs: string[] = [];
+  const harness = makeHarness(
+    [
+      scripted({ type: 'message', text: 'warmup ok' }),
+      scripted(quotaError()),
+      scripted({ type: 'done', exitCode: 1, text: 'qwen failed', sessionId: null }),
+    ],
+    () => at,
+    { heartbeatBaseIntervalMs: 15 * 60_000 },
+    { logger: (line) => logs.push(line) },
+  );
+  const qwen = openclawCharacter('ch-qwen-heartbeat', QWEN_MODEL);
+  harness.store.setState((state) => ({
+    ...state,
+    characters: [qwen],
+    detectedAgents: [detectedOpenclaw],
+  }));
+  try {
+    const first = harness.assign('qwen 正式任务失败', qwen.id);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+    expect(harness.calls).toHaveLength(2);
+
+    at += 15 * 60_000 + 1;
+    await jest.advanceTimersByTimeAsync(15 * 60_000 + 1);
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(harness.calls[2]?.prompt).toBe(RATE_LIMIT_HEARTBEAT_PROMPT);
+    expect(harness.calls[2].options?.model).toBe(QWEN_MODEL);
+    expect(logs.some((line) =>
+      line.includes('通道心跳结算') && line.includes(`model=${QWEN_MODEL}`) && line.includes('结果=failed')
+    )).toBe(true);
+  } finally {
+    harness.stop();
+    jest.useRealTimers();
+  }
+});
+
+test('其它 AgentKind 即使角色带模型，定时心跳仍保持旧行为且不传 model', async () => {
+  jest.useFakeTimers();
+  let at = 5_000_000;
+  const harness = makeHarness(
+    [scripted(quotaError()), scripted({ type: 'done', exitCode: 1, text: 'failed', sessionId: null })],
+    () => at,
+    { heartbeatBaseIntervalMs: 15 * 60_000 },
+  );
+  harness.store.setState((state) => ({
+    ...state,
+    characters: [{ ...character, model: GLM_MODEL }],
+    detectedAgents: [detectedClaude],
+  }));
+  try {
+    const first = harness.assign('claude 正式任务失败');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+
+    at += 15 * 60_000 + 1;
+    await jest.advanceTimersByTimeAsync(15 * 60_000 + 1);
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(harness.calls[1]?.prompt).toBe(RATE_LIMIT_HEARTBEAT_PROMPT);
+    expect(harness.calls[1].options).not.toHaveProperty('model');
+  } finally {
+    harness.stop();
+    jest.useRealTimers();
+  }
+});
+
 // ============================================================================
 // 12. mission_1798208597515_20：熔断冷却到期后的**派单前置探针**（decide/handle 接线）
 // ============================================================================
@@ -1966,13 +2139,19 @@ describe('派单前置探针：冷却到期但通道不可用 ⇒ 先探再派�
    */
   const setupUnavailable = (
     scripts: Script[],
+    fixture: {
+      readonly characters?: CharacterView[];
+      readonly detectedAgents?: DetectedAgent[];
+    } = {},
   ): {
     harness: Harness;
+    logs: string[];
     driveHeartbeats: (rounds: number) => Promise<void>;
     advance: (ms: number) => Promise<void>;
   } => {
     jest.useFakeTimers();
     let at = 5_000_000;
+    const logs: string[] = [];
     const harness = makeHarness(scripts, () => at, {
       baseCooldownMs: 1_000,
       // 配额冷却走**配置档**（1s）：429 证据落 cooldownUntil = at+1000 ⇒
@@ -1981,7 +2160,14 @@ describe('派单前置探针：冷却到期但通道不可用 ⇒ 先探再派�
       quotaCooldownMs: 1_000,
       heartbeatBaseIntervalMs: 500, // 短档心跳（500ms 起步翻倍），测试里几拍就到位
       heartbeatMinIntervalMs: 0, // 撤掉 30 秒探测地板，脚本按需消费
-    });
+    }, { logger: (line) => logs.push(line) });
+    if (fixture.characters !== undefined || fixture.detectedAgents !== undefined) {
+      harness.store.setState((state) => ({
+        ...state,
+        ...(fixture.characters !== undefined ? { characters: fixture.characters } : {}),
+        ...(fixture.detectedAgents !== undefined ? { detectedAgents: fixture.detectedAgents } : {}),
+      }));
+    }
     // 心跳排期是**动态**的（连败按档翻倍）⇒ 每轮先读 nextHeartbeatAt 再把时钟推过去。
     const driveHeartbeats = async (rounds: number): Promise<void> => {
       for (let round = 0; round < rounds; round += 1) {
@@ -1996,7 +2182,7 @@ describe('派单前置探针：冷却到期但通道不可用 ⇒ 先探再派�
       at += ms;
       await jest.advanceTimersByTimeAsync(ms);
     };
-    return { harness, driveHeartbeats, advance };
+    return { harness, logs, driveHeartbeats, advance };
   };
 
   test('钉①：冷却期内的派单**零探针**（skip_cooldown ⇒ 探针分支整个不进，走既有快速失败）', async () => {
@@ -2028,53 +2214,63 @@ describe('派单前置探针：冷却到期但通道不可用 ⇒ 先探再派�
     }
   });
 
-  test('钉②：probe_now → 探针成功 ⇒ 证据回熔断器（观察态回健康）→ 真实任务放行', async () => {
+  test('钉②：qwen 自己的 probe_now 成功只凭 qwen 探针回健康 → 真实任务放行', async () => {
+      const qwen = openclawCharacter('ch-qwen-probe', QWEN_MODEL);
       const { harness, driveHeartbeats } = setupUnavailable([
-      scripted(quotaError()), // 任务 0：开闸 + 落配额证据
-      failScript, // 心跳 ×3：连败达阈值 ⇒ unavailable
+      scripted({ type: 'message', text: 'initial warmup ok' }), // 首单前的 qwen 车道预热
+      scripted(quotaError()), // qwen 任务 1：开闸 + 落配额证据
+      failScript, // qwen 心跳 ×3：连败达阈值 ⇒ unavailable
       failScript,
       failScript,
-      scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }), // ① 派单前置探针：成功
-      // ② 真实任务：放行（output 只累加 message 事件的 text ⇒ 成功形状 = message + done）。
+      scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }), // ① qwen 派单前置探针：成功
+      // ② qwen 真实任务：放行（预热仍新鲜，不再 ping；成功形状 = message + done）。
       scripted({ type: 'message', text: 'formal-ok' }, { type: 'done', exitCode: 0, text: 'done', sessionId: null }),
-    ]);
+    ], { characters: [qwen], detectedAgents: [detectedOpenclaw] });
     try {
-      const first = harness.assign('正式任务：撞配额');
+      const first = harness.assign('qwen 正式任务：撞配额', qwen.id);
       await jest.advanceTimersByTimeAsync(0);
       expect(harness.statusOf(first.id)?.status).toBe('failed');
       const view = () => harness.service.rateLimitSnapshot().channels[0].view;
       expect(view().observation).toBe('degraded');
 
-      await driveHeartbeats(3); // 心跳连败 3 次 ⇒ unavailable（期间零业务 spawn）
-      expect(realTaskCalls(harness.calls)).toHaveLength(1);
+      await driveHeartbeats(3); // 心跳连败 3 次 ⇒ unavailable（期间只有首单预热 + 首单业务 spawn）
+      expect(realTaskCalls(harness.calls)).toHaveLength(2);
       expect(view().observation).toBe('unavailable');
       expect(view().heartbeatFailures).toBe(3);
       expect(view().lastHeartbeatOk).toBe(false);
 
       // 冷却点（配置档 1s ⇒ 5_001_000）在三轮心跳（at≈5_003_500）里**已过期**
       //   ⇒ 这一次派单触发 probe_now。**不再推时钟**：长跳会放跑流浪心跳吃掉脚本位。
-      const probe = harness.assign('到期试通');
+      const probe = harness.assign('qwen 到期试通', qwen.id);
       await jest.advanceTimersByTimeAsync(0);
 
+      // 前三次定时心跳与派单前置探针必须同属发起失败的 qwen 分域。
+      expect(harness.calls.slice(2, 5).map((call) => call.options?.model)).toEqual([
+        QWEN_MODEL,
+        QWEN_MODEL,
+        QWEN_MODEL,
+      ]);
       // 探针证据已落：观察态回健康、失败清零、闸回 closed —— 随后重问闸 ⇒ 放行。
       expect(view().observation).toBe('healthy');
       expect(view().status).toBe('closed');
       expect(view().heartbeatFailures).toBe(0);
       expect(harness.statusOf(probe.id)?.status).toBe('completed');
       expect(harness.statusOf(probe.id)?.output).toBe('formal-ok');
-      expect(realTaskCalls(harness.calls)).toHaveLength(2); // 放行的这单真的拉起了业务进程
-      // 探针 spawn 形状：心跳同款提示 + 探针自己的超时上限（决策层常量，接线原样透传）。
-      // spawn 序（全局 index）：0 任务 / 1-3 心跳 / 4 前置探针 / 5 正式任务 —— 第 5 路就是探针。
-      expect(harness.calls[4].prompt).toBe(RATE_LIMIT_HEARTBEAT_PROMPT);
-      expect(harness.calls[4].options?.timeoutMs).toBe(RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS);
+      expect(harness.calls).toHaveLength(7);
+      // spawn 序：0 首次预热 / 1 qwen 任务 / 2-4 qwen 心跳 / 5 前置探针 / 6 正式任务。
+      expect(harness.calls[5].prompt).toBe(RATE_LIMIT_HEARTBEAT_PROMPT);
+      expect(harness.calls[5].options?.timeoutMs).toBe(RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS);
+      expect(harness.calls[5].options?.model).toBe(QWEN_MODEL);
+      expect(harness.calls[6].prompt).toContain('qwen 到期试通');
+      expect(harness.calls[6].options?.model).toBe(QWEN_MODEL);
     } finally {
       harness.stop();
       jest.useRealTimers();
     }
   });
 
-  test('钉③：probe_now → 探针失败 ⇒ 任务留延后档（死因 probe_failed:…），真实任务零 spawn', async () => {
-      const { harness, driveHeartbeats } = setupUnavailable([
+  test('钉③：无模型角色的 probe_now 失败 ⇒ 不传 model，任务留延后档且真实任务零 spawn', async () => {
+      const { harness, logs, driveHeartbeats } = setupUnavailable([
       scripted(quotaError()), // 任务 0：开闸
       failScript, // 心跳 ×3 ⇒ unavailable
       failScript,
@@ -2104,6 +2300,11 @@ describe('派单前置探针：冷却到期但通道不可用 ⇒ 先探再派�
       expect(status?.output.startsWith('CLI 触发上游限流：')).toBe(true);
       expect(status?.output).toContain('probe_failed:');
       expect(status?.output).toContain('前置探针失败');
+      expect(harness.calls[4].prompt).toBe(RATE_LIMIT_HEARTBEAT_PROMPT);
+      expect(harness.calls[4].options).not.toHaveProperty('model');
+      expect(logs.some((line) =>
+        line.includes('派单前置探针失败') && line.includes('model=default') && line.includes(`任务=${probe.id}`)
+      )).toBe(true);
       expect(realTaskCalls(harness.calls)).toHaveLength(1); // **零业务 spawn**（探针不是业务进程）
       // 证据已落：失败计数 3 → 4（探针证据与心跳证据同权）；**冷却点不动** ——
       //   顺延只写在拒派事件里，冷却点仍只由上游证据推动（mission_1797712759344_10 纪律）。
