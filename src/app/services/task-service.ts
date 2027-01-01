@@ -6312,7 +6312,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /**
    * **启动崩溃改道**的候选判据（@since task_1797989290139_1）—— 私有副本，只服务本环。
    * why 不 import gateway：判据件是引擎侧纯函数（角色改道 / 次数 / 文案单一出处），
-   *   而候选池序 / 熔断窗 / 凭据门是 app 侧派单事实 —— gateway 的同名实现被
+   *   而候选池序 / 熔断窗 / 观察态 / 凭据门是 app 侧派单事实 —— gateway 的同名实现被
    *   tsconfig.app.json 排除（app 禁 import gateway），照语义抄一份，来源在注释里指名。
    */
 
@@ -6328,7 +6328,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     return ordered;
   };
 
-  /** 熔断窗判据（来源：gateway `breakerGateBlock`；返回非 null = 改道这条候选被窗压住）。 */
+  /** 熔断窗 + 观察态判据（来源：gateway `breakerGateBlock` / `incidentLaneReason`；非 null = 不作候选）。 */
   const bootCrashBreakerBlock = (
     snapshot: TaskRateLimitSnapshot,
     kind: AgentKind,
@@ -6339,9 +6339,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       (item) => item.kinds.some((itemKind) => itemKind === kind) && item.model === scopedModel
     );
     if (channel === undefined) return null; // 没记录 = 通道没病 = 放行
-    if (channel.view.status !== 'open') return null;
-    if (channel.view.cooldownUntil - snapshot.now <= 0) return null;
-    return `通道冷却中（至 ${channel.view.cooldownUntil}）`;
+    const view = channel.view;
+    if (view.observation === 'unavailable' || view.unavailable === true) {
+      return `lane_unhealthy：通道（${kind}）已被标注「疑似永久不可用」（连续心跳失败 ${view.heartbeatFailures} 次）—— 挪过去必被受理门拒，不作候选`;
+    }
+    if (view.observation === 'degraded' && view.nextHeartbeatAt > snapshot.now) {
+      return `lane_unhealthy：通道（${kind}）心跳未到期（observation=degraded）—— 挪过去必被受理门以 heartbeat_pending 拒，不作候选`;
+    }
+    if (view.status !== 'open') return null;
+    if (view.cooldownUntil - snapshot.now <= 0) return null;
+    return `通道冷却中（至 ${view.cooldownUntil}）`;
   };
 
   /**
@@ -6364,7 +6371,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
   /**
    * 改道候选枚举（按池序升序；判据全过才入选）—— **启动崩溃改道与车道预热改道共用的那一把尺子**
-   *   （@since task_1798430768293_14 抽出来共用：池序 / 熔断窗 / 凭据门 / 可接判据只此一份）。
+   *   （@since task_1798430768293_14 抽出来共用：池序 / 熔断窗 / 观察态 / 凭据门 / 可接判据只此一份）。
    *   惰性：策略 / 画像窄口任一没挂 ⇒ 恒空（**不改道**，不是「猜一个改」）。读口抛错 fail-open
    *   （同车道重试兜底，不猜池序）。
    *   池归属按**角色**解（core/capability 的共享解析器 resolveCharacterPool —— 与泵面同源）：
@@ -6465,7 +6472,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * **车道预热失败的池级改道目标**（@since task_1798430768293_14 · mission_1798419025184_65）。
    *
    * 口径：预热 ping 不通 = **池级故障**（端点死了，不是这条任务的错）⇒ 同一任务按**现行熔断优先级**
-   *   改派下一可用池。池序 / 熔断窗 / 凭据门 / 可接判据**全部复用** {@link rerouteCandidatesByPool}
+   *   改派下一可用池。池序 / 熔断窗 / 观察态 / 凭据门 / 可接判据**全部复用** {@link rerouteCandidatesByPool}
    *   （与启动崩溃改道同一把尺子 —— 不发明第二把尺子）；改道这边只多两条过滤：
    *   ① **死池不回**：候选所在车道已在死因链上 ⇒ 跳过（池级故障 ⇒ 同车道共用同一份死端点）；
    *   ② **试过的不重试**：原角色 + 已改道过的目标不再入选。
@@ -13003,7 +13010,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // —— 车道预热探针 + 池级改道环（@since task_1797483518554_3 · task_1798430768293_14）——
       //   车道闲置超过阈值 ⇒ **首单派前**先发 1-token ping 等端点挂载完成，**再**放正式 spawn。
       //   预热失败 / 超时 ⇒ **池级故障**（@since task_1798430768293_14 · mission_1798419025184_65）：端点死了，
-      //   不是这条任务的错 ⇒ 同一任务按**现行熔断优先级**改派下一可用池（池序 / 熔断窗 / 凭据门全部
+      //   不是这条任务的错 ⇒ 同一任务按**现行熔断优先级**改派下一可用池（池序 / 熔断窗 / 观察态 / 凭据门全部
       //   复用启动崩溃改道那一套，见 laneFailoverTarget），每次改道留一条 `lane_failover` 事件；
       //   同任务最多改道 LANE_FAILOVER_MAX 次，连续 3 池全死才 failed（原因聚合全部死因）。
       //   · 钉死单（显式硬池约束）不改道；没有可改道的目标 ⇒ 第一池就死也照旧 failed（既有口径）；

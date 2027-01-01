@@ -19,7 +19,7 @@ import { resetBus } from '../../core/bus';
 import { createSessionManager, type SessionEvent } from '../../core/session';
 import { createTaskManager } from '../../core/task';
 import { createStore } from '../../core/store';
-import type { CharacterView, DetectedAgent } from '../../core/types';
+import type { AgentKind, CharacterView, DetectedAgent } from '../../core/types';
 import { defaultPolicy } from '../../core/dispatch-policy/defaults';
 import type { DispatchPolicy } from '../../core/dispatch-policy/types';
 import { unknownCompetence, type CapabilityRecord } from '../../core/capability/types';
@@ -75,15 +75,6 @@ const detectedClaude: DetectedAgent = {
   path: '/usr/local/bin/claude',
 };
 
-const detectedKimi: DetectedAgent = {
-  kind: 'kimi',
-  tier: 'T1',
-  installed: true,
-  status: 'installed',
-  version: '1.0.0',
-  path: '/usr/local/bin/kimi',
-};
-
 /** 启动崩溃事件（分类 crash_exit、信号无、非限流 ⇒ isBootCrashFailure 命中）。 */
 const BOOT_CRASH: TransportEvent = {
   type: 'error',
@@ -96,6 +87,10 @@ const BOOT_CRASH: TransportEvent = {
 const SUCCESS: readonly TransportEvent[] = [
   { type: 'message', text: '干完了' },
   { type: 'done', exitCode: 0, text: 'ok', sessionId: 'cli-1' },
+];
+
+const RATE_LIMIT: readonly TransportEvent[] = [
+  { type: 'error', code: 'rate_limited', message: '429：通道暂时不可用' },
 ];
 
 /** 派单策略：只有 pool-b 一个池，且排在缺省序第一位（改道候选的池序判据用）。 */
@@ -130,13 +125,16 @@ interface HarnessOptions {
   readonly dispatchPolicy?: DispatchPolicy;
   /** 能力登记表窄口（缺省 = 不挂）。 */
   readonly capabilityRecords?: readonly CapabilityRecord[];
+  readonly characters?: readonly CharacterView[];
+  readonly now?: () => number;
 }
 
 interface Harness {
   readonly sessionEvents: SessionEvent[];
   /** 正式任务的 spawn 次数（心跳探针分账，不计入）。 */
   readonly spawns: number;
-  assign(prompt: string): { readonly id: string };
+  readonly spawnModels: readonly (string | null)[];
+  assign(prompt: string, characterId?: string): { readonly id: string };
   statusOf(taskId: string): { readonly status: string; readonly output: string } | null;
   stepsOf(): readonly { label: string; detail: string }[];
 }
@@ -148,10 +146,12 @@ function makeHarness(options: HarnessOptions): Harness {
   resetBus();
   idSeq = 0;
   const store = createStore();
+  const characters = options.characters ?? [crashCharacter, spareCharacter];
+  const kinds = [...new Set(characters.map((item) => item.agentKind).filter((kind): kind is AgentKind => kind !== null))];
   store.setState((state) => ({
     ...state,
-    characters: [crashCharacter, spareCharacter],
-    detectedAgents: [detectedClaude, detectedKimi],
+    characters: [...characters],
+    detectedAgents: kinds.map((kind) => ({ ...detectedClaude, kind, path: `/usr/local/bin/${kind}` })),
     units: [],
   }));
   const manager = createTaskManager({
@@ -170,10 +170,11 @@ function makeHarness(options: HarnessOptions): Harness {
     },
   });
   let spawns = 0;
+  const spawnModels: Array<string | null> = [];
   let heartbeatProbeCalls = 0;
   let scriptIndex = 0;
   const factory: TaskTransportFactory = () => ({
-    spawn: (prompt: string, _options?: SpawnOptions): AsyncIterable<TransportEvent> => {
+    spawn: (prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => {
       // 心跳探针与正式任务走同一个 transport 口，按口令分账（observability 测试同款）；
       //   探针**不消耗脚本**（探针给独立的成功 done，脚本序只归正式任务）。
       if (prompt === RATE_LIMIT_HEARTBEAT_PROMPT) {
@@ -184,6 +185,7 @@ function makeHarness(options: HarnessOptions): Harness {
         return { [Symbol.asyncIterator]: () => probeRun() };
       }
       spawns += 1;
+      spawnModels.push(spawnOptions?.model ?? null);
       const script = options.scripts[Math.min(scriptIndex, options.scripts.length - 1)];
       scriptIndex += 1;
       const run = async function* (): AsyncGenerator<TransportEvent> {
@@ -197,13 +199,19 @@ function makeHarness(options: HarnessOptions): Harness {
     createTransport: factory,
     taskManager: manager,
     sessions,
+    laneTable: [],
     // 启动崩溃改道的两条判据窄口：给了才挂（缺省 = 不改道）—— 与 gateway 组合根同形状。
     ...(options.dispatchPolicy ? { dispatchPolicy: { get: () => ({ policy: options.dispatchPolicy! }) } } : {}),
     ...(options.capabilityRecords
       ? { capabilityStore: { load: () => ({ records: options.capabilityRecords! }) } }
       : {}),
-    // 熔断冷却基数 0 ⇒ 闸永远不压重拉（与既有 transient 夹具同口径，隔离两个环）。
-    rateLimitBreaker: { baseCooldownMs: 0 },
+    // 熔断冷却基数 0 ⇒ 观察态回归可独立验证，不让旧冷却窗门抢先挡候选。
+    rateLimitBreaker: {
+      baseCooldownMs: 0,
+      heartbeatBaseIntervalMs: 60_000,
+      heartbeatMinIntervalMs: 0,
+      ...(options.now ? { now: options.now } : {}),
+    },
   });
   stops.push(service.start());
   return {
@@ -211,8 +219,9 @@ function makeHarness(options: HarnessOptions): Harness {
     get spawns() {
       return spawns;
     },
-    assign: (prompt) => {
-      const task = manager.assignTask({ characterId: crashCharacter.id, prompt });
+    spawnModels,
+    assign: (prompt, characterId = crashCharacter.id) => {
+      const task = manager.assignTask({ characterId, prompt });
       if (!task) throw new Error('派单失败');
       return { id: task.id };
     },
@@ -321,5 +330,121 @@ describe('耗尽后按既有失败路径收尾', () => {
     // 两拍都有留痕：重试 + 改道。
     expect(harness.stepsOf().filter((step) => step.label === BOOT_CRASH_RETRY_STEP_LABEL)).toHaveLength(1);
     expect(harness.stepsOf().filter((step) => step.label === BOOT_CRASH_REROUTE_STEP_LABEL)).toHaveLength(1);
+  });
+});
+
+// ============================================================================
+// 4. 改道候选复用心跳观察态，并保持 openclaw 模型分域
+// ============================================================================
+
+const QWEN_MODEL = 'newapi/qwen4-35b-a3b';
+const GLM_MODEL = 'newapi/glm-5.4';
+const qwenCandidate: CharacterView = {
+  ...spareCharacter,
+  id: 'ch-qwen',
+  agentKind: 'openclaw',
+  model: QWEN_MODEL,
+};
+const glmCandidate: CharacterView = { ...qwenCandidate, id: 'ch-glm', model: GLM_MODEL };
+
+function modelDomainPolicy(): DispatchPolicy {
+  return {
+    ...defaultPolicy(),
+    pools: {
+      qwen: { modelFamilies: ['qwen'], concurrency: 1 },
+      glm: { modelFamilies: ['glm'], concurrency: 1 },
+    },
+    priority: { default: ['qwen', 'glm'], byKind: {} },
+  };
+}
+
+function modelCapability(model: string, pool: string): CapabilityRecord {
+  return {
+    key: `openclaw+${model}`,
+    runtime: 'openclaw',
+    model,
+    competence: unknownCompetence(),
+    evidence: {},
+    modalities: {},
+    labels: [],
+    pool,
+  };
+}
+
+function modelDomainHarness(
+  scripts: readonly (readonly TransportEvent[])[],
+  now: () => number,
+  candidates: readonly CharacterView[] = [qwenCandidate, glmCandidate]
+): Harness {
+  return makeHarness({
+    scripts,
+    now,
+    characters: [crashCharacter, ...candidates],
+    dispatchPolicy: modelDomainPolicy(),
+    capabilityRecords: [modelCapability(QWEN_MODEL, 'qwen'), modelCapability(GLM_MODEL, 'glm')],
+  });
+}
+
+describe('改道候选的心跳观察态与模型分域', () => {
+  test('qwen degraded 且心跳未到期 ⇒ 不借 qwen 必死改道，按池序改道健康 GLM', async () => {
+    const harness = modelDomainHarness([RATE_LIMIT, [BOOT_CRASH], [BOOT_CRASH], SUCCESS], () => 5_000_000);
+    const limited = harness.assign('先让 qwen 留下 degraded 证据', qwenCandidate.id);
+    await waitForTerminal(harness, limited.id);
+    expect(harness.statusOf(limited.id)?.status).toBe('failed');
+
+    const task = harness.assign('启动崩溃后改道');
+    await waitForTerminal(harness, task.id);
+
+    expect(harness.statusOf(task.id)?.status).toBe('completed');
+    expect(harness.spawns).toBe(4);
+    expect(harness.spawnModels.at(-1)).toBe(GLM_MODEL);
+    expect(harness.stepsOf().filter((step) => step.label === BOOT_CRASH_REROUTE_STEP_LABEL)[0]?.detail).toContain(
+      glmCandidate.id
+    );
+  });
+
+  test('GLM degraded 不连坐 qwen：候选仍按 qwen 自己的模型快照准入', async () => {
+    const harness = modelDomainHarness([RATE_LIMIT, [BOOT_CRASH], [BOOT_CRASH], SUCCESS], () => 5_000_000);
+    const limited = harness.assign('先让 GLM 留下 degraded 证据', glmCandidate.id);
+    await waitForTerminal(harness, limited.id);
+
+    const task = harness.assign('qwen 不应被 GLM 连坐');
+    await waitForTerminal(harness, task.id);
+
+    expect(harness.statusOf(task.id)?.status).toBe('completed');
+    expect(harness.spawnModels.at(-1)).toBe(QWEN_MODEL);
+  });
+
+  test('唯一 qwen 候选 degraded 未到期 ⇒ 既有 boot-crash 耗尽路径，主任务零改道业务 spawn', async () => {
+    const harness = modelDomainHarness(
+      [RATE_LIMIT, [BOOT_CRASH], [BOOT_CRASH], SUCCESS],
+      () => 5_000_000,
+      [qwenCandidate]
+    );
+    const limited = harness.assign('先让唯一候选 degraded', qwenCandidate.id);
+    await waitForTerminal(harness, limited.id);
+    const before = harness.spawns;
+
+    const task = harness.assign('没有健康候选');
+    await waitForTerminal(harness, task.id);
+
+    expect(harness.statusOf(task.id)?.status).toBe('failed');
+    expect(harness.statusOf(task.id)?.output.startsWith(`${BOOT_CRASH_FAILURE_PREFIX}：`)).toBe(true);
+    expect(harness.spawns - before).toBe(2); // 原车道首发 + 同车道重拉；没有第三次改道业务 spawn
+    expect(harness.stepsOf().filter((step) => step.label === BOOT_CRASH_REROUTE_STEP_LABEL)).toHaveLength(0);
+  });
+
+  test('qwen degraded 但心跳已到期 ⇒ 保留既有试通语义，仍可成为候选', async () => {
+    let at = 5_000_000;
+    const harness = modelDomainHarness([RATE_LIMIT, [BOOT_CRASH], [BOOT_CRASH], SUCCESS], () => at);
+    const limited = harness.assign('先让 qwen degraded', qwenCandidate.id);
+    await waitForTerminal(harness, limited.id);
+    at += 60_001;
+
+    const task = harness.assign('心跳到期后试通');
+    await waitForTerminal(harness, task.id);
+
+    expect(harness.statusOf(task.id)?.status).toBe('completed');
+    expect(harness.spawnModels.at(-1)).toBe(QWEN_MODEL);
   });
 });
