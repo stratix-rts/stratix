@@ -157,6 +157,30 @@ function readAudit(dataDir: string): Array<Record<string, unknown>> {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+function plantScene(taskId: string, fileName: 'delivery.json' | 'workspace.diff'): void {
+  const directory = path.join(dataDir, 'task-artifacts', taskId);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, fileName), '{}\n', 'utf8');
+}
+
+async function listUnmerged(host: McpHost): Promise<{
+  readonly items: ReadonlyArray<{ readonly task_id: string }>;
+  readonly discarded_excluded_count: number;
+  readonly unmerged_count: number;
+  readonly discard_ledger_state: string;
+}> {
+  const listed = await unmergedDeliveriesTool.handler({ instance_id: INSTANCE }, host);
+  return (listed.structuredContent as {
+    ok: boolean;
+    data: {
+      readonly items: ReadonlyArray<{ readonly task_id: string }>;
+      readonly discarded_excluded_count: number;
+      readonly unmerged_count: number;
+      readonly discard_ledger_state: string;
+    };
+  }).data;
+}
+
 let dataDir: string;
 
 beforeEach(() => {
@@ -214,6 +238,94 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
 
     expect(thrown.code).toBe('illegal_transition');
     expect(String(thrown.message)).toContain('还没跑完');
+  });
+
+  it('cancelled 空交付 + 现场已落盘 + base=head/合同外残留 ⇒ discarded，账本与审计齐，重启读面不再列', async () => {
+    const taskId = 'task-cancelled-empty';
+    const result = envelope(taskId, {
+      status: 'cancelled',
+      failureCode: null,
+      workspace: {
+        path: `/tmp/ws/${taskId}`,
+        branch: `stratix/${taskId}`,
+        baseCommit: 'f11a1900',
+        headCommit: 'f11a1900',
+        wipCommit: null,
+      },
+      outOfScopeUntracked: ['tc-shared.txt', 'tc-worktree.txt'],
+    });
+    const host = makeHost({ dataDir, results: [result] });
+    plantScene(taskId, 'delivery.json');
+
+    const before = await listUnmerged(host);
+    expect(before.items.map((item) => item.task_id)).toEqual([taskId]);
+
+    const data = await discardCall(host, { taskId, reason: '取消后的空交付，宣告作废' });
+
+    expect(data).toMatchObject({
+      task_id: taskId,
+      status: 'discarded',
+      changed: true,
+      verdict: 'unmerged',
+      by: ACTIVE_DRIVER,
+      reason: '取消后的空交付，宣告作废',
+    });
+    expect(readLedger(dataDir).discards[taskId]).toMatchObject({
+      task_id: taskId,
+      by: ACTIVE_DRIVER,
+      reason: '取消后的空交付，宣告作废',
+    });
+    expect(readAudit(dataDir)).toHaveLength(1);
+    expect(readAudit(dataDir)[0]).toMatchObject({ task_id: taskId, outcome: 'discarded' });
+
+    const restartedHost = makeHost({ dataDir, results: [result] });
+    const afterRestart = await listUnmerged(restartedHost);
+    expect(afterRestart.items).toEqual([]);
+    expect(afterRestart.unmerged_count).toBe(0);
+    expect(afterRestart.discarded_excluded_count).toBe(1);
+    expect(afterRestart.discard_ledger_state).toBe('ok');
+  });
+
+  it('cancelled + 有未并回 commit + 现场已落盘 ⇒ 按血统判 unmerged 并允许废弃', async () => {
+    const taskId = 'task-cancelled-commit';
+    const host = makeHost({ dataDir, results: [envelope(taskId, { status: 'cancelled', failureCode: null })] });
+    plantScene(taskId, 'workspace.diff');
+
+    const data = await discardCall(host, { taskId, reason: '取消后留下的未并回提交，宣告作废' });
+
+    expect(data.status).toBe('discarded');
+    expect(data.verdict).toBe('unmerged');
+    expect(readLedger(dataDir).discards[taskId]?.task_id).toBe(taskId);
+  });
+
+  it('cancelled + 现场缺失 ⇒ illegal_transition，明确取消/失败现场未落盘且零落账', async () => {
+    const taskId = 'task-cancelled-no-scene';
+    const host = makeHost({ dataDir, results: [envelope(taskId, { status: 'cancelled', failureCode: null })] });
+
+    const thrown = await discardError(host, { taskId, reason: '缺少取消现场' });
+
+    expect(thrown.code).toBe('illegal_transition');
+    expect(String(thrown.message)).toContain('取消/失败现场未落盘');
+    expect(String(thrown.hint)).toContain('task-artifacts/');
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARD_AUDIT_FILE_NAME))).toBe(false);
+  });
+
+  it('cancelled + 已并回 + 现场已落盘 ⇒ 仍 illegal_transition，零落账', async () => {
+    const taskId = 'task-cancelled-merged';
+    const host = makeHost({
+      dataDir,
+      results: [envelope(taskId, { status: 'cancelled', failureCode: null })],
+      merged: true,
+    });
+    plantScene(taskId, 'delivery.json');
+
+    const thrown = await discardError(host, { taskId, reason: '试着废弃已并回的取消交付' });
+
+    expect(thrown.code).toBe('illegal_transition');
+    expect(String(thrown.message)).toContain('已并回');
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARD_AUDIT_FILE_NAME))).toBe(false);
   });
 
   it('标记成功：账本落盘 + 审计一行（who / when / task_id / reason），回执带受理信息与查法', async () => {
