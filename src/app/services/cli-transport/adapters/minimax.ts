@@ -422,7 +422,7 @@ function parseMinimaxToolResult(doc: Record<string, unknown>): readonly Transpor
  * result / 终局事件：失败产明确 error，成功不重复上送正文。
  *
  * 两代形状都认：
- *   - 保守归一时的 `result`（`is_error:true` → cli_error，沿用原口径）；
+ *   - 保守归一时的 `result`（`is_error:true` → 明确限流归一为 rate_limited，其余沿用 cli_error）；
  *   - mcode 0.8.3 exec 实测终局（dist `complete()`，真机事故 task_1797038335850_21 取证）：
  *       `{type:'turn.completed', text:…}` / `{type:'turn.failed', status:…, error:{message}}` /
  *       `{type:'exec.completed', result:{status:'succeeded'|…, output?}}`。
@@ -433,7 +433,7 @@ function parseMinimaxToolResult(doc: Record<string, unknown>): readonly Transpor
 function parseMinimaxResult(doc: Record<string, unknown>): readonly TransportEvent[] {
   if (doc.is_error === true) {
     const message = asString(doc.result) ?? asString(doc.error) ?? asString(doc.message) ?? 'mcode 执行失败';
-    return [{ type: 'error', message, code: 'cli_error' }];
+    return [minimaxTerminalFailureEvent(doc, message)];
   }
   const type = asString(doc.type);
   if (type === 'turn.completed') {
@@ -447,9 +447,61 @@ function parseMinimaxResult(doc: Record<string, unknown>): readonly TransportEve
       asString(doc.error) ??
       asString(doc.result) ??
       'mcode 执行失败';
-    return [{ type: 'error', message, code: 'cli_error' }];
+    return [minimaxTerminalFailureEvent(doc, message)];
   }
   return [];
+}
+
+/** 终局失败的限流信号只负责采证与识别；配额 / 普通限流的裁决仍归唯一分类器。 */
+function minimaxTerminalFailureEvent(doc: Record<string, unknown>, message: string): TransportEvent {
+  const records = [asRecord(doc.error), asRecord(doc.result), doc].filter(
+    (record): record is Record<string, unknown> => record !== null
+  );
+  const texts = [
+    ...new Set(
+      [
+        message,
+        asString(doc.text),
+        asString(doc.message),
+        asString(doc.error),
+        asString(doc.result),
+        ...records.map((record) => asString(record['message'])),
+      ].filter((text): text is string => text !== null)
+    ),
+  ];
+  const numericCodes = texts.flatMap((text) => extractParenthesizedCodes(text));
+  const typeCodes: string[] = [];
+
+  for (const record of records) {
+    for (const key of ['code', 'status', 'statusCode', 'status_code', 'api_error_status']) {
+      const value = record[key];
+      const numeric =
+        typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+      if (Number.isFinite(numeric)) numericCodes.push(numeric);
+    }
+    for (const key of ['code', 'type', 'error']) {
+      const value = asString(record[key]);
+      if (value !== null) typeCodes.push(value);
+    }
+  }
+
+  const kind = classifyRateLimitKind({ numericCodes, typeCodes, texts });
+  const transientSignal =
+    numericCodes.includes(429) ||
+    typeCodes.some((code) => /^rate[_-]limit(?:[_-]error)?$/i.test(code)) ||
+    texts.some((text) => /\brate[_-]limit(?:[_-]error)?\b/i.test(text));
+  if (kind !== 'quota_exhausted' && !transientSignal) {
+    return { type: 'error', message, code: 'cli_error' };
+  }
+
+  const evidence = buildRateLimitEvidence(message);
+  return {
+    type: 'error',
+    message,
+    code: 'rate_limited',
+    rateLimitKind: kind,
+    ...(evidence !== '' ? { evidence } : {}),
+  };
 }
 
 /**
