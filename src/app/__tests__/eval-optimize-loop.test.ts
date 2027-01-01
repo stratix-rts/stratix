@@ -1533,3 +1533,70 @@ describe('审批绑定 commit（审查改造① 第 1 片）', () => {
     expect(after.confirmations).toEqual([]);
   });
 });
+test('task_1798827839442_4：真实 token / 实跑模型经既有 charge 路径保留，预算门口径不变', async () => {
+  const site = workspace();
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: {
+      review: async (reviewInput: EvalOptimizeReviewInput) => ({
+        reviewerId: reviewInput.reviewerId, decision: 'pass' as const, summary: '证据通过',
+        differences: [],
+        usage: {
+          outputEvents: 2, costUnits: 0,
+          inputTokens: 120, outputTokens: 30, totalTokens: 150, model: 'real-model-reviewer',
+        },
+      }),
+    },
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return {
+          summary: '完成', claimedCompleted: true,
+          usage: {
+            outputEvents: 3, costUnits: 0,
+            inputTokens: 11, outputTokens: 22, totalTokens: 33, model: 'real-model-worker',
+          },
+        };
+      },
+    },
+  });
+  const state = await service.start(input(site));
+  expect(state.status).toBe('needs_human');
+  // 真实读数逐字保留在**既有** usage 形状里（不新增持久化字段、不另起账本）。
+  expect(state.attempts[0]?.implementation?.usage).toEqual({
+    outputEvents: 3, costUnits: 0, inputTokens: 11, outputTokens: 22, totalTokens: 33, model: 'real-model-worker',
+  });
+  expect(state.attempts[0]?.review?.usage).toEqual({
+    outputEvents: 2, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: 'real-model-reviewer',
+  });
+  // 预算门只认 outputEvents / costUnits：token 进来**没有**改写预算口径。
+  expect(state.budget.usedOutputEvents).toBe(5);
+  expect(state.budget.usedCostUnits).toBe(0);
+});
+
+test('task_1798827839442_4：执行器没报 usage/model ⇒ 三个 token 键与 model 键都不存在（不被写成 0）', async () => {
+  const site = workspace();
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: reviewing(),
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const state = await service.start(input(site));
+  const implementationUsage = state.attempts[0]?.implementation?.usage;
+  expect(implementationUsage).toEqual({ outputEvents: 1 });
+  expect(implementationUsage).not.toHaveProperty('inputTokens');
+  expect(implementationUsage).not.toHaveProperty('outputTokens');
+  expect(implementationUsage).not.toHaveProperty('totalTokens');
+  expect(implementationUsage).not.toHaveProperty('model');
+  const reviewUsage = state.attempts[0]?.review?.usage;
+  expect(reviewUsage).toEqual({ outputEvents: 1 });
+  expect(reviewUsage).not.toHaveProperty('inputTokens');
+  expect(reviewUsage).not.toHaveProperty('outputTokens');
+  expect(reviewUsage).not.toHaveProperty('totalTokens');
+  expect(reviewUsage).not.toHaveProperty('model');
+});

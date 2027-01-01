@@ -25,6 +25,8 @@ import {
   type CliAdapter,
   type SpawnOptions,
   type TransportErrorCode,
+  type TransportEvent,
+  type TransportUsage,
 } from './cli-transport/transport';
 import {
   EvalOptimizeRepairableOutputError,
@@ -35,6 +37,7 @@ import {
   type EvalOptimizeReviewDifference,
   type EvalOptimizeReviewRepair,
   type EvalOptimizeReviewer,
+  type EvalOptimizeUsage,
 } from './eval-optimize-loop';
 import {
   writeEvalReviewSchemaFile,
@@ -136,6 +139,29 @@ function boundedOutput(value: string): string {
     : `${trimmed.slice(0, MAX_REPAIR_OUTPUT_LENGTH)}\n[原输出过长已截断]`;
 }
 
+/**
+ * 读一组真实 token 读数（transport 的 `event.usage`）—— **整组校验**。
+ *
+ * why 整组校验：transport 的契约是「三个计数不全 ⇒ 事件上就没有这个字段」，
+ *   但事件载荷来自 CLI 自报的真机输出 —— 真出现半个读数时，宁可**整组按没报**处理，
+ *   也不能把 undefined / NaN 写进审计，更不能用 0 或 outputEvents 顶替
+ *   （P1-2：绝不写 0、绝不把 outputEvents 当 token）。
+ *
+ * @returns 三个计数齐全且合法时返回整组读数；否则返回 null（调用方据此让三个键**不存在**）。
+ */
+function tokenReadoutOf(usage: TransportUsage | undefined): {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly totalTokens: number;
+} | null {
+  if (!usage) return null;
+  const readings = [usage.input, usage.output, usage.total];
+  if (!readings.every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0)) {
+    return null;
+  }
+  return { inputTokens: usage.input, outputTokens: usage.output, totalTokens: usage.total };
+}
+
 interface AgentRunResult {
   readonly text: string;
   /** 逐条 message 事件文本（schema 面下「终局结构化输出」是最后一条）。 */
@@ -144,7 +170,13 @@ interface AgentRunResult {
   readonly schemaMode: EvalOptimizeReviewSchemaMode | null;
   /** transport 真实回传的外部会话 id（session / done.sessionId）；没有则为 null。 */
   readonly sessionId: string | null;
-  readonly usage: { readonly outputEvents: number; readonly costUnits: number };
+  /**
+   * 本轮真实用量（**复用** loop 的 {@link EvalOptimizeUsage} 契约）。
+   *
+   * why 复用而不是另立一份形状：implementation / review / repair 三条路径都经
+   *   loop 的 `charge` 与 `detail.usage` 搬运，两边形状必须逐字一致才不丢读数。
+   */
+  readonly usage: EvalOptimizeUsage;
 }
 
 class AgentRunError extends Error {
@@ -423,11 +455,45 @@ export function createTaskEvalOptimizeAgent(
     const messages: string[] = [];
     let capturedSessionId: string | null = null;
     let outputEvents = 0;
-    const usage = (): AgentRunResult['usage'] => ({ outputEvents, costUnits: 0 });
+    // task_1798827839442_4：真实用量透传 —— 只搬运上游（cli-transport）自报的读数，
+    //   口径与 cli-transport 的「最后见到」一致（runtime.ts 的 noteUsage 同款：
+    //   上游在最后一条事件上给的数最准，中途的读数是累计中的）。
+    let seenUsage: TransportUsage | undefined;
+    let seenModel: string | undefined;
+    /**
+     * 记一条事件上的读数（message / error / done 都算）。
+     *
+     * why 只在「见过」时记：没见过的读数**没有值**，缺省即缺省（绝不写 0）。
+     * why model 要非空：空串不是模型；上游报了空串等于没报 ⇒ 该键不存在。
+     */
+    const noteUsage = (event: TransportEvent): void => {
+      if (event.type !== 'message' && event.type !== 'error' && event.type !== 'done') return;
+      if (event.usage !== undefined) seenUsage = event.usage;
+      if (typeof event.model === 'string' && event.model.trim()) seenModel = event.model.trim();
+    };
+    /**
+     * 本轮用量的对外形状（成功与失败两条路径共用同一份）。
+     *
+     * why 三个 token 键同进同出：上游没给 ⇒ 三个键**都不存在**
+     *   （不写 0、不拿 outputEvents 顶、不拿请求模型冒充实跑模型）。
+     */
+    const usage = (): EvalOptimizeUsage => {
+      const tokens = tokenReadoutOf(seenUsage);
+      return {
+        outputEvents,
+        // 成本单位口径本单不变（未知成本语义由后续编组单独修）：没有真实成本时为 0。
+        costUnits: 0,
+        ...(tokens ?? {}),
+        ...(seenModel !== undefined ? { model: seenModel } : {}),
+      };
+    };
     try {
       try {
         for await (const event of transport.spawn(characterPrompt(character, instruction, contextBlock), spawnOptions)) {
           if (event.type !== 'done') outputEvents += 1;
+          // task_1798827839442_4：**先采集读数再分支** —— error / 非零退出都要把已见到的
+          //   usage 与实跑 model 带进失败回执（抛错路径不许丢）。
+          noteUsage(event);
           if (event.type === 'message') {
             text += event.text;
             messages.push(event.text);

@@ -71,6 +71,25 @@ export interface EvalOptimizeUsage {
   readonly outputEvents: number;
   /** 可选宿主成本单位（token/费用折算由适配器决定）；缺省为 0。 */
   readonly costUnits?: number;
+  /**
+   * 真实 token 读数（CLI 自报，经 transport 的 `event.usage` 透传）—— **可缺失**。
+   *
+   * why 可选而不是固定 0：上游没给就是「没报」。写 0 等于谎报「跑了但零消耗」，
+   *   与 P1-2「不支持时字段为 null/缺省，绝不写 0」同口径。
+   * why 三个键同进同出：transport 的 usage 是**整组**读数（input/output/total），
+   *   半个读数没有意义 ⇒ 要么整组在，要么整组不在。
+   * why 不拿 outputEvents 顶替：outputEvents 是**事件数**，与 token 不是一个量纲。
+   */
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly totalTokens?: number;
+  /**
+   * 实跑模型（CLI 自报，经 transport 的 `event.model` 透传）—— **可缺失**。
+   *
+   * why 不拿「请求的模型」补：请求模型是意向，实跑模型是事实；两者不一致本身就是
+   *   一次模型切换（见 src/core/usage/model-switch.ts）。上游没报就是没报。
+   */
+  readonly model?: string;
 }
 
 export interface EvalOptimizeBudget {
