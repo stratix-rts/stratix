@@ -1,5 +1,6 @@
 /**
- * 文件职责：**mise 状态目录的沙箱感知重定向**回归（@since task_1798792828100_12 · R3）。
+ * 文件职责：**mise 状态与缓存目录的沙箱感知重定向**回归
+ * （state @since task_1798792828100_12 · R3；cache @since task_1798798029821_10）。
  *
  * ============ 这条回归钉的是什么 ============
  * 真机事故（task_1798789942975_7 · 试墨 / mcode 0.8.3）：worker 在**只读根**沙箱里跑，
@@ -17,9 +18,11 @@
  *
  * ============ 本文件覆盖三块 ============
  *   ① 纯函数口径（mise-tracked-configs.ts / spawn-env.ts）：
- *      非沙箱零变化 / 已在沙箱可写洞内则保留 / 不在洞内则重定向 / 洞外备选不采信；
+ *      非沙箱零变化 / 已在沙箱可写洞内则保留 / 不在洞内则重定向 / 洞外备选不采信，
+ *      cache 另覆盖 MISE_CACHE_DIR → XDG_CACHE_HOME/mise → ~/.cache/mise 的官方优先级；
  *   ② **生产接线**（runtime.ts → spawn-env.ts → mise-tracked-configs.ts）：
- *      任务 spawn 的真实 env 里 MISE_STATE_DIR 指向 <dataDir>/mise-state；
+ *      任务 spawn 的真实 env 里 MISE_STATE_DIR 指向 <dataDir>/mise-state，
+ *      MISE_CACHE_DIR 指向 <dataDir>/mise-cache；
  *   ③ **真 bwrap 旧红 → 修后绿**（环境探测：无 bwrap 才允许 skip）：
  *      造只读根 + 任务可写 dataDir + 含 .mise.toml 的临时 worktree，
  *      经**与生产相同**的 runtime/env + 沙箱装配跑 `mise config ls`：
@@ -38,9 +41,10 @@
  *     退路 ~/.local/share/mise 下的临时目录）⇒ 宿主可写 + 沙箱只读 ✓。
  *
  * ============ 边界 ============
- *   - 只写临时目录 + 上面那个一次性探针目录（写完即删）；
- *   - 绝不改主检出、不改真实 mise 状态目录、不开新 rw 洞（白名单是生产构造器算的那份）；
- *   - 宿主那个状态目录**只读断言**（不许被写入 tracked-configs）。
+ *   - 只写临时目录 + 一次性探针目录；cache 真机对照另用本任务 .stratix-scratch
+ *     下的受控空 HOME（宿主可写、测试沙箱只读，写完即删）；
+ *   - 绝不改主检出、不改真实 mise 状态/缓存目录、不开新 rw 洞（白名单是生产构造器算的那份）；
+ *   - 宿主那个状态/缓存目录**只读断言**（不许被写入 tracked-configs / bin_paths）。
  *
  * @since task_1798792828100_12
  */
@@ -53,9 +57,12 @@ import path from 'path';
 import { applyMiseSandboxRemediation, resolveSpawnEnv } from '../spawn-env';
 import {
   isInsideWritableDir,
+  resolveMiseCacheDir,
   resolveMiseFallbackDirs,
+  resolveMiseSandboxCacheDir,
   resolveMiseSandboxStateDir,
   resolveMiseStateDir,
+  MISE_CACHE_DIR_ENV_VAR,
   MISE_STATE_DIR_ENV_VAR,
 } from '../mise-tracked-configs';
 import {
@@ -81,6 +88,25 @@ function tempRoot(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   roots.push(dir);
   return dir;
+}
+
+/** 宿主可写、但不在这组测试的沙箱 rw 洞里的受控目录（用完即删）。 */
+function hostScratchRoot(prefix: string): string {
+  const scratch = path.join(process.cwd(), '.stratix-scratch');
+  fs.mkdirSync(scratch, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(scratch, prefix));
+  roots.push(dir);
+  return dir;
+}
+
+function hasBinPathsCacheFile(dir: string): boolean {
+  if (!fs.existsSync(dir)) return false;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const target = path.join(dir, entry.name);
+    if (entry.isDirectory() && hasBinPathsCacheFile(target)) return true;
+    if (entry.isFile() && entry.name.startsWith('bin_paths-')) return true;
+  }
+  return false;
 }
 
 /** 任务工作区布局（真机同形：`<root>/task-workspaces/t1/{worktree,execution/data,execution/logs}`）。 */
@@ -340,6 +366,80 @@ describe('mise 状态目录：沙箱感知重定向（纯函数口径）', () =>
   });
 });
 
+describe('mise 缓存目录：官方解析优先级与沙箱感知重定向（纯函数口径）', () => {
+  test('MISE_CACHE_DIR → XDG_CACHE_HOME/mise → ~/.cache/mise', () => {
+    const homeDir = path.join('/home', 'cache-priority');
+    expect(
+      resolveMiseCacheDir({
+        env: { MISE_CACHE_DIR: '/explicit/cache', XDG_CACHE_HOME: '/xdg/cache' },
+        homeDir,
+      })
+    ).toBe('/explicit/cache');
+    expect(resolveMiseCacheDir({ env: { XDG_CACHE_HOME: '/xdg/cache' }, homeDir })).toBe(
+      '/xdg/cache/mise'
+    );
+    expect(resolveMiseCacheDir({ env: {}, homeDir })).toBe(
+      path.join(homeDir, '.cache', 'mise')
+    );
+  });
+
+  test('非沙箱 / 非只读根 ⇒ 零注入，即使当前 cache 在洞外', () => {
+    const cacheDir = tempRoot('stratix-mise-cache-plain-');
+    const withoutSandbox = resolveMiseSandboxCacheDir({
+      env: { MISE_CACHE_DIR: cacheDir },
+      fallbackDirs: [tempRoot('stratix-mise-cache-plain-fallback-')],
+    });
+    const nonRoRoot = resolveMiseSandboxCacheDir({
+      env: { MISE_CACHE_DIR: cacheDir },
+      sandbox: { roRoot: false, writableDirs: [] },
+      fallbackDirs: [tempRoot('stratix-mise-cache-non-ro-fallback-')],
+    });
+
+    expect(withoutSandbox).toEqual({ relocated: false, cacheDir, env: {}, reason: '' });
+    expect(nonRoRoot).toEqual({ relocated: false, cacheDir, env: {}, reason: '' });
+  });
+
+  test('显式 cache 已在 rw 洞内 ⇒ 保留；洞外才重定向到任务隔离 cache', () => {
+    const writable = tempRoot('stratix-mise-cache-hole-');
+    const inside = path.join(writable, 'explicit-cache');
+    const preserved = resolveMiseSandboxCacheDir({
+      env: { MISE_CACHE_DIR: inside },
+      sandbox: { roRoot: true, writableDirs: [writable] },
+      fallbackDirs: [path.join(writable, 'mise-cache')],
+    });
+    expect(preserved.relocated).toBe(false);
+    expect(preserved.cacheDir).toBe(inside);
+    expect(preserved.env).toEqual({});
+
+    const fallback = path.join(writable, 'mise-cache');
+    const relocated = resolveMiseSandboxCacheDir({
+      env: { XDG_CACHE_HOME: path.join(tempRoot('stratix-mise-cache-outside-'), '.cache') },
+      sandbox: { roRoot: true, writableDirs: [writable] },
+      fallbackDirs: [fallback],
+    });
+    expect(relocated.relocated).toBe(true);
+    expect(relocated.env[MISE_CACHE_DIR_ENV_VAR]).toBe(fallback);
+    expect(relocated.cacheDir).toBe(fallback);
+    expect(fs.existsSync(fallback)).toBe(true);
+  });
+
+  test('洞外备选不采信；`..` 逃逸与跨根路径不算洞内', () => {
+    const writable = tempRoot('stratix-mise-cache-candidate-hole-');
+    const outside = tempRoot('stratix-mise-cache-candidate-outside-');
+    const resolution = resolveMiseSandboxCacheDir({
+      env: { MISE_CACHE_DIR: outside },
+      sandbox: { roRoot: true, writableDirs: [writable] },
+      fallbackDirs: [path.join(outside, 'mise-cache')],
+    });
+
+    expect(resolution.relocated).toBe(false);
+    expect(resolution.env).toEqual({});
+    expect(resolution.reason).toContain('Read-only file system');
+    expect(isInsideWritableDir([writable], path.join(writable, '..', 'escape'))).toBe(false);
+    expect(isInsideWritableDir([writable], outside)).toBe(false);
+  });
+});
+
 // ============================================================================
 // ② 生产接线：runtime → spawn-env → mise-tracked-configs
 // ============================================================================
@@ -371,6 +471,9 @@ describe('mise 状态目录：沙箱感知重定向（生产接线）', () => {
     expect(spawnOptions?.env?.[MISE_STATE_DIR_ENV_VAR]).toBe(
       path.join(layout.dataDir, 'mise-state')
     );
+    expect(spawnOptions?.env?.[MISE_CACHE_DIR_ENV_VAR]).toBe(
+      path.join(layout.dataDir, 'mise-cache')
+    );
     // 前提：dataDir 确实在沙箱可写洞里（否则重定向也无从可写）。
     expect(spawnOptions?.sandbox?.writableDirs).toContain(layout.dataDir);
     // 没有新开 rw 洞：宿主状态目录不在白名单里（**只挪状态目录，不放宽沙箱**）。
@@ -390,6 +493,7 @@ describe('mise 状态目录：沙箱感知重定向（生产接线）', () => {
     expect(spawnOptions).toBeDefined();
     // 普通聊天跑在用户自己的 HOME 下 ⇒ 不该被塞 MISE_STATE_DIR。
     expect(spawnOptions?.env?.[MISE_STATE_DIR_ENV_VAR]).toBeUndefined();
+    expect(spawnOptions?.env?.[MISE_CACHE_DIR_ENV_VAR]).toBeUndefined();
     expect(spawnOptions?.sandbox).toBeUndefined();
   });
 
@@ -459,10 +563,11 @@ describe('mise 状态目录：真 bwrap 回归（旧红 → 修后绿）', () =>
     readonly writableDirs: readonly string[];
     readonly env: Readonly<Record<string, string | undefined>>;
     readonly cwd: string;
+    readonly args?: readonly string[];
   }): { readonly status: number | null; readonly stdout: string; readonly stderr: string } {
     const invocation = buildPidNamespaceInvocation(
       'mise',
-      ['config', 'ls'],
+      input.args ?? ['config', 'ls'],
       readHostPidNamespace(),
       { roRoot: true, writableDirs: input.writableDirs }
     );
@@ -575,6 +680,91 @@ describe('mise 状态目录：真 bwrap 回归（旧红 → 修后绿）', () =>
     ).toBe(true);
     // 宿主状态目录仍未被写入（**不开新 rw 洞**，只挪状态目录）。
     expect(fs.existsSync(path.join(hostState, 'tracked-configs'))).toBe(false);
+  });
+
+  test('cache 旧红：XDG 空缓存撞 EROFS；修后 node 命令无 WARN，缓存落 <dataDir>/mise-cache', async () => {
+    const layout = taskWorkspaceLayout('stratix-mise-cache-real-');
+    fs.writeFileSync(
+      path.join(layout.worktree, '.mise.toml'),
+      '[tools]\nnode = "26.14.0"\n',
+      'utf-8'
+    );
+    const hostHome = hostScratchRoot('mise-cache-home-');
+    fs.mkdirSync(path.join(hostHome, '.config'), { recursive: true });
+    const hostState = path.join(hostHome, '.local', 'state', 'mise');
+    const hostCache = path.join(hostHome, '.cache', 'mise');
+    fs.mkdirSync(hostState, { recursive: true });
+    fs.mkdirSync(hostCache, { recursive: true });
+    expect(fs.readdirSync(hostCache)).toEqual([]);
+    useFakeHome(hostHome);
+    const capture = captureFactory();
+    const transport = createTransportFor('minimax', {}, {
+      factory: capture.factory,
+      nativePreflightProbe: okNativePreflightProbe,
+    });
+    const taskEnv = {
+      MISE_STATE_DIR: hostState,
+      XDG_CACHE_HOME: path.dirname(hostCache),
+    };
+
+    await withEnvAsync({ MISE_CACHE_DIR: undefined }, async () => {
+      await collect(
+        transport.spawn('ping', {
+          cwd: layout.worktree,
+          env: taskEnv,
+          executionEnvironment: { dataDir: layout.dataDir, logDir: layout.logDir },
+        })
+      );
+    });
+
+    const spawnOptions = capture.options[0];
+    expect(spawnOptions).toBeDefined();
+    const writableDirs = spawnOptions?.sandbox?.writableDirs ?? [];
+    expect(writableDirs).not.toContain(hostCache);
+    const legacyAssembly = withEnv({ MISE_CACHE_DIR: undefined }, () =>
+      resolveSpawnEnv(taskEnv, {
+        fallbackDirs: resolveMiseFallbackDirs({ dataDir: layout.dataDir }),
+        preflight: true,
+      })
+    );
+    const execArgs = ['exec', 'node@26.14.0', '--', 'node', '--version'] as const;
+    const legacy = runMiseInSandbox({
+      writableDirs,
+      env: {
+        ...process.env,
+        HOME: hostHome,
+        MISE_CACHE_DIR: undefined,
+        ...legacyAssembly.env,
+        MISE_STATE_DIR: path.join(layout.dataDir, 'mise-state'),
+      },
+      cwd: layout.worktree,
+      args: execArgs,
+    });
+
+    expect(legacy.status).toBe(0);
+    expect(legacy.stderr).toContain('failed to write cache file');
+    expect(legacy.stderr).toContain('Read-only file system');
+    expect(legacy.stderr).not.toContain('tracking config');
+    expect(fs.readdirSync(hostCache)).toEqual([]);
+
+    const fixedEnv = spawnOptions?.env ?? {};
+    const fixed = runMiseInSandbox({
+      writableDirs,
+      env: { ...process.env, HOME: hostHome, MISE_CACHE_DIR: undefined, ...fixedEnv },
+      cwd: layout.worktree,
+      args: execArgs,
+    });
+
+    expect(fixed.status).toBe(0);
+    expect(fixed.stdout).toContain('v26.14.0');
+    expect(fixed.stderr).not.toContain('failed to write cache file');
+    expect(fixed.stderr).not.toContain('Read-only file system');
+    expect(fixed.stderr).not.toContain('tracking config');
+    const taskCache = path.join(layout.dataDir, 'mise-cache');
+    expect(fixedEnv.MISE_CACHE_DIR).toBe(taskCache);
+    expect(hasBinPathsCacheFile(taskCache)).toBe(true);
+    expect(fs.readdirSync(hostCache)).toEqual([]);
+    expect(fs.existsSync(path.join(layout.dataDir, 'mise-state', 'tracked-configs'))).toBe(true);
   });
 
   test('沙箱可写洞判定用生产构造器算的那份（白名单本身不变 ⇒ 不放宽沙箱）', () => {

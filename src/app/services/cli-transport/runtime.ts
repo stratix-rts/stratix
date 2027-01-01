@@ -68,6 +68,8 @@
  *   MISE_STATE_DIR 指向 <dataDir>/mise-state（父级已 bind 成 rw）⇒ 零 EROFS。
  *   口径见 mise-tracked-configs.ts 的 resolveMiseSandboxStateDir；接线在 spawn-env.ts 的
  *   applyMiseSandboxRemediation（runtime → spawn-env → mise-tracked-configs，六通道同一边界）。
+ *   同一条链也把洞外的 mise cache 重定向到 <dataDir>/mise-cache，避免 bin_paths 缓存写只读根
+ *   （@since task_1798798029821_10）；state 与 cache 分列候选，不开新 rw 洞。
  *
  * cwd 供给（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）：子进程工作目录由注入的
  *   `CwdProvider` 端口供给（缺省实现返回 undefined ⇒ 与今天逐字节一致）—— 见「resolveCwd」。
@@ -110,7 +112,10 @@ import {
   classifySessionEventLiveness,
   formatLivenessAssessment,
 } from './liveness-probe';
-import { resolveMiseFallbackDirs } from './mise-tracked-configs';
+import {
+  resolveMiseCacheFallbackDirs,
+  resolveMiseFallbackDirs,
+} from './mise-tracked-configs';
 import {
   createNativePreflightProbe,
   type NativePreflightCommand,
@@ -1294,7 +1299,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           : {}),
       })
       : undefined;
-    // —— 沙箱感知的 mise 状态目录重定向（@since task_1798792828100_12 · R3）——
+    // —— 沙箱感知的 mise 状态 / 缓存目录重定向（state R3；cache task_1798798029821_10）——
     //   为什么这一步在**宿主预检之后**：宿主预检跑在网关宿主进程里 ⇒ 它回答的是
     //   「**宿主**可写吗」；而子进程跑在 bwrap 的 `--ro-bind / /` 里 ⇒ 决定 EROFS 的是
     //   「**沙箱里**可写吗」（真机根因：task_1798789942975_7 —— 宿主 `~/.local/state/mise`
@@ -1314,6 +1319,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         ? { roRoot: true, writableDirs: sandbox.writableDirs }
         : undefined,
       fallbackDirs: resolveMiseFallbackDirs(executionEnvironment),
+      cacheFallbackDirs: resolveMiseCacheFallbackDirs(executionEnvironment),
     });
     // 新增的告警（沙箱重定向那一行）单独打：宿主持有 env 组装那一段已经打过自己的。
     for (const warning of envAssemblyFinal.warnings.slice(envAssembly.warnings.length)) {
