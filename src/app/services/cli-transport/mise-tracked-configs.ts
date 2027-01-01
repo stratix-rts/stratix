@@ -327,6 +327,140 @@ export function preflightMiseTrackedConfigs(
   };
 }
 
+
+// ============================================================================
+// 沙箱感知的状态目录重定向（@since task_1798792828100_12 · R3 · mission_1798792804352_11）
+// ============================================================================
+
+/**
+ * **沙箱事实**（只读根 + 可写洞清单）—— 由 runtime 传入。
+ *
+ * ============ why 需要它（真机根因）============
+ * 宿主预检（{@link preflightMiseTrackedConfigs}）跑在**网关宿主进程**里 ⇒ 它回答的是
+ * 「**宿主**能不能写这个状态目录」。但子进程跑在 bwrap 的 `--ro-bind / /` 命名空间里 ⇒
+ * 它回答的是「**沙箱里**能不能写」—— **两把不同的尺**。
+ * 真机事故（task_1798789942975_7 · 试墨 / mcode 0.8.3）：宿主 `~/.local/state/mise`
+ * 可写 ⇒ 宿主预检 `kind=ok` ⇒ 零注入；而沙箱内同一条路径只读 ⇒ mise 每次加载
+ * `.mise.toml` 都要建的 tracked-configs 软链建不出来 ⇒
+ * `mise WARN tracking config: failed to ln -sf …: Read-only file system (os error 30)`。
+ *
+ * ⇒ **沙箱可写性只能由沙箱事实（可写洞清单）回答，不能由宿主 access(W_OK) 回答。**
+ * 本节的职责就是把那把尺接进来；判定与注入在本模块出，落地由 spawn-env.ts 组装层做
+ * （runtime.ts → spawn-env.ts → mise-tracked-configs.ts 这条既有链上，六通道同一边界）。
+ *
+ * 边界：不 spawn 进程、不改沙箱白名单（**不开新 rw 洞**）、不改用户配置项。
+ */
+export interface MiseSandboxFacts {
+  /** 本轮是否把根文件系统收紧成只读（`--ro-bind / /`）。 */
+  readonly roRoot: boolean;
+  /**
+   * 本轮沙箱的**可写洞清单**（bwrap `--bind <dir> <dir>` 的源目录）。
+   * 某个可写洞的**子目录**在沙箱里同样可写（bind 的是整棵子树）⇒ 判定按「落在洞内」算。
+   */
+  readonly writableDirs: readonly string[];
+}
+
+/**
+ * 路径是否落在某个可写洞之内（含该目录本身）。
+ *
+ * 口径与 {@link ../sandbox-whitelist.ts} 的 `isInside` 同形：`..` 段与跨根的相对路径都判否
+ * （不能借上级目录越界），空目录名跳过。
+ */
+export function isInsideWritableDir(writableDirs: readonly string[], target: string): boolean {
+  const resolved = path.resolve(target);
+  for (const dir of writableDirs) {
+    if (typeof dir !== 'string' || dir.length === 0) continue;
+    const root = path.resolve(dir);
+    if (root === resolved) return true;
+    const relative = path.relative(root, resolved);
+    if (relative.length === 0) continue;
+    if (path.isAbsolute(relative)) continue;
+    if (relative.split(path.sep).includes('..')) continue;
+    return true;
+  }
+  return false;
+}
+
+/** 沙箱感知的 mise 状态目录结论。 */
+export interface MiseSandboxStateDirResolution {
+  /** 是否重定向（false ⇒ 保留现有状态目录）。 */
+  readonly relocated: boolean;
+  /** 结论状态目录（重定向 ⇒ 新目录；未重定向 ⇒ 原状态目录）。 */
+  readonly stateDir: string;
+  /** 注入项（未重定向 ⇒ 空对象）。 */
+  readonly env: Readonly<Record<string, string>>;
+  /**
+   * 可读原因：
+   *   - 重定向 ⇒ 为什么换（点名「不在沙箱可写洞内」+ 新落点）；
+   *   - 未重定向但沙箱内不可写 ⇒ 一行提醒（隐患仍在，不静默）；
+   *   - 其余 ⇒ 空串（零告警口径不变）。
+   */
+  readonly reason: string;
+}
+
+/** 沙箱感知解析的入参。 */
+export interface MiseSandboxStateDirInput extends MiseStateDirInput {
+  /** 本轮沙箱事实（缺省 / 非只读根 ⇒ 维持现状，行为逐字不变）。 */
+  readonly sandbox?: MiseSandboxFacts | undefined;
+  /**
+   * 可写的**备选**状态目录候选（按优先级）。
+   * 候选必须**本身落在沙箱可写洞内**才会被选中（落在洞外的候选在沙箱里照样是只读）。
+   */
+  readonly fallbackDirs?: readonly string[] | undefined;
+}
+
+/**
+ * **按沙箱事实**解析 mise 状态目录（只读根沙箱下的重定向）。
+ *
+ * 口径（三步，逐条对应真机根因）：
+ *   1. 非沙箱 / 非只读根 ⇒ **维持现状**（宿主预检口径不变，行为逐字不变）；
+ *   2. 当前状态目录**已经落在沙箱可写洞内** ⇒ **保留**（零注入：沙箱里它本来就能写）；
+ *   3. 不在可写洞内 ⇒ **重定向**到第一个「落在可写洞内」的备选（通常是
+ *      `<executionEnvironment.dataDir>/mise-state` —— 该目录的父级已由生产沙箱 bind 成 rw）
+ *      ⇒ 让 mise 自己建 tracked-configs ⇒ 零 EROFS，且 **不开新 rw 洞**。
+ *
+ * why 不复用宿主预检的结论：宿主可写 ≠ 沙箱可写（见 {@link MiseSandboxFacts} 的根因段）。
+ * why 备选要求落在洞内：落在洞外的候选在沙箱里仍是只读 ⇒ 挪过去也照样 EROFS（假修复）。
+ */
+export function resolveMiseSandboxStateDir(
+  input: MiseSandboxStateDirInput = {}
+): MiseSandboxStateDirResolution {
+  const stateDir = resolveMiseStateDir(input);
+  const sandbox = input.sandbox;
+  // —— 1. 非沙箱 / 非只读根 ⇒ 维持现状（缺省行为逐字不变）——
+  if (sandbox === undefined || !sandbox.roRoot) {
+    return { relocated: false, stateDir, env: {}, reason: '' };
+  }
+  // —— 2. 已经在沙箱可写洞内 ⇒ 保留（零注入）——
+  if (isInsideWritableDir(sandbox.writableDirs, stateDir)) {
+    return { relocated: false, stateDir, env: {}, reason: '' };
+  }
+  // —— 3. 不在可写洞内 ⇒ 换到落在洞内的备选 ——
+  for (const candidate of input.fallbackDirs ?? []) {
+    if (!isInsideWritableDir(sandbox.writableDirs, candidate)) continue;
+    const dir = ensureDirectory(candidate);
+    if (dir === null) continue;
+    if (!isWritableDirectory(dir)) continue;
+    return {
+      relocated: true,
+      stateDir: dir,
+      env: { [MISE_STATE_DIR_ENV_VAR]: dir },
+      reason:
+        `mise 状态目录 ${stateDir} 不在本轮沙箱的可写洞内` +
+        '（只读根 --ro-bind / / ⇒ 沙箱内不可写，宿主可写不代表沙箱可写）' +
+        ` → 已把 MISE_STATE_DIR 指向 ${dir}（落在沙箱可写洞内），tracked-configs 落到可写处`,
+    };
+  }
+  return {
+    relocated: false,
+    stateDir,
+    env: {},
+    reason:
+      `mise 状态目录 ${stateDir} 不在本轮沙箱的可写洞内，且没有落在可写洞内的备选状态目录` +
+      ' ⇒ 沙箱内 mise 建 tracked-configs 软链时仍可能报 Read-only file system (os error 30)',
+  };
+}
+
 /**
  * 备选状态目录候选（按优先级）：任务数据目录下的子目录 → 宿主 tmp 下的目录。
  *

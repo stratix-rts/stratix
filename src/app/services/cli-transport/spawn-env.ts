@@ -41,7 +41,11 @@
  */
 
 import { mergeNodeOptions } from './heap-budget';
-import { preflightMiseTrackedConfigs } from './mise-tracked-configs';
+import {
+  preflightMiseTrackedConfigs,
+  resolveMiseSandboxStateDir,
+  type MiseSandboxFacts,
+} from './mise-tracked-configs';
 import type {
   NativePreflightCommand,
   NativePreflightProbe,
@@ -358,4 +362,59 @@ function applyNativePreflight(
     warnings: [...assembly.warnings, result.reason],
     blocked: { reason: result.reason },
   });
+}
+
+/**
+ * **沙箱事实**（只读根 + 可写洞清单）—— 由 runtime 传入。
+ *
+ * why 这一层单独存在（而不是并进 {@link resolveSpawnEnv}）：resolveSpawnEnv 跑在
+ *   **spawn 之前**，那时沙箱白名单还没算出来（白名单要 cwd，而 cwd 要在预检之后才解析）
+ *   ⇒ 宿主预检只能回答「宿主可写吗」。本函数跑在**白名单算出来之后** ⇒ 能回答
+ *   「**沙箱里**可写吗」—— 那才是决定 EROFS 的那把尺（真机根因见
+ *   {@link ./mise-tracked-configs.ts} 的 MiseSandboxFacts 段）。
+ */
+export interface MiseSandboxRemediationOptions {
+  /** 子进程视角的 env（用于解析当前状态目录；缺省 process.env）。 */
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** 主目录覆盖（测试用；缺省 os.homedir()）。 */
+  readonly homeDir?: string | undefined;
+  /** 本轮沙箱事实（缺省 ⇒ 非沙箱 ⇒ 维持现状，行为逐字不变）。 */
+  readonly sandbox?: MiseSandboxFacts | undefined;
+  /** 可写的备选状态目录候选（按优先级；要求候选落在沙箱可写洞内）。 */
+  readonly fallbackDirs?: readonly string[] | undefined;
+}
+
+/**
+ * 按**沙箱事实**再判一次 mise 状态目录（只读根沙箱下的重定向）。
+ *
+ * 口径：
+ *   - 不需要重定向 ⇒ 组装结果**逐字不变**（env 不变；只可能多一行提醒告警）；
+ *   - 需要重定向 ⇒ 注入 `MISE_STATE_DIR=<沙箱可写落点>`（**第 0 级**：赢过调用方
+ *     逐次显式 env 与 STRATIX_CLI_ENV —— 否则「用户显式配了一个只读的 MISE_STATE_DIR」
+ *     会把 EROFS 原样带回来）。
+ *
+ * why 放在这一层（而不是 runtime.ts 里直接拼 env）：runtime.ts → spawn-env.ts →
+ *   mise-tracked-configs.ts 是**六通道共用**的既有链 ⇒ 六通道同一边界，
+ *   各 adapter 零改动（不改 MiniMax 单点）。
+ */
+export function applyMiseSandboxRemediation(
+  assembly: SpawnEnvAssembly,
+  options: MiseSandboxRemediationOptions = {}
+): SpawnEnvAssembly {
+  const resolution = resolveMiseSandboxStateDir({
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    ...(options.sandbox !== undefined ? { sandbox: options.sandbox } : {}),
+    ...(options.fallbackDirs !== undefined ? { fallbackDirs: options.fallbackDirs } : {}),
+  });
+  if (!resolution.relocated) {
+    return resolution.reason === ''
+      ? assembly
+      : { ...assembly, warnings: [...assembly.warnings, resolution.reason] };
+  }
+  return {
+    ...assembly,
+    env: { ...assembly.env, ...resolution.env },
+    warnings: [...assembly.warnings, resolution.reason],
+  };
 }
