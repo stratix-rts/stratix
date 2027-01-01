@@ -545,6 +545,14 @@ async function runParent(options) {
   const checks = [];
   const check = (name, ok, detail) => { checks.push({ name, ok, detail }); return ok; };
 
+  // 跨块 Unicode / 跨块转义是「无早停 + 分块拼接正确」的形状证据：夹具对齐搜索若两例同时成立，
+  //   这里必须断言（小夹具与全量同样适用）；不成立 ⇒ 红，不假装覆盖。
+  check(
+    '夹具跨块 Unicode 与跨块转义均成立（块边界证据）',
+    Boolean(fixture.crossChunk && fixture.crossChunk.unicodeSplit && fixture.crossChunk.escapeSplit),
+    'unicodeSplit=' + String(fixture.crossChunk?.unicodeSplit) + ' escapeSplit=' + String(fixture.crossChunk?.escapeSplit),
+  );
+
   for (const mode of MODES) {
     const record = modes[mode];
     check(mode + ' 子进程退出码为 0', record.exitCode === 0, 'exitCode=' + record.exitCode);
