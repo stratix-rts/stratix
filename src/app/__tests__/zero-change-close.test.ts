@@ -53,6 +53,8 @@ interface HarnessOptions {
   readonly preExemptionChanges?: readonly string[];
   /** 枚举点实际剔除的豁免命中条目（留痕键，确有命中才写）。 */
   readonly sideEffectExclusions?: readonly string[];
+  /** 旧式 G2 审计单列的合同外未跟踪文件；它们不构成合同内交付物。 */
+  readonly observedUntracked?: readonly string[];
 }
 
 function makeHarness(options: HarnessOptions) {
@@ -109,6 +111,9 @@ function makeHarness(options: HarnessOptions) {
             : {}),
           ...(options.preExemptionChanges !== undefined
             ? { preExemptionChanges: options.preExemptionChanges }
+            : {}),
+          ...(options.observedUntracked !== undefined
+            ? { observed_untracked: options.observedUntracked }
             : {}),
           verificationCommands: ['npm test'],
           verification: [{
@@ -293,6 +298,66 @@ describe('挂单任务的零改动 completed 不得触发编组收尾', () => {
       expect(h.missionReports).toHaveLength(0);
       expect(h.heldReports).toHaveLength(0);
       expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['failed']);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it.each([
+    { scenario: 'HEAD 停在基点（task_1798581425576_11 历史形状）', headCommit: BASE_COMMIT },
+    { scenario: 'HEAD 前进但只有空提交', headCommit: 'empty-commit' },
+  ])('$scenario + 仅合同外未跟踪报告 ⇒ failed/zero_change，不冒充合同内交付', async ({ headCommit }) => {
+    const report = 'reports/weak-model/task_task_1798581425576_11.md';
+    const h = makeHarness({
+      headCommit,
+      changes: [report],
+      observedUntracked: [report],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+
+      const stored = h.store.getState().tasks?.find((item) => item.id === task.id);
+      expect(stored?.status).toBe('failed');
+      expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('zero_change');
+      expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['failed']);
+      expect(h.settled.at(-1)).toMatchObject({ id: task.id, status: 'failed' });
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('同形旧式 G2 审计 + allowEmptyDelivery=true ⇒ 只读探针豁免保留', async () => {
+    const report = 'reports/weak-model/task_task_1798581425576_11.md';
+    const h = makeHarness({
+      headCommit: BASE_COMMIT,
+      changes: [report],
+      observedUntracked: [report],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager, MISSION_ID, true);
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+      expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['completed']);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('合同内提交与合同外未跟踪报告并存 ⇒ 合同内实现仍算交付，completed', async () => {
+    const report = 'reports/weak-model/task_task_1798581425576_11.md';
+    const h = makeHarness({
+      headCommit: 'delivery-commit',
+      changes: ['reports/implementation.md', report],
+      observedUntracked: [report],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+      expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['completed']);
     } finally {
       h.stop();
     }

@@ -28,7 +28,7 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { taskDeliveryFailureText, taskFailureCode } from '@stratix-rts/task-engine';
+import { taskDeliveryFailureText, taskFailureCode, type TaskDeliveryContract } from '@stratix-rts/task-engine';
 
 import { createNodeTaskDeliveryReviewer } from '../task-delivery-node';
 
@@ -74,13 +74,18 @@ afterEach(async () => {
 });
 
 /** 跑一遍真 G2 reviewer（真 git、零打桩）。 */
-async function review(workspaceDir: string, baseCommit: string) {
+async function review(
+  workspaceDir: string,
+  baseCommit: string,
+  contract: TaskDeliveryContract = CONTRACT,
+  taskId = 'task_untracked_shell',
+) {
   const reviewer = createNodeTaskDeliveryReviewer({});
   return reviewer({
-    taskId: 'task_untracked_shell',
+    taskId,
     cwd: workspaceDir,
     baseCommit,
-    contract: CONTRACT,
+    contract,
     auditPath: AUDIT_PATH,
   });
 }
@@ -170,6 +175,41 @@ describe('G2：未提交实现不得形成 completed 空壳（三条路径）', 
     // 不吞产物：文件仍在盘上、内容原样。
     await expect(fs.readFile(path.join(workspace.dir, 'spike/scene.ts'), 'utf8'))
       .resolves.toContain('export const scene = 1;');
+  });
+
+  it('历史形状重放 task_1798581425576_11：head=base、只有合同外未跟踪报告 ⇒ G2 不得 passed', async () => {
+    const workspace = await makeWorkspace();
+    temps.push(workspace.dir);
+    const report = 'reports/weak-model/task_task_1798581425576_11.md';
+    await fs.mkdir(path.dirname(path.join(workspace.dir, report)), { recursive: true });
+    await fs.writeFile(path.join(workspace.dir, report), '# 阻塞报告\n', 'utf8');
+
+    const result = await review(
+      workspace.dir,
+      workspace.baseCommit,
+      { ...CONTRACT, allowedPaths: ['src/hud', 'src/world'] },
+      'task_1798581425576_11',
+    );
+
+    expect(result.audit.headCommit).toBe(workspace.baseCommit);
+    expect(result.status).toBe('failed');
+    expect(result.failureCode).toBe('write_scope_violation');
+    expect(result.audit.observed_untracked).toEqual([report]);
+  });
+
+  it('HEAD 前进但只有空提交，唯一文件仍是合同外未跟踪 ⇒ G2 仍失败', async () => {
+    const workspace = await makeWorkspace();
+    temps.push(workspace.dir);
+    await fs.mkdir(path.join(workspace.dir, 'spike'), { recursive: true });
+    await fs.writeFile(path.join(workspace.dir, 'spike/scene.ts'), 'export const scene = 1;\n', 'utf8');
+    await git(workspace.dir, ['commit', '--allow-empty', '-q', '-m', 'empty delivery']);
+
+    const result = await review(workspace.dir, workspace.baseCommit);
+
+    expect(result.audit.headCommit).not.toBe(workspace.baseCommit);
+    expect(result.status).toBe('failed');
+    expect(result.failureCode).toBe('write_scope_violation');
+    expect(result.audit.observed_untracked).toEqual(['spike/scene.ts']);
   });
 
   it('③ 全部已提交且合规：保持 completed 既有语义（passed、无新增留痕键）', async () => {

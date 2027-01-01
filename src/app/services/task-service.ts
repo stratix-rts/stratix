@@ -10711,6 +10711,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   （派单时没采到基线）的仓**只留痕、不参与判定** —— 判定不了 ≠ 用它把 zero_change
    *   救回来（口径与 core 的 dispatch/extra-repo-audit 一致：判不了不说零也不说改动）。
    *
+   * 合同外未跟踪文件只算交接留痕，不算合同内交付物（mission_1798808397476_1）：旧式 G2
+   *   审计会把它们同时留在 changes 与 observed_untracked；内容判空必须排除后者，
+   *   否则一份合同外报告就能把 head=base 的空实现救成 completed。
+   *
    * why 抽 helper：三处消费点（completed 零改动门 / 交付复核的内容级判空 / 验尸的
    *   内容级判空）必须同一把尺，各写一份必然漂移。
    *
@@ -10725,8 +10729,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   真零交付救成有内容 —— 未登记豁免 / 零命中的审计没有这个键，判定逐字不变。
    */
   const deliveryZeroChange = (audit: TaskWorkspaceDeliveryReview['audit']): boolean => {
-    // 豁免剔除前原始清单优先（确有豁免命中时才有键），否则看剔除后清单。
-    const contentChanges = audit.preExemptionChanges ?? audit.changes;
+    // 豁免剔除前原始清单优先（确有豁免命中时才有键），否则看剔除后清单；
+    // 无论哪份清单，合同外未跟踪文件都只是交接留痕，不得冒充合同内交付。
+    const outOfScopeUntracked = new Set(audit.observed_untracked ?? []);
+    const contentChanges = (audit.preExemptionChanges ?? audit.changes)
+      .filter((file) => !outOfScopeUntracked.has(file));
     if (contentChanges.length > 0) return false;
     const extraRw = audit.extraRwChanges;
     if (extraRw === undefined) return true;
