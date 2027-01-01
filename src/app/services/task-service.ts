@@ -5423,6 +5423,16 @@ async function readExtraRepoDeliveryFactsFromRegistry(
   stateTasks: readonly { readonly id: string; readonly missionId?: string | null }[],
 ): Promise<ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null> {
   try {
+    // 空名册早退（task_1798819805166_1）：名册里没有任何任务挂编组 ⇒ 登记处里没有
+    //   一行能命中 ⇒ 恢复结果必为空 Map。这是纯计算，在任何动态 import / stat / open
+    //   之前直接返回：缺失、损坏或巨大 registry 都应零文件 IO（非空名册行为逐字不变，
+    //   仍是 256KiB 分块读到文件尾）。
+    const missionIdByTaskId = new Map<string, string>();
+    for (const task of stateTasks) {
+      const missionId = task.missionId?.trim() ?? '';
+      if (missionId.length > 0 && !missionIdByTaskId.has(task.id)) missionIdByTaskId.set(task.id, missionId);
+    }
+    if (missionIdByTaskId.size === 0) return new Map();
     const fsModule = 'node:fs/promises';
     const pathModule = 'node:path';
     const osModule = 'node:os';
@@ -5472,11 +5482,6 @@ async function readExtraRepoDeliveryFactsFromRegistry(
     }
     if (dataDir.length === 0) return null;
     const registryPath = path.join(dataDir, 'task-workspaces', 'registry.json');
-    const missionIdByTaskId = new Map<string, string>();
-    for (const task of stateTasks) {
-      const missionId = task.missionId?.trim() ?? '';
-      if (missionId.length > 0 && !missionIdByTaskId.has(task.id)) missionIdByTaskId.set(task.id, missionId);
-    }
     const scanner = createRegistryExtraRepoScanner();
     const handle = await fsp.open(registryPath, 'r');
     const decoder = new StringDecoder('utf8');
