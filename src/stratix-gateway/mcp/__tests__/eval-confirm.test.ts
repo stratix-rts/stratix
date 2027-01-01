@@ -9,6 +9,7 @@ import { McpToolError } from '../envelope';
 import { evalConfirmTool } from '../tools/eval';
 import type { McpHost } from '../types';
 import type {
+  EvalOptimizeBudget,
   EvalOptimizeDriverDecision,
   EvalOptimizeLoopState,
 } from '../../../app/services/eval-optimize-loop';
@@ -108,6 +109,17 @@ function args(patch: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
+/** 跑一次确认，回执里的 budget 段。 */
+async function budgetOf(host: McpHost): Promise<Record<string, unknown>> {
+  const result = await evalConfirmTool.handler(args(), host);
+  const envelope = result.structuredContent as {
+    ok: boolean;
+    data: { budget: Record<string, unknown> };
+  };
+  expect(envelope.ok).toBe(true);
+  return envelope.data.budget;
+}
+
 describe('stratix_eval_confirm：自循环副驾确认（v1.61）', () => {
   test('非 needs_driver 的自循环：拒并回当前状态（eval_loop_not_confirmable + details.status）', async () => {
     const state = loopState({ status: 'running', driverAction: null });
@@ -203,5 +215,65 @@ describe('stratix_eval_confirm：自循环副驾确认（v1.61）', () => {
     const wrong = await failure(args({ decision: 'approve' }), host);
     expect(wrong.code).toBe('invalid_arguments');
     expect(calls).toHaveLength(0);
+  });
+});
+
+/**
+ * 回执里的预算段（task_1798847227494_11）：
+ *   「预算是否仍可证明」只在真发生过未知成本时才多一个 `cost_units_unknown: true`；
+ *   false / undefined（老记录无此键）一律**不带键** —— 不写 false、不写 null，
+ *   既有 max/used 四键的顺序与数值逐字不变。
+ */
+describe('stratix_eval_confirm：回执预算段与未知成本标志', () => {
+  /** 在夹具预算上打补丁（budget 是整体替换的字段，patch 时要带上原有四键）。 */
+  function stateWithBudget(patch: Partial<EvalOptimizeBudget>): EvalOptimizeLoopState {
+    const base = loopState();
+    return loopState({ budget: { ...base.budget, ...patch } });
+  }
+
+  test('真发生过未知成本 ⇒ budget 带 cost_units_unknown:true（max/used 四键数值不变）', async () => {
+    const { host } = decisionHost(
+      stateWithBudget({ usedCostUnits: 0, costUnitsUnknown: true }),
+    );
+    const budget = await budgetOf(host);
+    expect(budget.cost_units_unknown).toBe(true);
+    expect(budget.max_output_events).toBe(100);
+    expect(budget.used_output_events).toBe(10);
+    expect(budget.max_cost_units).toBe(50);
+    expect(budget.used_cost_units).toBe(0);
+  });
+
+  test('已知成本记录 ⇒ 没有 cost_units_unknown 键（键集逐字不变，不写 false/null）', async () => {
+    const { host } = decisionHost(stateWithBudget({ usedCostUnits: 7 }));
+    const budget = await budgetOf(host);
+    expect(budget).not.toHaveProperty('cost_units_unknown');
+    expect(Object.keys(budget)).toEqual([
+      'max_output_events',
+      'used_output_events',
+      'max_cost_units',
+      'used_cost_units',
+    ]);
+    expect(budget.used_cost_units).toBe(7);
+  });
+
+  test('显式 costUnitsUnknown=false ⇒ 仍不带键（只有真值才展开）', async () => {
+    const { host } = decisionHost(stateWithBudget({ costUnitsUnknown: false }));
+    const budget = await budgetOf(host);
+    expect(budget).not.toHaveProperty('cost_units_unknown');
+    expect(Object.keys(budget)).toEqual([
+      'max_output_events',
+      'used_output_events',
+      'max_cost_units',
+      'used_cost_units',
+    ]);
+  });
+
+  test('旧记录（budget 里没有该键）⇒ 不带键，语义不变（成本仍按已知读）', async () => {
+    const legacy = loopState();
+    expect(Object.prototype.hasOwnProperty.call(legacy.budget, 'costUnitsUnknown')).toBe(false);
+    const { host } = decisionHost(legacy);
+    const budget = await budgetOf(host);
+    expect(budget).not.toHaveProperty('cost_units_unknown');
+    expect(budget.used_cost_units).toBe(5);
   });
 });
