@@ -832,6 +832,7 @@ describe('附加仓交付血统 · 重启后持久恢复（registry 的 delivery
 describe('附加仓交付血统 · registry 有界扫描与完整校验', () => {
   interface RegistryReadMetrics {
     readonly bytesRead: () => number;
+    readonly openCount: () => number;
     readonly jsonParseSizes: readonly number[];
     readonly recoveredFacts: () => ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined;
   }
@@ -846,9 +847,13 @@ describe('附加仓交付血统 · registry 有界扫描与完整校验', () => 
     const previousDataDir = process.env.STRATIX_DATA_DIR;
     process.env.STRATIX_DATA_DIR = dataDir;
     let bytesRead = 0;
+    let openCount = 0;
     let recoveredFacts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined;
     let notifyReadDone: () => void = () => undefined;
     const readDone = new Promise<void>((resolve) => { notifyReadDone = resolve; });
+    // 零 IO 早退路径不碰 open ⇒ readDone 永不触发；观测口回调必达 ⇒ 用 race 兜住两种形态。
+    let notifyRecovered: () => void = () => undefined;
+    const recoveredDone = new Promise<void>((resolve) => { notifyRecovered = resolve; });
     const jsonParseSizes: number[] = [];
     const originalParse = JSON.parse;
     const parseSpy = jest.spyOn(JSON, 'parse').mockImplementation((text: string) => {
@@ -867,6 +872,7 @@ describe('附加仓交付血统 · registry 有界扫描与完整校验', () => 
     });
     const originalOpen = fs.open;
     const openSpy = jest.spyOn(fs, 'open').mockImplementation(async (filePath, flags) => {
+      openCount += 1;
       try {
         const handle = await originalOpen(filePath, flags);
         const read = handle.read.bind(handle);
@@ -893,16 +899,20 @@ describe('附加仓交付血统 · registry 有界扫描与完整校验', () => 
       await fs.mkdir(path.join(dataDir, 'task-workspaces'), { recursive: true });
       await fs.writeFile(path.join(dataDir, 'task-workspaces', 'registry.json'), raw, 'utf8');
     }
+    // 夹具写盘完成后清零计数 ⇒ 只统计恢复读口自己的 open/read。
+    bytesRead = 0;
+    openCount = 0;
     const h = makeRestoredHarness({
       additionalTaskIds,
       omitDefaultTask: options.emptyRoster,
-      onRecoveredFacts: (facts) => { recoveredFacts = facts; },
+      onRecoveredFacts: (facts) => { recoveredFacts = facts; notifyRecovered(); },
     });
     try {
-      await readDone;
+      await Promise.race([readDone, recoveredDone]);
       await flush();
       await run(h, {
         bytesRead: () => bytesRead,
+        openCount: () => openCount,
         jsonParseSizes,
         recoveredFacts: () => recoveredFacts,
       });
@@ -1125,11 +1135,29 @@ describe('附加仓交付血统 · registry 确定性差分（真实恢复读口
     await expectReferenceMatch(raw);
   });
 
-  it('空名册目标仍读完并返回空恢复表', async () => {
+  it('空名册目标直接返回空恢复表：巨大 / 损坏 / 缺失 registry 一律零 open/read', async () => {
+    // 空名册 ⇒ 没有任何任务能命中登记处 ⇒ 恢复结果必为空 Map，且在碰盘前就返回
+    //   （缺失、损坏或巨大 registry 都应零 open/read —— task_1798819805166_1）。
     const expected = referenceFacts(validRaw, [], true);
-    await withRegistry(validRaw, [], async (_h, metrics) => {
-      expect(serializeFacts(metrics.recoveredFacts())).toBe(serializeFacts(expected));
-    }, { emptyRoster: true });
+    const hugeRaw = `{"tasks":[${target()},{"taskId":"outside","payload":"${'x'.repeat(700_000)}"}]}`;
+    const corruptedRaw = `{"tasks":[${target()},{"taskId":`;
+    const cases: readonly { readonly name: string; readonly raw: string | null }[] = [
+      { name: '巨大 registry', raw: hugeRaw },
+      { name: '损坏 registry', raw: corruptedRaw },
+      { name: '缺失 registry', raw: null },
+    ];
+    for (const testCase of cases) {
+      await withRegistry(testCase.raw, [], async (h, metrics) => {
+        expect(metrics.openCount()).toBe(0);
+        expect(metrics.bytesRead()).toBe(0);
+        expect(serializeFacts(metrics.recoveredFacts())).toBe(serializeFacts(expected));
+        expect(metrics.recoveredFacts()).toEqual(new Map());
+        // 空恢复表对守门与旧「读不到」同义：关单照过、探针零询问。
+        expect(h.missionManager.completeMission(MISSION_ID)).not.toBeNull();
+        expect(phaseOf(h.store)).toBe('done');
+        expect(h.extraProbe.calls).toEqual([]);
+      }, { emptyRoster: true });
+    }
   });
 
   const DIFFERENTIAL_SEED = 0x51a7e123;
