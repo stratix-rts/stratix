@@ -880,7 +880,8 @@ function task250PassingPorts(calls: Record<string, number>) {
           decision: 'pass' as const,
           summary: '真实输出与 diff 一致，通过',
           differences: [],
-          usage: { outputEvents: 1 },
+          // 显式已知 0：合法已知零值（自定义适配器自报成本为 0），与 unknown 分开。
+          usage: { outputEvents: 1, costUnits: 0 },
         };
       },
     },
@@ -1094,7 +1095,8 @@ test('task_250：continue/rework/abort 走既有状态机，deadline 与两项�
       async run(input) {
         reworkPrompts.push(input.prompt);
         reworked.calls.implementer += 1;
-        return { summary: '按副驾指令返修', claimedCompleted: true, usage: { outputEvents: 0 } };
+        // 显式已知 0：该用例跑在 maxCostUnits=50 的持久记录上，成本必须可证明才能走完既有路径。
+        return { summary: '按副驾指令返修', claimedCompleted: true, usage: { outputEvents: 0, costUnits: 0 } };
       },
     },
   });
@@ -1599,4 +1601,302 @@ test('task_1798827839442_4：执行器没报 usage/model ⇒ 三个 token 键与
   expect(reviewUsage).not.toHaveProperty('outputTokens');
   expect(reviewUsage).not.toHaveProperty('totalTokens');
   expect(reviewUsage).not.toHaveProperty('model');
+});
+
+/**
+ * eval-unknown-cost（task_1798839132218_28）：预算对未知用量保持未知。
+ *
+ * 语义钉子：agent/执行器缺省不填 costUnits=0；显式已知 0 与 undefined 分开；
+ * unknown 一旦置位（budget.costUnitsUnknown=true）不在重启/续作/返修中消失；
+ * 无 max 只记录，有 max 阻断（BudgetError → budget_exceeded）；
+ * implementation 与 review 首次未知都进预算人工/副驾路径；additionalCostUnits 洗不白；
+ * abort 可用；旧记录无标志行为不变；文案显示 costUnits=unknown(known=N)。
+ */
+
+test('eval-unknown-cost：无 maxCostUnits —— unknown 只记录不阻断，续作不受标志影响，标志随状态可读', async () => {
+  const site = workspace();
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    getActiveDriver: () => 'ui-copilot',
+    // 复核判 rework + 单轮上限：停在 max_attempts 确认点（continue 在该点合法）。
+    reviewer: {
+      review: async (reviewInput: EvalOptimizeReviewInput) => ({
+        reviewerId: reviewInput.reviewerId, decision: 'rework' as const, summary: '按差异返修',
+        differences: [{ path: 'result.txt', expected: 'fixed', actual: '待返修' }],
+        usage: { outputEvents: 1 },
+      }),
+    },
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 2 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval_unknown', maxAttempts: 1 }));
+  // 无 max：unknown 不阻断 —— 循环走到正常的 max_attempts 确认点（待副驾决策）。
+  expect(state.status).toBe('needs_driver');
+  expect(state.driverAction?.reason).toBe('max_attempts');
+  // 状态可读：标志置位、已知数值不被编造（usedCostUnits 保持 0），outputEvents 照常累计。
+  expect(state.budget.costUnitsUnknown).toBe(true);
+  expect(state.budget.usedCostUnits).toBe(0);
+  expect(state.budget.usedOutputEvents).toBe(3);
+  expect(state.budget.maxCostUnits).toBeNull();
+  // 续作：无 max 不受此标志影响 —— continue 照常跑一轮，标志保留。
+  const after = await service.decide(state.loopId, {
+    driverId: 'ui-copilot', decision: 'continue', summary: '再跑一轮',
+  });
+  expect(after.status).toBe('needs_driver');
+  expect(after.driverAction?.reason).toBe('max_attempts');
+  expect(after.budget.costUnitsUnknown).toBe(true);
+  expect(after.budget.usedCostUnits).toBe(0);
+  expect(after.attempts).toHaveLength(2);
+  console.log('[eval-unknown-cost] no-max: flag=%s usedCostUnits=%d reason=%s',
+    state.budget.costUnitsUnknown, state.budget.usedCostUnits, state.driverAction?.reason);
+});
+
+test('eval-unknown-cost：有 maxCostUnits —— implementation 首次 unknown 即阻断 budget_exceeded；additionalCostUnits 洗不白；abort 可用', async () => {
+  const site = workspace();
+  let implementations = 0;
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    getActiveDriver: () => 'ui-copilot',
+    reviewer: {
+      review: async (reviewInput: EvalOptimizeReviewInput) => ({
+        reviewerId: reviewInput.reviewerId, decision: 'pass' as const, summary: '证据通过',
+        differences: [], usage: { outputEvents: 1, costUnits: 0 },
+      }),
+    },
+    implementer: {
+      run: async () => {
+        implementations += 1;
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval_unknown', maxCostUnits: 50 }));
+  expect(state.status).toBe('needs_driver');
+  expect(state.driverAction?.reason).toBe('budget_exceeded');
+  expect(implementations).toBe(1);
+  // 标志持久、unknown 不增加数值；文案显示 unknown(known=0)，禁止只显示 0。
+  expect(state.budget.costUnitsUnknown).toBe(true);
+  expect(state.budget.usedCostUnits).toBe(0);
+  expect(state.driverAction?.summary).toContain('costUnits=unknown(known=0)');
+  // continue + additionalCostUnits：明确拒绝（追加数字不能让未知变已知）。
+  await expect(service.decide(state.loopId, {
+    driverId: 'ui-copilot', decision: 'continue', summary: '追加预算继续', additionalCostUnits: 100,
+  })).rejects.toThrow('成本预算不可证明');
+  // rework 同样拒绝。
+  await expect(service.decide(state.loopId, {
+    driverId: 'ui-copilot', decision: 'rework', summary: '追加预算返修', additionalCostUnits: 100,
+  })).rejects.toThrow('成本预算不可证明');
+  // abort 不受影响：停止并保留现场；标志不消失。
+  const halted = await service.decide(state.loopId, {
+    driverId: 'ui-copilot', decision: 'abort', summary: '停止',
+  });
+  expect(halted.status).toBe('halted');
+  expect(halted.budget.costUnitsUnknown).toBe(true);
+  expect(fs.existsSync(site.cwd)).toBe(true);
+  console.log('[eval-unknown-cost] impl-unknown+max: reason=%s summary-hint=%s',
+    state.driverAction?.reason, state.driverAction?.summary.includes('costUnits=unknown(known=0)'));
+});
+
+test('eval-unknown-cost：有 maxCostUnits —— review 首次 unknown 也阻断，不能绕到 merge_confirmation', async () => {
+  const site = workspace();
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    getActiveDriver: () => 'ui-copilot',
+    reviewer: {
+      review: async (reviewInput: EvalOptimizeReviewInput) => ({
+        reviewerId: reviewInput.reviewerId, decision: 'pass' as const, summary: '证据通过',
+        differences: [], usage: { outputEvents: 1 },
+      }),
+    },
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 2, costUnits: 1 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval_unknown', maxCostUnits: 50 }));
+  expect(state.status).toBe('needs_driver');
+  expect(state.driverAction?.reason).toBe('budget_exceeded');
+  // review 的 pass 裁决不绕过硬门：merge_confirmation 不许出现。
+  expect(state.driverAction?.reason).not.toBe('merge_confirmation');
+  // 只累计已知值；review 记录照常持久化作证据；文案同读 known=1。
+  expect(state.budget.usedCostUnits).toBe(1);
+  expect(state.budget.costUnitsUnknown).toBe(true);
+  expect(state.attempts[0]?.review?.effectiveDecision).toBe('pass');
+  expect(state.driverAction?.summary).toContain('costUnits=unknown(known=1)');
+  console.log('[eval-unknown-cost] review-unknown+max: reason=%s used=%d flag=%s',
+    state.driverAction?.reason, state.budget.usedCostUnits, state.budget.costUnitsUnknown);
+});
+
+test('eval-unknown-cost：混合 known+unknown 只累计 known，标志保留；显式已知 0 不被吞成 unknown', async () => {
+  const site = workspace();
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: {
+      review: async (reviewInput: EvalOptimizeReviewInput) => ({
+        reviewerId: reviewInput.reviewerId, decision: 'pass' as const, summary: '证据通过',
+        differences: [], usage: { outputEvents: 1 },
+      }),
+    },
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        // 显式已知 0：合法已知零值，与 undefined（unknown）分开。
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1, costUnits: 0 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval_unknown' }));
+  expect(state.status).toBe('needs_human');
+  expect(state.humanAction?.reason).toBe('merge_confirmation');
+  // implementation 已知 0 + review unknown ⇒ 标志置位，但已知数值不被编造、unknown 不增加数值。
+  expect(state.budget.costUnitsUnknown).toBe(true);
+  expect(state.budget.usedCostUnits).toBe(0);
+  expect(state.attempts[0]?.implementation?.usage.costUnits).toBe(0);
+  expect(state.attempts[0]?.review?.usage).not.toHaveProperty('costUnits');
+  console.log('[eval-unknown-cost] mixed known+unknown: flag=%s usedCostUnits=%d',
+    state.budget.costUnitsUnknown, state.budget.usedCostUnits);
+});
+
+test('eval-unknown-cost：显式已知 0 / 已知正数 —— costUnitsUnknown 键永不出现（旧回执键集），有 max 走通 merge_confirmation', async () => {
+  const site = workspace();
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    getActiveDriver: () => 'ui-copilot',
+    reviewer: {
+      review: async (reviewInput: EvalOptimizeReviewInput) => ({
+        reviewerId: reviewInput.reviewerId, decision: 'pass' as const, summary: '证据通过',
+        differences: [], usage: { outputEvents: 1, costUnits: 0 },
+      }),
+    },
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1, costUnits: 7 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval_unknown', maxCostUnits: 50 }));
+  expect(state.status).toBe('needs_driver');
+  expect(state.driverAction?.reason).toBe('merge_confirmation');
+  // 已知且从未未知 ⇒ 标志键**不存在**（不是 false，是键不在）—— 旧回执键集不变。
+  expect(state.budget).not.toHaveProperty('costUnitsUnknown');
+  expect(state.budget.usedCostUnits).toBe(7);
+  // 既有数字文案保持（不出现 unknown 字样）。
+  expect(state.driverAction?.summary).not.toContain('unknown');
+  console.log('[eval-unknown-cost] known-only: used=%d flag-key=%s',
+    state.budget.usedCostUnits, Object.prototype.hasOwnProperty.call(state.budget, 'costUnitsUnknown'));
+});
+
+test('eval-unknown-cost：非法 costUnits 照旧抛错 —— 不进 unknown、不进预算', async () => {
+  const site = workspace();
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1, costUnits: -1 } };
+      },
+    },
+    reviewer: {
+      review: async (reviewInput: EvalOptimizeReviewInput) => ({
+        reviewerId: reviewInput.reviewerId, decision: 'pass' as const, summary: '证据通过',
+        differences: [], usage: { outputEvents: 1 },
+      }),
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval_unknown' }));
+  expect(state.status).toBe('needs_human');
+  expect(state.humanAction?.reason).toBe('execution_failed');
+  expect(state.humanAction?.summary).toContain('非法 costUnits');
+  // 非法值既不被洗成 unknown，也不进预算账。
+  expect(state.budget).not.toHaveProperty('costUnitsUnknown');
+  expect(state.budget.usedCostUnits).toBe(0);
+});
+
+test('eval-unknown-cost：重启对账不清标志 —— 旧记录无标志按已知；有标志+max 走 budget_exceeded，continue/rework 被拒、abort 可用；无 max 续作不受影响', async () => {
+  const site = workspace();
+  const runningAttempt = () => [{
+    attempt: 1, status: 'running' as const, startedAt: 1_000, endedAt: null,
+    implementation: task250Implementation, verification: [], diff: null, review: null,
+    failureReason: null, reworkPrompt: null,
+  }];
+
+  // 旧记录：budget 没有 costUnitsUnknown 键 ⇒ 按已知处理，既有语义不变。
+  const legacy = task250Restart(site, task250Persisted(site, { attempts: runningAttempt() }));
+  legacy.service.reconcileInterrupted();
+  const legacyState = legacy.service.get('eval_task250')!;
+  expect(legacyState.budget).not.toHaveProperty('costUnitsUnknown');
+  // 预算未耗尽 ⇒ 走既有 restart_interrupted 确认点，不误伤进 budget_exceeded。
+  expect(legacyState.status).toBe('needs_driver');
+  expect(legacyState.driverAction?.reason).toBe('restart_interrupted');
+
+  // 新记录：标志已置位 + 有 max ⇒ 对账走既有 budget_exceeded 路径，标志原样保留。
+  const flagged = task250Restart(site, task250Persisted(site, {
+    budget: {
+      timeoutMs: 600_000, deadlineAt: 601_000, maxOutputEvents: 100, usedOutputEvents: 7,
+      maxCostUnits: 50, usedCostUnits: 3, costUnitsUnknown: true,
+    },
+    attempts: runningAttempt(),
+  }));
+  expect(flagged.service.reconcileInterrupted()).toHaveLength(1);
+  const flaggedState = flagged.service.get('eval_task250')!;
+  expect(flaggedState.status).toBe('needs_driver');
+  expect(flaggedState.driverAction?.reason).toBe('budget_exceeded');
+  expect(flaggedState.budget.costUnitsUnknown).toBe(true);
+  expect(flaggedState.driverAction?.summary).toContain('costUnits=unknown(known=3)');
+  // continue/rework：即使追加 additionalCostUnits 也明确拒绝；abort 可用；标志全程不消失。
+  await expect(flagged.service.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'continue', summary: '追加预算继续', additionalCostUnits: 100,
+  })).rejects.toThrow('成本预算不可证明');
+  await expect(flagged.service.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'rework', summary: '追加预算返修', additionalCostUnits: 100,
+  })).rejects.toThrow('成本预算不可证明');
+  const halted = await flagged.service.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'abort', summary: '停止保留现场',
+  });
+  expect(halted.status).toBe('halted');
+  expect(halted.budget.costUnitsUnknown).toBe(true);
+
+  // 无 max 的续作不受此标志影响：对账走既有 restart_interrupted，continue 照常跑。
+  const noMax = task250Restart(site, task250Persisted(site, {
+    budget: {
+      timeoutMs: 600_000, deadlineAt: 601_000, maxOutputEvents: null, usedOutputEvents: 7,
+      maxCostUnits: null, usedCostUnits: 3, costUnitsUnknown: true,
+    },
+    attempts: runningAttempt(),
+  }));
+  noMax.service.reconcileInterrupted();
+  const noMaxState = noMax.service.get('eval_task250')!;
+  expect(noMaxState.driverAction?.reason).toBe('restart_interrupted');
+  expect(noMaxState.budget.costUnitsUnknown).toBe(true);
+  const resumed = createEvalOptimizeLoopService({
+    ...task250PassingPorts(noMax.calls),
+    getActiveDriver: () => 'ui-copilot',
+    store: noMax.store,
+    now: () => TASK250_NOW,
+    implementer: {
+      async run() {
+        noMax.calls.implementer += 1;
+        // 继续报 unknown：无 max ⇒ 不阻断，只保留标志。
+        return { summary: '未知成本续作', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const afterContinue = await resumed.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'continue', summary: '无 max 继续',
+  });
+  expect(afterContinue.status).toBe('needs_driver');
+  expect(afterContinue.driverAction?.reason).toBe('merge_confirmation');
+  expect(afterContinue.budget.costUnitsUnknown).toBe(true);
+  // 已知值照常累计（review 显式 0），unknown 不增加数值。
+  expect(afterContinue.budget.usedCostUnits).toBe(3);
+  console.log('[eval-unknown-cost] restart: legacy=%s flagged=%s noMax-resume=%s',
+    legacyState.driverAction?.reason, flaggedState.driverAction?.reason, afterContinue.driverAction?.reason);
 });

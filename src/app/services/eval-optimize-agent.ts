@@ -481,8 +481,9 @@ export function createTaskEvalOptimizeAgent(
       const tokens = tokenReadoutOf(seenUsage);
       return {
         outputEvents,
-        // 成本单位口径本单不变（未知成本语义由后续编组单独修）：没有真实成本时为 0。
-        costUnits: 0,
+        // 不再编造 costUnits=0：transport 没有同口径的成本读数（costUsd 是美元口径，
+        // 本单不引入美元/价格/新费用中心）⇒ 缺省即 unknown，由 loop 侧 charge 按
+        // budget.costUnitsUnknown 持久记录；显式 costUnits: 0 留给自定义适配器自报。
         ...(tokens ?? {}),
         ...(seenModel !== undefined ? { model: seenModel } : {}),
       };
