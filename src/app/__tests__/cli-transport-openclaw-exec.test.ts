@@ -11,7 +11,7 @@
  *   3. 信封解析 —— usage / costUsd / error / 超时归类 / 不上送 session；
  *   4. 退出码 2 ⇒ 超时；
  *   5. **开关关 ⇒ argv 与现状逐项相同**（缺省路径行为不变的回归钉）；
- *   6. runtime（内存替身）—— TMPDIR 钉死、不挂中止钩子（终止只杀树、不拉第二条命令）、用量带到 done 与日志；
+ *   6. runtime（内存替身）—— TMPDIR / TSX_DISABLE_CACHE 钉死、不挂中止钩子、用量带到 done 与日志；
  *   7. `parseExitCode` 钩子的 runtime 契约（与具体 CLI 无关）；
  *   8. runtime（真进程：真实 child_process + 磁盘上的假 openclaw）—— 子进程**实际**拿到的 cwd / TMPDIR。
  *
@@ -322,6 +322,16 @@ describe('R2：exec 配置路径与独立 bootstrap', () => {
     expect(flagValue(adapter.buildArgs('你好', first), '--config')).toBe(first.env?.OPENCLAW_CONFIG_PATH);
   });
 
+  test('一次性 exec 钉死 TSX_DISABLE_CACHE=1：通道 / 逐次 env 显式给 0 也不能重开磁盘缓存', async () => {
+    const adapter = createOpenclawAdapter({
+      exec: true,
+      tmpDir: path.join(sandbox, 'cache-env'),
+      env: { TSX_DISABLE_CACHE: '0' },
+    });
+    const prepared = (await adapter.prepare?.({ env: { TSX_DISABLE_CACHE: '0' } })) ?? {};
+    expect(prepared.env?.TSX_DISABLE_CACHE).toBe('1');
+  });
+
   test('tmpDir 缺席时在系统临时目录建 state dir，且不覆盖逐次 TMPDIR', async () => {
     const adapter = createOpenclawAdapter({ exec: true });
     const prepared = (await adapter.prepare?.({ env: { TMPDIR: '/per-call-tmp' } })) ?? {};
@@ -350,10 +360,12 @@ describe('R2：真实 bwrap 中的 exec 配置与 state 隔离', () => {
   });
 
   (bwrapAvailable ? test : test.skip)(
-    '假 openclaw 经生产 argv/prepare + buildPidNamespaceInvocation：新 PID ns、配置可读、state 可写且两轮不串',
+    '假 openclaw 经生产 argv/prepare + buildPidNamespaceInvocation：新 PID ns、配置/state 隔离、tsx 磁盘缓存禁用',
     async () => {
       const tmpDir = path.join(sandbox, 'data', 'tmp');
       const configPath = path.join(sandbox, 'config', 'openclaw.json');
+      const probeWorktree = path.join(sandbox, 'task-worktree');
+      fs.mkdirSync(probeWorktree, { recursive: true });
       const fakeCli = path.join(sandbox, 'fake-openclaw.js');
       fs.mkdirSync(path.dirname(configPath), { recursive: true });
       fs.writeFileSync(configPath, '{"probe":"R2_CONFIG_OK"}\n');
@@ -370,6 +382,17 @@ const configText = fs.readFileSync(configPath, 'utf8');
 const stateDir = process.env.OPENCLAW_STATE_DIR;
 if (!stateDir) throw new Error('missing OPENCLAW_STATE_DIR');
 const entriesBefore = fs.readdirSync(stateDir);
+const cwdEntries = fs.readdirSync(process.cwd());
+const cacheDir = path.join(process.cwd(), '.openclaw', 'tmp');
+let cacheMode = 'memory';
+if (process.env.TSX_DISABLE_CACHE) {
+  const cache = new Map();
+  cache.set('probe', 'in-memory');
+} else {
+  cacheMode = 'disk';
+  fs.mkdirSync(path.join(cacheDir, 'tsx-1000'), { recursive: true });
+  fs.writeFileSync(path.join(cacheDir, 'tsx-1000', 'probe-cache'), 'disk-cache');
+}
 fs.writeFileSync(path.join(stateDir, 'probe.txt'), process.env.R2_PROBE_LABEL || '');
 const result = {
   args,
@@ -380,6 +403,10 @@ const result = {
   stateText: fs.readFileSync(path.join(stateDir, 'probe.txt'), 'utf8'),
   pidNamespace: fs.readlinkSync('/proc/self/ns/pid'),
   label: process.env.R2_PROBE_LABEL,
+  cwdEntries,
+  tsxDisableCache: process.env.TSX_DISABLE_CACHE,
+  cacheMode,
+  cwdCacheExists: fs.existsSync(cacheDir),
 };
 process.stdout.write(JSON.stringify(result) + '\\n');
 `,
@@ -390,14 +417,16 @@ process.stdout.write(JSON.stringify(result) + '\\n');
       const hostNamespace = readHostPidNamespace();
       const runProbe = async (label: string) => {
         const prepared = (await adapter.prepare?.({
-          env: { OPENCLAW_CONFIG_PATH: configPath, R2_PROBE_LABEL: label },
+          cwd: probeWorktree,
+          env: { OPENCLAW_CONFIG_PATH: configPath, R2_PROBE_LABEL: label, TSX_DISABLE_CACHE: '0' },
         })) ?? {};
         const args = buildOpenclawExecArgs('只做离线探针', prepared);
         const invocation = buildPidNamespaceInvocation(fakeCli, args, hostNamespace, {
           roRoot: true,
-          writableDirs: [tmpDir],
+          writableDirs: [tmpDir, probeWorktree],
         });
         const spawned = spawnSync(invocation.command, invocation.args, {
+          cwd: probeWorktree,
           env: { ...process.env, ...prepared.env },
           encoding: 'utf8',
           timeout: 20000,
@@ -421,10 +450,15 @@ process.stdout.write(JSON.stringify(result) + '\\n');
         expect(payload.entriesBefore).toEqual([]);
         expect(payload.stateText).toBe(payload.label);
         expect(payload.args).toEqual([...buildOpenclawExecArgs('只做离线探针', prepared)]);
+        expect(payload.cwdEntries).toEqual([]);
+        expect(payload.tsxDisableCache).toBe('1');
+        expect(payload.cacheMode).toBe('memory');
+        expect(payload.cwdCacheExists).toBe(false);
       }
       expect(first.payload.label).toBe('first');
       expect(second.payload.label).toBe('second');
       expect(first.payload.stateDir).not.toBe(second.payload.stateDir);
+      expect(fs.existsSync(path.join(probeWorktree, '.openclaw', 'tmp'))).toBe(false);
     },
     30000
   );
@@ -1069,7 +1103,7 @@ describe('exec 形态 × runtime（内存替身）', () => {
 
     const env = fake.spawnOptions[0]?.env ?? {};
     expect(env.TMPDIR).toBe(tmpDir);
-    // 只钉 TMPDIR 这一个键：逐次 env / STRATIX_CLI_ENV 的其它键照旧带。
+    // 安全键之外，逐次 env / STRATIX_CLI_ENV 的其它键照旧带。
     expect(env.PER_CALL).toBe('1');
     expect(env.FROM_CLI_ENV).toBe('1');
     expect(fs.existsSync(tmpDir)).toBe(true);

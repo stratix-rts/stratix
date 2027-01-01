@@ -774,6 +774,7 @@ class Gate:
             "title": "B06a 门禁探针 %s" % label,
             "workspace": {},
             "allowedPaths": ["README.md"],
+            "allowEmptyDelivery": True,  # 只读探针允许零交付；写范围与越界审计不变。
             "verificationCommands": ["pwd"],
             "origin": "script",
             "driver": DRIVER,
@@ -953,6 +954,12 @@ class Gate:
                 notes.append("worker 的工具还套了一层自己的 namespace（嵌套在 Stratix 的 ns 里面）：%s" % "、".join(
                     "%s(host pid %d)" % (member.name, member.pid) for member in nested))
         agents = [index for index in range(init_index or 0) if has_agent_tokens(chain[index], worktree)]
+        if init_index is not None:
+            # OpenClaw 2026.12.1 会把载荷 /proc cmdline 改写成仅 `openclaw`。bwrap init 的直接子进程就是载荷，
+            # 结构身份先并入 agents，再判空与后代关系；monitor 尾部 spawn argv / NSpid 等证明仍在下面逐条必查。
+            if labels[init_index - 1] == LABEL_MIDDLE:
+                labels[init_index - 1] = LABEL_AGENT
+            agents = sorted(set(agents) | {init_index - 1})
         if init_index is None:
             pass  # 上面已经记了「没有 Stratix 的 bwrap 包裹」
         elif not agents:
@@ -961,10 +968,6 @@ class Gate:
             problems.append("worker 的 shell 不是 openclaw agent exec 的后代")
         for index in agents:
             labels[index] = LABEL_AGENT
-        if init_index is not None:
-            if labels[init_index - 1] == LABEL_MIDDLE:
-                labels[init_index - 1] = LABEL_AGENT
-            agents = sorted(set(agents) | {init_index - 1})
         monitor = chain[monitor_index] if monitor_index is not None else None
         if monitor is None:
             pass

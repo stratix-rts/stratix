@@ -81,7 +81,7 @@
  *     以 `-` 开头的合同不会被当成未知旗标。大合同的 argv 长度风险见 reports/sac/B06a-openclaw-exec.md；
  *   - 信封是扁平形状：文本在顶层 `final`，用量在顶层 `usage` / `costUsd`（进 TransportEvent 的可选字段），
  *     失败在 `error: {message, kind}`；退出码 2 = 超时（{@link openclawExecExitEvent}）。
- *   **未经真机实测**（合同约定：真机门禁由 scripts/sac-openclaw-exec-gate.sh 交父会话跑）。
+ *   真机门禁由 scripts/sac-openclaw-exec-gate.sh 交父会话跑；本实现不自称真机已通过。
  */
 
 import { randomUUID } from 'crypto';
@@ -551,7 +551,9 @@ export function openclawExecExitEvent(exitCode: number, stderrTailText: string):
  * 只传原配置路径，不读取或复制其中的凭据。目录建不出来 ⇒ 抛出去（runtime 报 `spawn_failed`）。
  *
  * env 口径：`TMPDIR` **钉死**为配置给的那一个（赢过逐次 env / STRATIX_CLI_ENV / 宿主的 TMPDIR）——
- * 「worker 的临时文件落在哪」是通道级配置，不许被单次派单悄悄改掉。没配 `tmpDir` ⇒ 不碰 TMPDIR，
+ * 「worker 的临时文件落在哪」是通道级配置，不许被单次派单悄悄改掉。`TSX_DISABLE_CACHE` 同样钉死为 `1`：
+ * 一次性 exec 禁止 tsx 磁盘缓存落进 cwd/.openclaw/tmp，逐次 env 显式给 `0` 也不重开。
+ * 没配 `tmpDir` ⇒ 不碰 TMPDIR，
  * bootstrap 改落系统临时目录。
  */
 async function prepareOpenclawExec(
@@ -581,6 +583,8 @@ async function prepareOpenclawExec(
       ...(spawnOptions.env ?? {}),
       OPENCLAW_STATE_DIR: bootstrapDir,
       OPENCLAW_CONFIG_PATH: configPath,
+      // 一次性 exec 禁止 tsx 磁盘缓存：缓存会落到 cwd/.openclaw/tmp，污染任务 worktree；显式传 0 也不重开。
+      TSX_DISABLE_CACHE: '1',
       ...(options.tmpDir !== undefined ? { TMPDIR: options.tmpDir } : {}),
     },
   };
