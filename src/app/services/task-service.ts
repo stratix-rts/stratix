@@ -5160,10 +5160,11 @@ interface RegistryCapture {
   containerDepth: number | null;
 }
 
-/** 只物化 taskId 与 extraRwChanges；其余字符串和对象在流上校验后即丢弃。 */
-function createRegistryExtraRepoScanner() {
+/** 只物化名册目标的 taskId 与 extraRwChanges；其余任务逐条校验后即丢弃。 */
+function createRegistryExtraRepoScanner(missionIdByTaskId: ReadonlyMap<string, string>) {
   const entries: RegistryScanEntry[] = [];
   const stack: JsonScanFrame[] = [];
+  let nonRosterAssemblyError: { readonly error: unknown } | null = null;
   let rootState: 'value' | 'end' = 'value';
   let rootIsNull = false;
   let mode: 'none' | 'key' | 'string' | 'number' | 'literal' = 'none';
@@ -5191,12 +5192,21 @@ function createRegistryExtraRepoScanner() {
   };
   const commitTask = (task: RegistryTaskScan): void => {
     if (typeof task.taskId !== 'string') return;
-    entries.push({
+    const entry: RegistryScanEntry = {
       taskId: task.taskId.trim(),
       ...(Array.isArray(task.extraRwChanges)
         ? { deliveryAudit: { extraRwChanges: task.extraRwChanges as readonly TaskDeliveryExtraRwChange[] } }
         : {}),
-    });
+    };
+    if (missionIdByTaskId.has(entry.taskId)) {
+      entries.push(entry);
+      return;
+    }
+    try {
+      assembleExtraRepoDeliveryFacts([entry], missionIdByTaskId);
+    } catch (error) {
+      nonRosterAssemblyError = { error };
+    }
   };
   const beginValue = (char: string): void => {
     const captureBeforeValue = capture !== null;
@@ -5210,7 +5220,10 @@ function createRegistryExtraRepoScanner() {
 
     const taskFrame = stack.length === 3 && isTasksArray(stack[1]) ? stack[2] : undefined;
     const task = taskFrame?.task;
-    if (stack.length === 1 && parent?.kind === 'object' && parent.key === 'tasks') entries.length = 0;
+    if (stack.length === 1 && parent?.kind === 'object' && parent.key === 'tasks') {
+      entries.length = 0;
+      nonRosterAssemblyError = null;
+    }
     if (task && parent?.key === 'deliveryAudit') task.extraRwChanges = undefined;
     if (task && parent?.key === 'taskId') {
       capture = { kind: 'taskId', task, raw: char, containerDepth: null };
@@ -5397,6 +5410,7 @@ function createRegistryExtraRepoScanner() {
   const finish = (): void => {
     if (mode === 'number') finishNumber();
     if (mode !== 'none' || stack.length > 0 || rootState !== 'end' || capture || rootIsNull) fail();
+    if (nonRosterAssemblyError) throw nonRosterAssemblyError.error;
   };
   return {
     entries,
@@ -5482,7 +5496,7 @@ async function readExtraRepoDeliveryFactsFromRegistry(
     }
     if (dataDir.length === 0) return null;
     const registryPath = path.join(dataDir, 'task-workspaces', 'registry.json');
-    const scanner = createRegistryExtraRepoScanner();
+    const scanner = createRegistryExtraRepoScanner(missionIdByTaskId);
     const handle = await fsp.open(registryPath, 'r');
     const decoder = new StringDecoder('utf8');
     const buffer = Buffer.allocUnsafe(REGISTRY_SCAN_CHUNK_BYTES);

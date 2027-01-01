@@ -835,13 +835,14 @@ describe('附加仓交付血统 · registry 有界扫描与完整校验', () => 
     readonly openCount: () => number;
     readonly jsonParseSizes: readonly number[];
     readonly recoveredFacts: () => ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined;
+    readonly nonRosterEntryPushes: () => number;
   }
 
   async function withRegistry(
     raw: string | null,
     additionalTaskIds: readonly string[],
     run: (harness: ReturnType<typeof makeRestoredHarness>, metrics: RegistryReadMetrics) => Promise<void>,
-    options: { readonly emptyRoster?: boolean } = {},
+    options: { readonly emptyRoster?: boolean; readonly trackNonRosterEntries?: boolean } = {},
   ): Promise<void> {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'registry-scan-'));
     const previousDataDir = process.env.STRATIX_DATA_DIR;
@@ -849,6 +850,24 @@ describe('附加仓交付血统 · registry 有界扫描与完整校验', () => 
     let bytesRead = 0;
     let openCount = 0;
     let recoveredFacts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined;
+    let nonRosterEntryPushes = 0;
+    const originalArrayPush = Array.prototype.push;
+    const arrayPushSpy = options.trackNonRosterEntries
+      ? jest.spyOn(Array.prototype, 'push').mockImplementation(function (this: unknown[], ...values: unknown[]): number {
+        for (const value of values) {
+          if (!value || typeof value !== 'object') continue;
+          const entry = value as { readonly taskId?: unknown; readonly deliveryAudit?: unknown };
+          if (
+            typeof entry.taskId === 'string' &&
+            entry.taskId.startsWith('outside-') &&
+            entry.deliveryAudit !== undefined
+          ) {
+            nonRosterEntryPushes += 1;
+          }
+        }
+        return originalArrayPush.apply(this, values);
+      })
+      : undefined;
     let notifyReadDone: () => void = () => undefined;
     const readDone = new Promise<void>((resolve) => { notifyReadDone = resolve; });
     // 零 IO 早退路径不碰 open ⇒ readDone 永不触发；观测口回调必达 ⇒ 用 race 兜住两种形态。
@@ -915,9 +934,11 @@ describe('附加仓交付血统 · registry 有界扫描与完整校验', () => 
         openCount: () => openCount,
         jsonParseSizes,
         recoveredFacts: () => recoveredFacts,
+        nonRosterEntryPushes: () => nonRosterEntryPushes,
       });
     } finally {
       h.stop();
+      arrayPushSpy?.mockRestore();
       parseSpy.mockRestore();
       readFileSpy.mockRestore();
       openSpy.mockRestore();
@@ -961,6 +982,33 @@ describe('附加仓交付血统 · registry 有界扫描与完整校验', () => 
       expect(metrics.bytesRead()).toBe(Buffer.byteLength(raw));
       expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
     });
+  });
+
+  it('大量名册外有效交付只做瞬时校验，不进入扫描器保留集', async () => {
+    const nonRosterCount = 2_000;
+    const target = JSON.stringify({
+      taskId: 'task-restored-1',
+      deliveryAudit: { extraRwChanges: [worldDelivery()] },
+    });
+    const outside = Array.from({ length: nonRosterCount }, (_, index) => JSON.stringify({
+      taskId: `outside-${index}`,
+      deliveryAudit: {
+        extraRwChanges: [{
+          ...worldDelivery(),
+          headCommitTo: (index + 1).toString(16).padStart(40, '0'),
+          committedPaths: Array.from({ length: 16 }, (__, pathIndex) => `src/${index}/${pathIndex}/${'x'.repeat(64)}.ts`),
+        }],
+      },
+    }));
+    const raw = `{"tasks":[${target},${outside.join(',')}]}`;
+
+    await withRegistry(raw, [], async (h, metrics) => {
+      expect(metrics.nonRosterEntryPushes()).toBe(0);
+      expect(metrics.bytesRead()).toBe(Buffer.byteLength(raw));
+      expect(metrics.recoveredFacts()?.get(MISSION_ID)).toHaveLength(1);
+      expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
+      expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
+    }, { trackNonRosterEntries: true });
   });
 
   it('损坏 JSON 返回 null，不把先扫到的半截事实交给守门', async () => {
@@ -1098,6 +1146,10 @@ describe('附加仓交付血统 · registry 确定性差分（真实恢复读口
     {
       name: '重复根 tasks：后一个键决定最终任务数组',
       raw: `{"tasks":[${target()}],"tasks":[]}`,
+    },
+    {
+      name: '重复根 tasks 覆盖前的名册外 null 差量不影响后键',
+      raw: '{"tasks":[{"taskId":"outside","deliveryAudit":{"extraRwChanges":[null]}}],"tasks":[]}',
     },
     {
       name: 'extraRwChanges 在 taskId 前：与旧 JSON.parse 顺序无关语义一致',
