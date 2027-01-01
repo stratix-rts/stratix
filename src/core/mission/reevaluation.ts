@@ -22,8 +22,9 @@
  * 证据源两路（@since task_1798560256867_5 · mission_1798560228574_3）：
  *   - 守门证据（主路）：onMaster / externalHomes / assetLandings —— 来自服务侧内存台账 + 探针；
  *   - **收割回执证据**（兜底路的追加源）：守门零证据（台账重启失忆 / 任务离场）时，追查
- *     delivery-merges-audit.jsonl 的 merged 回执，合并提交经复核探针判图可达才算证据
- *     （decideMergeReceiptFallback）。两路都没有 ⇒ 维持 no-auditable-merge-evidence。
+ *     delivery-merges-audit.jsonl 的 merged 回执，合并提交经复核探针判图可达才算证据；本地合并提交
+ *     不在基线时追加复核其第二父交付 head（decideMergeReceiptFallback）。两路都没有 ⇒ 维持
+ *     no-auditable-merge-evidence。
  *
  * @since mission_1797356576012_7 · R4
  */
@@ -354,7 +355,9 @@ export function decideLineageProbeOutcome(
  *     一字不动；本函数不是「回执能救越线」的道，越线交付仍须守门证据或显式关单道）；
  *   - 回执 = 「账」，**双证才算证据**：合并提交必须经复核探针（与 supersede 道同一台
  *     getMissionMergeCommitProbe，基线表同源）判「是基线祖先」⇒ 进 mergeReceipts 证据桶；
- *     不在基线上（本地并了没推？）/ 判不了 / 探针缺席 ⇒ 这条回执不算证据（fail closed）；
+ *     本地 mergeCommit 不是基线祖先时，追加探 `<mergeCommit>^2`（GitHub 另生 merge 后，第二父才是
+ *     实际交付 head）；第二父也须 ancestor / ancestor-docs-line 才放行，且不冒充 GitHub merge_commit；
+ *     两者都不在基线上 / 判不了 / 探针缺席 ⇒ 这条回执不算证据（fail closed）；
  *   - 一条经复核的回执都没有 ⇒ 维持 no-auditable-merge-evidence（「判不了 ≠ 判过」不破坏），
  *     detail 如实写明是哪一态（读不到账 / 查了没有 / 探针缺席 / 回执在案但提交不在基线上）；
  *   - 有经复核的回执 ⇒ closable，证据进检查点（「任务 id ↔ 并回提交」可复算）。
@@ -421,10 +424,24 @@ export function decideMergeReceiptFallback(input: MergeReceiptFallbackInput): Li
       });
       continue;
     }
+    const deliveryCommit = `${receipt.mergeCommit}^2`;
+    const deliveryCheck = askProbeSafe(probe, deliveryCommit);
+    if (deliveryCheck === 'ancestor' || deliveryCheck === 'ancestor-docs-line') {
+      verified.push({
+        taskId: receipt.taskId,
+        mergeCommit: receipt.mergeCommit,
+        deliveryCommit,
+        outcome: receipt.outcome,
+        at: receipt.at,
+        ...(deliveryCheck === 'ancestor-docs-line' ? { lineageRef: DOCS_LINE_LINEAGE_REF } : {}),
+      });
+      continue;
+    }
+    const mergeFailure = check.probe === 'off-master' ? '不在基线血统上' : '判不了';
+    const deliveryFailure = deliveryCheck === 'off-master' ? '不在基线血统上' : '判不了';
     rejected.push(
-      check.probe === 'off-master'
-        ? `任务 ${receipt.taskId} 的合并提交 ${receipt.mergeCommit} 不在基线血统上（本地已并、未推上远端？）`
-        : `任务 ${receipt.taskId} 的合并提交 ${receipt.mergeCommit} 判不了（基线缺失 / git 不可用）`
+      `任务 ${receipt.taskId} 的本地合并提交 ${receipt.mergeCommit} ${mergeFailure}；` +
+        `交付 head ${deliveryCommit} ${deliveryFailure}（基线缺失 / 对象不可达 / git 不可用时均不放行）`
     );
   }
   if (verified.length === 0) {
@@ -433,12 +450,15 @@ export function decideMergeReceiptFallback(input: MergeReceiptFallbackInput): Li
     );
   }
   const receiptsLine = describeMergeReceiptEvidence(verified);
+  const graphBasis = verified.some((item) => item.deliveryCommit !== undefined)
+    ? '本地合并提交 ↔ 交付 head 基线图可达双证'
+    : '合并提交基线图可达双证';
   return {
     code: 'auto-closed',
     closable: true,
     detail:
       '血统重评通过，已受控关单（awaiting_review → done；按收割回执放行：delivery-merges-audit 台账 ' +
-      `+ 合并提交基线图可达双证 —— ${receiptsLine}` +
+      `+ ${graphBasis} —— ${receiptsLine}` +
       (rejected.length > 0 ? `；另有不算证据的回执：${rejected.join('；')}` : '') +
       '）',
     mergedCommits: [],

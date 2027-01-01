@@ -24,8 +24,9 @@
  *      orchestration.ts 的 recordMergeAudit）。账本按**任务 id** 记、**不带 mission id** ⇒ 归属经
  *      任务→编组归属台账（delivery-mission-bindings.jsonl）拼装；拼不出归属的回执不归任何编组
  *      （不猜归属 —— 归错编组等于替别的单作证）；
- *   3. **回执 ≠ 放行**：回执是「人写的账」，放行要「账 + 图可达」双证（合并提交经基线探针判祖先）
- *      —— 与未并回清单 / failed 救援对同一本账的纪律同一把尺；判定见 ./reevaluation.ts。
+ *   3. **回执 ≠ 放行**：回执是「人写的账」，放行要「账 + 图可达」双证（合并提交经基线探针判祖先；
+ *      本地合并提交不在基线时，追加复核其第二父交付 head）—— 与未并回清单 / failed 救援对同一本账的
+ *      纪律同一把尺；判定见 ./reevaluation.ts。
  */
 
 /**
@@ -101,15 +102,20 @@ export type MissionDeliveryMergeReceiptReader = (
  * 一条**经复核成立的**收割回执证据（放行后进检查点留痕的形状）。
  *
  * why 与 MissionLineageOnMaster 分开装而不是混进 onMaster：onMaster 的锚点是**交付自己的末端提交**
- *   （守门探针判它是基线祖先），这里的锚点是**并回提交**（账本记的那一笔，复核探针判它是基线祖先）
- *   —— 两者都图可达，但「哪一笔提交」不同；审计要能一眼分清「这条是守门证据还是回执证据」
+ *   （守门探针判它是基线祖先），这里保留账本记的并回提交；若它是不在基线上的本地 merge，则另记
+ *   经复核成立的第二父交付 head —— 审计要能一眼分清「这条是守门证据还是回执证据」
  *   （与 externalHomes / assetLandings 并列的理由同款：合在一起就分不清证据从哪来）。
  */
 export interface MissionDeliveryMergeReceiptEvidence {
   /** 交付这条的角色任务 id。 */
   readonly taskId: string;
-  /** 并回提交（经复核探针判它是目标基线的祖先 ⇒ 事后可复算）。 */
+  /** 并回提交（账本原值保留；直达复核成立，或作为本地合并提交与 deliveryCommit 对账）。 */
   readonly mergeCommit: string;
+  /**
+   * 实际交付 head（仅本地 mergeCommit 不在基线、其第二父经复核成立时在场）。
+   * 值为 `<mergeCommit>^2` 修订表达式：可复算第二父，且不把它冒充 GitHub 的 merge_commit。
+   */
+  readonly deliveryCommit?: string;
   /** 账本记的并回结局。 */
   readonly outcome: 'merged' | 'already_merged';
   /** 记账时刻。 */
@@ -226,8 +232,9 @@ export function getMissionDeliveryMergeReceiptReader(): MissionDeliveryMergeRece
  * 收割回执证据的**审计串**（写进按回执放行那次的检查点）——
  *   「任务 id ↔ 并回提交 ↔ 结局」逐条点名。
  *
- * why 点名到并回提交：事后复算的锚点就是它（`git merge-base --is-ancestor <mergeCommit> origin/master`
- *   仍成立）；docs 线并回逐条点名是哪条线 —— 审计不冒充「在 master 上」。
+ * why 点名到并回提交：直达复核可复算 `git merge-base --is-ancestor <mergeCommit> origin/master`；
+ *   GitHub 另生 merge 的形状则点名「本地合并提交 ↔ 交付 head」，复算 `<mergeCommit>^2` 与 head 的祖先关系。
+ *   docs 线并回逐条点名是哪条线 —— 审计不冒充「在 master 上」。
  */
 export function describeMergeReceiptEvidence(
   receipts: readonly MissionDeliveryMergeReceiptEvidence[]
@@ -235,8 +242,11 @@ export function describeMergeReceiptEvidence(
   if (receipts.length === 0) return '';
   return receipts
     .map((item) =>
-      `任务 ${item.taskId} 经 stratix_delivery_merge 并回（合并提交 ${item.mergeCommit}，${item.outcome}` +
-      `${item.lineageRef ? `；${item.lineageRef} 血统` : ''}）`
+      item.deliveryCommit
+        ? `任务 ${item.taskId} 经 stratix_delivery_merge 并回（本地合并提交 ${item.mergeCommit} ↔ ` +
+          `交付 head ${item.deliveryCommit}，${item.outcome}${item.lineageRef ? `；${item.lineageRef} 血统` : ''}）`
+        : `任务 ${item.taskId} 经 stratix_delivery_merge 并回（合并提交 ${item.mergeCommit}，${item.outcome}` +
+          `${item.lineageRef ? `；${item.lineageRef} 血统` : ''}）`
     )
     .join('；');
 }

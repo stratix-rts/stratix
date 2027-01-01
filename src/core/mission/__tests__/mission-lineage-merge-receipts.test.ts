@@ -235,6 +235,100 @@ describe('收割回执兜底 · 判据表（decideMergeReceiptFallback · 纯函
     expect(outcome.detail).toContain('merge-aaaa');
   });
 
+  test('GitHub 另生合并提交：本地 merge off-master、其 ^2 是交付 head 且 ancestor ⇒ auto-closed，证据同时点名两者', () => {
+    const asked: string[] = [];
+    const outcome = decideMergeReceiptFallback({
+      outcome: noEvidenceOutcome(),
+      receipts: [receipt('t-github-pr', 'merge-local')],
+      probe: (commit) => {
+        asked.push(commit);
+        return probeOf({ 'merge-local': 'off-master', 'merge-local^2': 'ancestor' })(commit);
+      },
+    });
+
+    expect(asked).toEqual(['merge-local', 'merge-local^2']);
+    expect(outcome.code).toBe('auto-closed');
+    expect(outcome.closable).toBe(true);
+    expect(outcome.mergeReceipts).toEqual([
+      {
+        taskId: 't-github-pr',
+        mergeCommit: 'merge-local',
+        deliveryCommit: 'merge-local^2',
+        outcome: 'merged',
+        at: 1_797_000_000_000,
+      },
+    ]);
+    expect(outcome.detail).toContain('本地合并提交 merge-local ↔ 交付 head merge-local^2');
+    expect(describeMergeReceiptEvidence(outcome.mergeReceipts)).toContain(
+      '本地合并提交 merge-local ↔ 交付 head merge-local^2'
+    );
+  });
+
+  test.each([
+    { primary: 'off-master', secondParent: 'off-master' },
+    { primary: 'unknown', secondParent: 'unknown' },
+  ] as const)('本地 merge=$primary、^2=$secondParent ⇒ 都不构成证据，维持 no-auditable-merge-evidence', ({ primary, secondParent }) => {
+    const outcome = decideMergeReceiptFallback({
+      outcome: noEvidenceOutcome(),
+      receipts: [receipt('t-gone', 'merge-local')],
+      probe: probeOf({ 'merge-local': primary, 'merge-local^2': secondParent }),
+    });
+
+    expect(outcome.code).toBe('no-auditable-merge-evidence');
+    expect(outcome.closable).toBe(false);
+    expect(outcome.mergeReceipts).toEqual([]);
+    expect(outcome.detail).toContain('merge-local');
+    expect(outcome.detail).toContain('merge-local^2');
+  });
+
+  test('第二父探针抛错、普通非合并提交（^2 判不了）⇒ fail closed，不放行', () => {
+    const thrown = decideMergeReceiptFallback({
+      outcome: noEvidenceOutcome(),
+      receipts: [receipt('t-thrown', 'merge-local')],
+      probe: (commit) => {
+        if (commit === 'merge-local^2') throw new Error('第二父对象丢失');
+        return 'off-master';
+      },
+    });
+    expect(thrown.code).toBe('no-auditable-merge-evidence');
+    expect(thrown.closable).toBe(false);
+    expect(thrown.detail).toContain('merge-local^2');
+
+    const asked: string[] = [];
+    const nonMerge = decideMergeReceiptFallback({
+      outcome: noEvidenceOutcome(),
+      receipts: [receipt('t-non-merge', 'plain-commit')],
+      probe: (commit) => {
+        asked.push(commit);
+        return commit === 'plain-commit' ? 'off-master' : 'unknown';
+      },
+    });
+    expect(asked).toEqual(['plain-commit', 'plain-commit^2']);
+    expect(nonMerge.code).toBe('no-auditable-merge-evidence');
+    expect(nonMerge.closable).toBe(false);
+  });
+
+  test('原 mergeCommit 已是祖先 ⇒ 旧路径不探第二父，证据键集与审计串逐字不变', () => {
+    const asked: string[] = [];
+    const outcome = decideMergeReceiptFallback({
+      outcome: noEvidenceOutcome(),
+      receipts: [receipt('t-direct', 'merge-direct')],
+      probe: (commit) => {
+        asked.push(commit);
+        return 'ancestor';
+      },
+    });
+
+    expect(asked).toEqual(['merge-direct']);
+    expect(outcome.mergeReceipts).toEqual([
+      { taskId: 't-direct', mergeCommit: 'merge-direct', outcome: 'merged', at: 1_797_000_000_000 },
+    ]);
+    expect(Object.keys(outcome.mergeReceipts[0] ?? {})).toEqual(['taskId', 'mergeCommit', 'outcome', 'at']);
+    expect(describeMergeReceiptEvidence(outcome.mergeReceipts)).toBe(
+      '任务 t-direct 经 stratix_delivery_merge 并回（合并提交 merge-direct，merged）'
+    );
+  });
+
   test('态四变体：docs 线并回（ancestor-docs-line）⇒ 同等放行，证据带 lineageRef 点名是哪条线', () => {
     const outcome = decideMergeReceiptFallback({
       outcome: noEvidenceOutcome(),
