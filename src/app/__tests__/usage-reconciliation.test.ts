@@ -183,4 +183,41 @@ describe('usage 账目与派单记录对账（SAC L2 · v1.60）', () => {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  test('拉取侧 cached 对账：拉取回合带 cachedTokens ⇒ 账面 totalCached 把它与派单记录一并计入（同一份账）', async () => {
+    // @since task_1798833566736_16：拉取式回合的 usage 现在能带缓存命中（transport usage.cached
+    //   ⇒ task-service 上报 cachedTokens）—— 对账线钉住：两侧命中进同一个 totalCached，一条不多、一条不少。
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-usage-reconcile-cached-'));
+    try {
+      const ledger = createUsageLedger({ dataDir });
+      // 派单侧：一轮带缓存命中（信封 cacheRead=80 ⇒ cachedTokens=80，与既有口径同链路）。
+      const dispatch = settleDispatchUsage(
+        dispatchEnvelopeLines({ input: 100, output: 20, cacheRead: 80 }),
+        'task_dispatch_a',
+        1,
+      );
+      expect(dispatch).not.toBeNull();
+      ledger.append(dispatch!);
+      // 拉取侧：一轮带 cached（task-service 上报口在 usage.cached 有值时的产物形状）。
+      ledger.append({
+        taskId: 'task_pull_1',
+        round: 1,
+        inputTokens: 50,
+        cachedTokens: 30,
+        outputTokens: 10,
+        at: AT,
+      });
+
+      const { events } = await createUsageLedgerReader({ dataDir }).readUsageLedger();
+      expect(events).toHaveLength(2);
+      const report = summarizeUsageByDimensions(events);
+      // 两侧缓存命中共进 totalCached：80 + 30 = 110（账面 = 两侧记录之和）。
+      expect(report.count).toBe(2);
+      expect(report.totalCached).toBe(110);
+      expect(report.totalInput).toBe(100 + 50);
+      expect(report.totalOutput).toBe(20 + 10);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

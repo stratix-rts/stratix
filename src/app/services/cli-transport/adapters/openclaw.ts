@@ -433,6 +433,9 @@ function asNonNegativeNumber(value: unknown): number | null {
 /**
  * 从 exec 信封里取用量字段（见文件头「嵌入式 exec 形态」）。
  *   - `usage` 的三个计数**齐全**才带 `usage`（缺一个就整个不带 —— 不拿两个数冒充一份用量）；
+ *   - `cached`（缓存命中，@since task_1798833566736_16）在三个计数齐全时**额外**读 `usage.cacheRead`：
+ *     非法（负 / NaN / Infinity / 非数）或缺席 ⇒ 只省略 cached，**不拖丢整份合法 usage**；
+ *     `cacheWrite`（缓存写入）不参与 —— 写入不算命中（core/usage/usage-extract.ts 禁止事项 4 同口径）；
  *   - `costUsd` 独立判断（0 是合法值：本地模型 / 免费额度）；
  *   - `model` 是**实跑模型**（@since task_1797910368377_15）：信封顶层那个模型 id
  *     （上游 exec 信封的键序在 `usage → costUsd → … → model → provider` 一带，
@@ -445,10 +448,15 @@ export function parseOpenclawExecUsage(doc: Record<string, unknown>): TransportU
   const input = asNonNegativeNumber(raw?.input);
   const output = asNonNegativeNumber(raw?.output);
   const total = asNonNegativeNumber(raw?.total);
+  // 缓存命中只收 cacheRead 一族（cacheWrite 是写入、不算命中，不读）：
+  // 非法或缺席 ⇒ cached 键不存在，不拖丢整份合法 usage。
+  const cached = asNonNegativeNumber(raw?.cacheRead);
   const costUsd = asNonNegativeNumber(doc.costUsd);
   const model = asString(doc.model);
   return {
-    ...(input !== null && output !== null && total !== null ? { usage: { input, output, total } } : {}),
+    ...(input !== null && output !== null && total !== null
+      ? { usage: { input, output, total, ...(cached !== null ? { cached } : {}) } }
+      : {}),
     ...(costUsd !== null ? { costUsd } : {}),
     ...(model !== null ? { model } : {}),
   };

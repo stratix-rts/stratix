@@ -684,6 +684,49 @@ describe('exec 形态：--json 信封解析（纯函数）', () => {
     expect(parseOpenclawExecUsage({})).toEqual({});
   });
 
+  test('usage.cacheRead 合法 ⇒ usage 带 cached（只搬运不估算；cacheWrite 与它并存时只收 cacheRead）', () => {
+    // 纯函数层：cacheRead=80 ⇒ usage={input, output, total, cached: 80}。
+    expect(
+      parseOpenclawExecUsage({ usage: { input: 120, output: 30, total: 150, cacheRead: 80 } })
+    ).toEqual({ usage: { input: 120, output: 30, total: 150, cached: 80 } });
+    // 信封层：cached 挂在 message 的 usage 上（与 costUsd / model 同一套可选字段纪律）。
+    expect(
+      parseOpenclawExecOutput(
+        execEnvelope({ usage: { input: 120, output: 30, total: 150, cacheRead: 80 } })
+      )
+    ).toEqual([
+      {
+        type: 'message',
+        text: TEXT,
+        usage: { input: 120, output: 30, total: 150, cached: 80 },
+        costUsd: 0.0012,
+        model: ENVELOPE_MODEL,
+      },
+    ]);
+    // cacheWrite 与 cacheRead 并存：cached 只收 cacheRead（写入不算命中）。
+    expect(
+      parseOpenclawExecUsage({ usage: { input: 1, output: 2, total: 3, cacheWrite: 500, cacheRead: 7 } })
+    ).toEqual({ usage: { input: 1, output: 2, total: 3, cached: 7 } });
+  });
+
+  test('cacheRead 缺席 / 非法（负数 / NaN / Infinity / 字符串 / null）⇒ 只省略 cached，不拖丢合法 usage', () => {
+    const expectNoCached = (fields: ReturnType<typeof parseOpenclawExecUsage>): void => {
+      expect(fields).toEqual({ usage: { input: 1, output: 2, total: 3 } });
+      // 键集逐字不变：cached 键**不存在**（不是「存在但为 undefined」）。
+      expect(Object.keys(fields.usage ?? {})).not.toContain('cached');
+    };
+    // 缺席：usage 照常，没有 cached 键。
+    expectNoCached(parseOpenclawExecUsage({ usage: { input: 1, output: 2, total: 3 } }));
+    // 非法值：与「没给」同等待遇 —— 只省略 cached，合法 usage 照旧带。
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, '80', null]) {
+      expectNoCached(parseOpenclawExecUsage({ usage: { input: 1, output: 2, total: 3, cacheRead: bad } }));
+    }
+    // cacheWrite 单独存在（缓存写入）：不得产生 cached —— 写入 ≠ 命中。
+    expectNoCached(parseOpenclawExecUsage({ usage: { input: 1, output: 2, total: 3, cacheWrite: 500 } }));
+    // 三个计数不全 ⇒ 整个 usage 不带（cached 也不跟出来）。
+    expect(parseOpenclawExecUsage({ usage: { input: 1, output: 2, cacheRead: 80 } })).toEqual({});
+  });
+
   test('失败信封 error:{message, kind} ⇒ error{cli_error}，用量挂在它上面；final 为空 ⇒ 不编造 message', () => {
     expect(
       parseOpenclawExecOutput(
@@ -1141,6 +1184,64 @@ describe('exec 形态 × runtime（内存替身）', () => {
     ]);
     expect(fake.calls).toHaveLength(1);
     expect(fake.kills).toEqual([]); // 正常完成不杀树
+  });
+
+  test('信封带 usage.cacheRead ⇒ message 与 done 的 usage 都带 cached；用量日志行与无缓存形态逐字相同', async () => {
+    const lines: string[] = [];
+    const { events } = await spawnExec(
+      {},
+      { tmpDir: tmpDirFor('cached') },
+      { stdout: [execEnvelope({ usage: { input: 120, output: 30, total: 150, cacheRead: 80 } })] },
+      (line) => lines.push(line)
+    );
+
+    expect(events).toEqual([
+      {
+        type: 'message',
+        text: TEXT,
+        usage: { input: 120, output: 30, total: 150, cached: 80 },
+        costUsd: 0.0012,
+        model: ENVELOPE_MODEL,
+      },
+      {
+        type: 'done',
+        exitCode: 0,
+        text: TEXT,
+        sessionId: null,
+        usage: { input: 120, output: 30, total: 150, cached: 80 },
+        costUsd: 0.0012,
+        model: ENVELOPE_MODEL,
+      },
+    ]);
+    // 用量日志与无缓存形态逐字相同（这一行不带 cached ⇒ 日志键集不变）。
+    expect(lines.filter((line) => line.includes('用量'))).toEqual([
+      '[cli-transport] openclaw 用量 input=120 output=30 total=150 costUsd=0.0012',
+    ]);
+  });
+
+  test('error 信封带 usage.cacheRead ⇒ 那条 error 的 usage 同样带 cached（exit 0 + CLI 自报错 ⇒ 只这一条 error，不补 done）', async () => {
+    const { events } = await spawnExec(
+      {},
+      {},
+      {
+        stdout: [
+          errorEnvelope(
+            { message: 'model not found', kind: 'agent_error' },
+            { usage: { input: 120, output: 30, total: 150, cacheRead: 80 } }
+          ),
+        ],
+      }
+    );
+    expect(events).toEqual([
+      {
+        type: 'error',
+        message: 'model not found',
+        code: 'cli_error',
+        usage: { input: 120, output: 30, total: 150, cached: 80 },
+        costUsd: 0.0012,
+        model: ENVELOPE_MODEL,
+      },
+    ]);
   });
 
   test('没给用量的信封 ⇒ done 上没有 usage / costUsd 键、不打用量日志（model 键照旧随事件走）', async () => {
