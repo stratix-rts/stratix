@@ -1147,8 +1147,8 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     }
 
     // ③ 回执：父会话裁决（stratix_task_steer 的补授权模式）已把写范围扩开 ⇒ 回执给 worker。
-    //   只问事不指名路径的那种（requestedPaths 空）不回执：那种靠父会话追加指令回话。
-    if (question.requestedPaths.length === 0) return;
+    //   空 requestedPaths 的 blocking 提问也走同一道裁决门：普通 instruction 清位后写 granted，
+    //   grantedPaths / missingPaths 皆空，allowedPaths 只回显当前合同，不扩任何路径。
     const allowedPaths =
       entry.delivery?.allowedPaths ?? task.workspace?.delivery?.allowedPaths ?? [];
     const granted = question.requestedPaths.filter((candidate) =>
