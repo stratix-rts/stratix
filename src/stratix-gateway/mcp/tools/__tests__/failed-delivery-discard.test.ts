@@ -484,17 +484,16 @@ describe('failed 终态的交付废弃出路（task_1797320297060_32）', () => 
     }
   });
 
-  // ── 边界：running / queued 逐字不变（没跑完就是没跑完，不许借 failed 的口子放行）──
-  it('running / queued 仍 illegal_transition（逐字不变），cancelled 也照旧拒', async () => {
+  // ── 边界：running / queued 逐字不变（没跑完就是没跑完，不许借终态的口子放行）──
+  it('running / queued 仍 illegal_transition（逐字不变）', async () => {
     const fixture = await makeFixture({ failureScene: 'delivery' });
     try {
       const host = discardHost(fixture.dataDir, [
         failedEnvelope('task_running', { status: 'running', failureCode: null }),
         failedEnvelope('task_queued', { status: 'queued', failureCode: null }),
-        failedEnvelope('task_cancelled', { status: 'cancelled', failureCode: null }),
       ]);
 
-      for (const taskId of ['task_running', 'task_queued', 'task_cancelled']) {
+      for (const taskId of ['task_running', 'task_queued']) {
         const thrown = await discardError(host, { taskId: taskId, reason: REASON });
         expect(thrown.code).toBe('illegal_transition');
         expect(String(thrown.message)).toContain('还没跑完');
