@@ -3344,12 +3344,23 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           // 没有独占的远端会话（按 agent 路由的那种形态）⇒ 不执行任何命令 —— 绝不去中止别人的会话。
           note = REMOTE_STOP_NO_SESSION_NOTE;
         } else {
-          // env 与主命令同一套组装；**不带** executionEnvironment（这条命令走的是网关，不是任务工作区）。
+          // env 与主命令**最终生效的那一份**同一套；**不带** executionEnvironment
+          // （这条命令走的是网关，不是任务工作区）。
+          //
+          // why 是 env 而不是 envAssembly.env（@since task_1798795181907_4 · R4）：
+          //   envAssembly.env 是**宿主预检之后、沙箱重定向之前**的那一份。R3 把
+          //   「沙箱感知的 mise 状态目录重定向」（applyMiseSandboxRemediation，runtime.ts:1311）
+          //   与「任务 env 展开」（resolveTaskExecutionEnv）都放在它**之后** ⇒ 主命令
+          //   真正拿到的是 env（runtime.ts:1321），中止命令拿的是 envAssembly.env
+          //   ⇒ 两者**不是同一套环境**（真机差异：主命令 env 有 MISE_STATE_DIR=…/mise-state，
+          //   中止命令 env 没有）⇒ 中止命令跑在一个与主命令分叉的环境里。
+          //   取 env ⇒ 逐键同一套（沙箱感知后的 MISE_STATE_DIR、既有 NODE_OPTIONS、
+          //   调用方 env、任务 env 键全部一致）。
           const evidence = await stopRemoteRun(
             adapter,
             stopHooks,
             launchSessionId,
-            envAssembly.env,
+            env,
             deps.factory,
             logger
           );
