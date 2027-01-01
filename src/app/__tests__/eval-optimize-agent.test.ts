@@ -12,7 +12,12 @@ import {
   parseEvalOptimizeDriverDecisionOutput,
   parseEvalOptimizeReviewOutput,
 } from '../services/eval-optimize-agent';
-import { createEvalOptimizeLoopService } from '../services/eval-optimize-loop';
+import {
+  createEvalOptimizeLoopService,
+  EvalOptimizeRepairableOutputError,
+  type EvalOptimizeImplementInput,
+  type EvalOptimizeReviewInput,
+} from '../services/eval-optimize-loop';
 import { createNodeEvalOptimizeDiffReader, createNodeEvalOptimizeVerifier } from '../services/eval-optimize-evidence-node';
 
 const VERIFY = `node -e "const fs=require('fs');if(fs.readFileSync('result.txt','utf8').trim()!=='fixed')process.exit(1)"`;
@@ -655,3 +660,253 @@ test('task_251：不同 attempt 的 reviewer 仍独立 —— 修复轮不跨业
   expect(state.attempts[0]?.review?.effectiveDecision).toBe('rework');
   expect(state.attempts[1]?.review?.effectiveDecision).toBe('pass');
 });
+
+/**
+ * task_1798827839442_4：真实用量透传 —— 固定夹具（CLI 自报的 token 读数 + 实跑模型）。
+ *
+ * why 固定夹具：真实读数必须逐字相等，不能用「大于 0」糊过去。
+ */
+const REAL_USAGE = { input: 120, output: 30, total: 150 } as const;
+const REAL_MODEL = 'real-model-minimax-m2';
+
+/** 实现者阶段的直调入参（绕开 loop，直接打 agent 的 run 面）。 */
+function implementInput(site: { cwd: string; branch: string; baseCommit: string }): EvalOptimizeImplementInput {
+  return {
+    signal: new AbortController().signal,
+    remainingMs: 60_000,
+    remainingOutputEvents: null,
+    remainingCostUnits: null,
+    loopId: 'loop_usage',
+    taskId: 'task_usage',
+    attempt: 1,
+    implementerId: 'worker',
+    prompt: '修复文件',
+    sessionId: null,
+    workerContext: null,
+    workspace: { cwd: site.cwd, branch: site.branch, baseCommit: site.baseCommit },
+    previousReview: null,
+  };
+}
+
+/** 复核阶段的直调入参。 */
+function reviewInput(site: { cwd: string; branch: string; baseCommit: string }): EvalOptimizeReviewInput {
+  return {
+    signal: new AbortController().signal,
+    remainingMs: 60_000,
+    remainingOutputEvents: null,
+    remainingCostUnits: null,
+    loopId: 'loop_usage',
+    taskId: 'task_usage',
+    attempt: 1,
+    implementerId: 'worker',
+    reviewerId: 'reviewer',
+    originalPrompt: '修复文件',
+    implementation: { summary: '首轮自称完成', usage: { outputEvents: 1 }, claimedCompleted: true, sessionId: null },
+    verification: [],
+    verificationPassed: true,
+    diff: {
+      baseCommit: site.baseCommit, headCommit: 'b'.repeat(40), patch: 'diff', truncated: false,
+      changes: { files: [], untracked: [] },
+    },
+    workspace: { cwd: site.cwd, branch: site.branch, baseCommit: site.baseCommit },
+    previousAttempts: [],
+  };
+}
+
+test('task_1798827839442_4：实现者与复核者的真实 token / 实跑模型进入 usage，outputEvents 口径不变', async () => {
+  const workspace = site();
+  const agent = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn: (prompt: string): AsyncIterable<TransportEvent> => (async function *(): AsyncGenerator<TransportEvent> {
+        if (prompt.includes('你是独立复核者')) {
+          yield {
+            type: 'message',
+            text: JSON.stringify({ decision: 'pass', summary: '证据通过', differences: [] }),
+            usage: { ...REAL_USAGE },
+            model: REAL_MODEL,
+          };
+          yield { type: 'done', exitCode: 0, text: null, sessionId: null, usage: { ...REAL_USAGE }, model: REAL_MODEL };
+          return;
+        }
+        fs.writeFileSync(path.join(workspace.cwd, 'result.txt'), 'fixed\n');
+        yield { type: 'message', text: '首轮自称完成', usage: { ...REAL_USAGE }, model: REAL_MODEL };
+        yield { type: 'done', exitCode: 0, text: null, sessionId: null, usage: { ...REAL_USAGE }, model: REAL_MODEL };
+      })(),
+    }),
+  });
+  const service = createEvalOptimizeLoopService({
+    implementer: agent, reviewer: agent,
+    verifier: createNodeEvalOptimizeVerifier(), diffReader: createNodeEvalOptimizeDiffReader(),
+  });
+  const state = await service.start({
+    taskId: 'task_usage_ok', prompt: '修复文件', implementerId: 'worker', reviewerId: 'reviewer',
+    workspace, verificationCommands: [VERIFY], maxOutputEvents: 10,
+  });
+  expect(state.status).toBe('needs_human');
+  // 三个 token 键 + 实跑模型逐字一致（不四舍五入、不按事件数折算）。
+  expect(state.attempts[0]?.implementation?.usage).toEqual({
+    outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
+  });
+  expect(state.attempts[0]?.review?.usage).toEqual({
+    outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
+  });
+  // outputEvents 仍按原口径（非 done 事件数）：token 进来**没有**改写它。
+  expect(state.attempts[0]?.implementation?.usage.outputEvents).toBe(1);
+  // 预算门口径不变：只按 outputEvents / costUnits 计，token 不进预算门。
+  expect(state.budget.usedOutputEvents).toBe(2);
+  expect(state.budget.usedCostUnits).toBe(0);
+});
+
+test('task_1798827839442_4：复核坏输出的 detail.usage 与修复轮都不丢最后见到的 usage/model', async () => {
+  const workspace = site();
+  let reviewCalls = 0;
+  const agent = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn: (): AsyncIterable<TransportEvent> => (async function *(): AsyncGenerator<TransportEvent> {
+        reviewCalls += 1;
+        const bad = reviewCalls === 1;
+        yield {
+          type: 'message',
+          text: bad ? '我觉得没问题' : JSON.stringify({ decision: 'pass', summary: '证据通过', differences: [] }),
+          usage: { ...REAL_USAGE },
+          model: REAL_MODEL,
+        };
+        yield { type: 'done', exitCode: 0, text: null, sessionId: null, usage: { ...REAL_USAGE }, model: REAL_MODEL };
+      })(),
+    }),
+  });
+
+  // 初次坏输出：结构化坏输出错误**携带着**该轮已见到的 usage/model（抛错路径不许丢）。
+  const failure = await agent.review(reviewInput(workspace)).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(EvalOptimizeRepairableOutputError);
+  expect((failure as EvalOptimizeRepairableOutputError).detail.usage).toEqual({
+    outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
+  });
+
+  // 修复轮（续同一会话、只修格式）：成功那轮的 usage 同样带真实读数。
+  const repaired = await agent.review({
+    ...reviewInput(workspace),
+    repair: { number: 1, error: '纯 JSON 校验失败', output: '我觉得没问题', sessionId: 'sess-review-1' },
+  });
+  expect(repaired.usage).toEqual({
+    outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL,
+  });
+});
+
+test('task_1798827839442_4：error 事件与 done 非零退出都把已见 usage/model 带进失败回执', async () => {
+  const workspace = site();
+  const failing = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn: (): AsyncIterable<TransportEvent> => (async function *(): AsyncGenerator<TransportEvent> {
+        yield { type: 'message', text: '半句输出', usage: { ...REAL_USAGE }, model: REAL_MODEL };
+        yield {
+          type: 'error', code: 'cli_error', message: 'CLI 自报失败',
+          usage: { ...REAL_USAGE }, model: REAL_MODEL,
+        };
+      })(),
+    }),
+  });
+  // error 事件：**先采集再抛错** —— 已见到的读数随失败回执一起走。
+  await expect(failing.run(implementInput(workspace))).rejects.toMatchObject({
+    code: 'cli_error',
+    message: 'CLI 自报失败',
+    usage: { outputEvents: 2, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL },
+  });
+
+  const nonzero = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn: (): AsyncIterable<TransportEvent> => (async function *(): AsyncGenerator<TransportEvent> {
+        yield { type: 'message', text: '半句输出', usage: { ...REAL_USAGE }, model: REAL_MODEL };
+        yield { type: 'done', exitCode: 3, text: null, sessionId: null };
+      })(),
+    }),
+  });
+  // done 非零退出：已见到的读数不被抛错路径丢掉（done 自身没带 usage ⇒ 取最后见到的）。
+  await expect(nonzero.run(implementInput(workspace))).rejects.toMatchObject({
+    code: 'nonzero_exit',
+    usage: { outputEvents: 1, costUnits: 0, inputTokens: 120, outputTokens: 30, totalTokens: 150, model: REAL_MODEL },
+  });
+});
+
+test('task_1798827839442_4：上游没给 usage/model ⇒ 新键全部不存在，token 不被写成 0', async () => {
+  const workspace = site();
+  const agent = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn: (): AsyncIterable<TransportEvent> => (async function *(): AsyncGenerator<TransportEvent> {
+        fs.writeFileSync(path.join(workspace.cwd, 'result.txt'), 'fixed\n');
+        yield { type: 'message', text: '首轮自称完成' };
+        yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+      })(),
+    }),
+  });
+  const result = await agent.run(implementInput(workspace));
+  // 既有回执键集不变（outputEvents + costUnits），新键一个都不存在。
+  expect(Object.keys(result.usage).sort()).toEqual(['costUnits', 'outputEvents']);
+  expect(result.usage).not.toHaveProperty('inputTokens');
+  expect(result.usage).not.toHaveProperty('outputTokens');
+  expect(result.usage).not.toHaveProperty('totalTokens');
+  expect(result.usage).not.toHaveProperty('model');
+  // token 不被写成 0，outputEvents 也不被当成 token 顶替。
+  expect(result.usage.outputEvents).toBe(1);
+  expect(JSON.stringify(result.usage)).not.toContain('Tokens');
+  expect(JSON.stringify(result.usage)).not.toContain('model');
+});
+
+test('task_1798827839442_4：只给 usage 不给 model（或 model 为空串）⇒ model 键不存在，token 键照常在', async () => {
+  const workspace = site();
+  const noModel = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn: (): AsyncIterable<TransportEvent> => (async function *(): AsyncGenerator<TransportEvent> {
+        yield { type: 'message', text: '首轮自称完成', usage: { ...REAL_USAGE } };
+        yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+      })(),
+    }),
+  });
+  const withUsage = await noModel.run(implementInput(workspace));
+  expect(withUsage.usage.inputTokens).toBe(120);
+  expect(withUsage.usage.totalTokens).toBe(150);
+  expect(withUsage.usage).not.toHaveProperty('model');
+
+  const blankModel = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn: (): AsyncIterable<TransportEvent> => (async function *(): AsyncGenerator<TransportEvent> {
+        yield { type: 'message', text: '首轮自称完成', usage: { ...REAL_USAGE }, model: '   ' };
+        yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+      })(),
+    }),
+  });
+  const withBlank = await blankModel.run(implementInput(workspace));
+  // 空串不是模型：键不存在（不写空串、不拿请求模型顶替）。
+  expect(withBlank.usage).not.toHaveProperty('model');
+  expect(withBlank.usage.inputTokens).toBe(120);
+});
+
+test('task_1798827839442_4：多条读数按「最后见到」取（上游最后一条事件上的数最准）', async () => {
+  const workspace = site();
+  const agent = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn: (): AsyncIterable<TransportEvent> => (async function *(): AsyncGenerator<TransportEvent> {
+        yield { type: 'message', text: '中途读数', usage: { input: 10, output: 5, total: 15 }, model: 'model-mid' };
+        yield { type: 'message', text: '收尾读数', usage: { input: 200, output: 50, total: 250 }, model: 'model-final' };
+        yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+      })(),
+    }),
+  });
+  const result = await agent.run(implementInput(workspace));
+  expect(result.usage.inputTokens).toBe(200);
+  expect(result.usage.outputTokens).toBe(50);
+  expect(result.usage.totalTokens).toBe(250);
+  expect(result.usage.model).toBe('model-final');
+});
+
