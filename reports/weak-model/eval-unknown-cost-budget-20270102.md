@@ -15,9 +15,8 @@ stratix/task_1798839132218_28
 
 - **R1** `task_1798834373854_18`：CC 前置探针 60 秒超时，零代码。
 - **R2** `task_1798837217207_24`：照野（GLM）provision 300 秒零产出，零代码。
-- **R3（本单）**：砌墨（本地千问 newapi/qwen4-35b-a3b）从干净基点按定稿 SPEC 一次做完，
-  不再更换执行池、不扩大需求、不续空 worktree。
-- 模型自报：本轮全程 single-pass 完成实现 + 测试 + 变异验证；中途两次测试红均为
+- **R3（本单）**：砌墨从干净基点按定稿 SPEC 一次做完，不再更换执行池、不扩大需求、不续空 worktree。
+- 模型自报：本 worker 运行时模型标识为 **kimi/k3.1-pro**（派单票面写「砌墨（本地千问）」，与运行时标识不一致，按实作如实记录）。本轮 single-pass 完成实现 + 测试 + 变异验证；中途两次测试红均为
   新用例自身接线问题（漏 `instanceId` 导致 `activeDriver` 取不到副驾；merge_confirmation
   点本就不接受 continue），修正的是**测试用例**，源码语义未为此放宽或改动。
 
@@ -81,9 +80,9 @@ stratix/task_1798839132218_28
 - 变异 2（去掉 charge/assertBudget/reconcile 三处硬门检查）：3 条钉子红
   （impl-unknown+max / review-unknown+max / 重启对账），测试红非编译红。
 - 两次变异后均恢复原文件并 `diff -q` 校验一致。
-- 两文件 Jest：FULL_SUITE_PLACEHOLDER
+- 两文件 Jest：**2/2 套件、56/56 测试通过，0 失败**（约 9.9s，退出码 0）。
 - typecheck / typecheck:tests：EXIT=0 / EXIT=0。
-- 全量 Jest 套件：FULL_SUITE_RESULT
+- 全量 Jest 套件：**959 套件通过 + 1 跳过（960 总数）；13,512 测试通过 + 17 跳过（13,529 总数）；0 失败**；827.917s，退出码 0。
 
 ## 偏差与遗留
 
