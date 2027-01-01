@@ -14,10 +14,15 @@
  *      的真实字段传递（窗口内零 spawn、到期只放一路、done 恢复、再次耗尽有界）。
  */
 
+import { taskFailureCode } from '@stratix-rts/task-engine';
 import { resetBus } from '../../core/bus';
 import { unknownCompetence, type CapabilityRecord } from '../../core/capability/types';
 import { defaultPolicy } from '../../core/dispatch-policy/defaults';
-import { createSessionManager, type SessionEvent } from '../../core/session';
+import {
+  createSessionManager,
+  SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL,
+  type SessionEvent,
+} from '../../core/session';
 import { createStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type {
@@ -32,7 +37,7 @@ import {
   RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS,
   resolveQuotaRecovery,
 } from '../services/cli-transport/rate-limit-breaker';
-import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
+import type { SpawnOptions, TransportErrorCode, TransportEvent } from '../services/cli-transport/transport';
 import { RATE_LIMIT_EVIDENCE_MAX_CHARS } from '../services/cli-transport/transport';
 import {
   createRateLimitBreaker,
@@ -469,13 +474,15 @@ interface Harness {
   /** 真实 transport 的 spawn 次数（熔断快速失败**不**计入 —— 那是关键断言点）。 */
   readonly calls: SpawnRecord[];
   /**
-   * transport 实际产出的事件（@since task_260 新增的**增量**采集口）。
+   * 注入 transport 实际产出的原始事件（@since task_260 新增的**增量**采集口）。
    *
    * why 需要：任务失败原因（`output`）只有人话，**不带**限流分类；
-   *   要断言「快速失败那条 error 带 quota_exhausted 语义」就得看事件本身。
+   *   真实 transport 带回的 quota_exhausted 语义要看事件本身。
    *   纯增量：既有用例不读它，行为逐字不变。
    */
   readonly events: TransportEvent[];
+  /** task-service 实际消费的终态错误码（含熔断 fastFail，区别于上面的原始探针事件）。 */
+  readonly transportErrors: { kind: AgentKind; code: TransportErrorCode }[];
   readonly settled: TaskPersistRecord[];
   /**
    * 会话事件信封（@since task_268）—— session.log 的留证要能被断言。
@@ -675,6 +682,7 @@ function makeHarness(
     },
   });
   const settled: TaskPersistRecord[] = [];
+  const transportErrors: { kind: AgentKind; code: TransportErrorCode }[] = [];
   // 会话域夹具（@since task_268）：事件信封截下来（不碰 SQLite）。
   const sessionEvents: SessionEvent[] = [];
   const sessions = createSessionManager({
@@ -692,6 +700,7 @@ function makeHarness(
     taskManager: manager,
     persistTask: () => { /* 落库不观测 */ },
     onTaskSettled: (record) => settled.push(record),
+    onTransportError: (kind, code) => transportErrors.push({ kind, code }),
     // 普通限流上限故意压到 8s：配额冷却若被它截断 ⇒ 测试立刻红。
     rateLimitBreaker: { now, baseCooldownMs: 1_000, maxCooldownMs: 8_000, ...breakerOptions },
     ...(extras.withSessions === false ? {} : { sessions }),
@@ -709,6 +718,7 @@ function makeHarness(
     store,
     calls,
     events,
+    transportErrors,
     settled,
     sessionEvents,
     assign: (prompt, characterId = 'ch-1') => {
@@ -2418,6 +2428,72 @@ describe('派单前置探针：冷却到期但通道不可用 ⇒ 先探再派�
       expect(fastFails[fastFails.length - 1].payload.detail).toContain('probe_failed:');
       // 「没开工」由 realTaskCalls===1（全场只有首单那一路业务进程）证明；
       // step 载荷不带 taskId（session 域口径），首单的「执行开始」理应存在，不在此断言。
+    } finally {
+      harness.stop();
+      jest.useRealTimers();
+    }
+  });
+
+  test('真实历史重放：前置探针墙钟 timeout 不得继承旧配额失败，仍顺延且零业务 spawn', async () => {
+    const timeoutMessage = '墙钟超时，已终止进程（合同 timeout-ms=60000，实际存活 60061ms）';
+    const { harness, logs, driveHeartbeats } = setupUnavailable([
+      scripted(quotaError()),
+      failScript,
+      failScript,
+      failScript,
+      failScript,
+      scripted({ type: 'error', code: 'timeout', message: timeoutMessage }),
+    ]);
+    try {
+      const first = harness.assign('真实历史：先撞配额');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(harness.statusOf(first.id)?.status).toBe('failed');
+
+      await driveHeartbeats(4);
+      const before = harness.service.rateLimitSnapshot().channels[0].view;
+      expect(before.observation).toBe('unavailable');
+      expect(before.heartbeatFailures).toBe(4);
+      const rateLimitEvidenceBefore = harness.sessionEvents.filter(
+        (event) => event.type === 'step' && event.payload.label === SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL
+      ).length;
+
+      const timedOut = harness.assign('真实历史：探针墙钟超时');
+      await jest.advanceTimersByTimeAsync(0);
+
+      const status = harness.statusOf(timedOut.id);
+      expect(status?.status).toBe('failed');
+      expect(status?.output).toContain(`probe_failed:timeout: ${timeoutMessage}`);
+      expect(harness.sessionEvents.filter(
+        (event) => event.type === 'step' && event.payload.label === SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL
+      ).slice(rateLimitEvidenceBefore)).toEqual([]);
+      expect(harness.transportErrors.at(-1)).toEqual({ kind: 'claude-code', code: 'timeout' });
+      expect(status?.output).not.toContain('CLI 触发上游限流');
+      expect(taskFailureCode({ status: 'failed', output: status?.output ?? '' })).toBe('timeout');
+      expect(realTaskCalls(harness.calls)).toHaveLength(1);
+      expect(harness.calls[5]).toMatchObject({
+        prompt: RATE_LIMIT_HEARTBEAT_PROMPT,
+        options: { timeoutMs: RATE_LIMIT_PROBE_DEFAULT_TIMEOUT_MS },
+      });
+      expect(logs.some((line) =>
+        line.includes('派单前置探针失败') &&
+        line.includes('死因=probe_failed:timeout:') &&
+        line.includes('顺延=960000ms') &&
+        line.includes(`任务=${timedOut.id}`)
+      )).toBe(true);
+      expect(logs.some((line) =>
+        line.includes('前置探针证据结算') &&
+        line.includes('结果=failed') &&
+        line.includes('生效=是') &&
+        line.includes(`任务=${timedOut.id}`)
+      )).toBe(true);
+      const after = harness.service.rateLimitSnapshot().channels[0].view;
+      expect(after.heartbeatFailures).toBe(5);
+      expect(after.cooldownUntil).toBe(before.cooldownUntil);
+      const steps = harness.sessionEvents.filter((event) => event.type === 'step');
+      const fastFail = steps.filter(
+        (event) => event.payload.label === '未拉起进程（熔断快速失败）'
+      ).at(-1);
+      expect(fastFail?.payload.detail).toContain(`probe_failed:timeout: ${timeoutMessage}`);
     } finally {
       harness.stop();
       jest.useRealTimers();
