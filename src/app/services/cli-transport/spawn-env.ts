@@ -43,6 +43,7 @@
 import { mergeNodeOptions } from './heap-budget';
 import {
   preflightMiseTrackedConfigs,
+  resolveMiseSandboxCacheDir,
   resolveMiseSandboxStateDir,
   type MiseSandboxFacts,
 } from './mise-tracked-configs';
@@ -382,16 +383,17 @@ export interface MiseSandboxRemediationOptions {
   readonly sandbox?: MiseSandboxFacts | undefined;
   /** 可写的备选状态目录候选（按优先级；要求候选落在沙箱可写洞内）。 */
   readonly fallbackDirs?: readonly string[] | undefined;
+  /** 可写的备选缓存目录候选（与状态目录分列，互不混用）。 */
+  readonly cacheFallbackDirs?: readonly string[] | undefined;
 }
 
 /**
- * 按**沙箱事实**再判一次 mise 状态目录（只读根沙箱下的重定向）。
+ * 按**沙箱事实**再判一次 mise 状态与缓存目录（只读根沙箱下的重定向）。
  *
  * 口径：
  *   - 不需要重定向 ⇒ 组装结果**逐字不变**（env 不变；只可能多一行提醒告警）；
- *   - 需要重定向 ⇒ 注入 `MISE_STATE_DIR=<沙箱可写落点>`（**第 0 级**：赢过调用方
- *     逐次显式 env 与 STRATIX_CLI_ENV —— 否则「用户显式配了一个只读的 MISE_STATE_DIR」
- *     会把 EROFS 原样带回来）。
+ *   - 需要重定向 ⇒ 分别注入 `MISE_STATE_DIR` / `MISE_CACHE_DIR=<沙箱可写落点>`（**第 0 级**：
+ *     赢过调用方逐次显式 env 与 STRATIX_CLI_ENV —— 否则显式配置的只读目录会把 EROFS 带回来）。
  *
  * why 放在这一层（而不是 runtime.ts 里直接拼 env）：runtime.ts → spawn-env.ts →
  *   mise-tracked-configs.ts 是**六通道共用**的既有链 ⇒ 六通道同一边界，
@@ -407,14 +409,31 @@ export function applyMiseSandboxRemediation(
     ...(options.sandbox !== undefined ? { sandbox: options.sandbox } : {}),
     ...(options.fallbackDirs !== undefined ? { fallbackDirs: options.fallbackDirs } : {}),
   });
-  if (!resolution.relocated) {
-    return resolution.reason === ''
+  const withState = resolution.relocated
+    ? {
+        ...assembly,
+        env: { ...assembly.env, ...resolution.env },
+        warnings: [...assembly.warnings, resolution.reason],
+      }
+    : resolution.reason === ''
       ? assembly
       : { ...assembly, warnings: [...assembly.warnings, resolution.reason] };
+  const cacheResolution = resolveMiseSandboxCacheDir({
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    ...(options.sandbox !== undefined ? { sandbox: options.sandbox } : {}),
+    ...(options.cacheFallbackDirs !== undefined
+      ? { fallbackDirs: options.cacheFallbackDirs }
+      : {}),
+  });
+  if (!cacheResolution.relocated) {
+    return cacheResolution.reason === ''
+      ? withState
+      : { ...withState, warnings: [...withState.warnings, cacheResolution.reason] };
   }
   return {
-    ...assembly,
-    env: { ...assembly.env, ...resolution.env },
-    warnings: [...assembly.warnings, resolution.reason],
+    ...withState,
+    env: { ...withState.env, ...cacheResolution.env },
+    warnings: [...withState.warnings, cacheResolution.reason],
   };
 }

@@ -1,5 +1,6 @@
 /**
- * 文件职责：**mise tracked-configs 目录**的可写性预检 + 免跟踪注入（@since task_1797267467672_83）。
+ * 文件职责：**mise tracked-configs 目录**的可写性预检 + 免跟踪注入，以及只读根沙箱里的
+ * state / cache 目录重定向（@since task_1797267467672_83）。
  *
  * ============ 背景（真机事故链）============
  * 2026-12-14 22:58，task_1797257811653_48（dsh 通道）：三道门禁全绿、wipCommit 已落，
@@ -459,6 +460,111 @@ export function resolveMiseSandboxStateDir(
       `mise 状态目录 ${stateDir} 不在本轮沙箱的可写洞内，且没有落在可写洞内的备选状态目录` +
       ' ⇒ 沙箱内 mise 建 tracked-configs 软链时仍可能报 Read-only file system (os error 30)',
   };
+}
+
+// ============================================================================
+// 沙箱感知的 cache 目录重定向（@since task_1798798029821_10）
+// ============================================================================
+
+/** mise 官方环境变量：缓存目录（bin_paths 等执行期缓存落在这里）。 */
+export const MISE_CACHE_DIR_ENV_VAR = 'MISE_CACHE_DIR';
+
+/** 默认缓存目录（相对 HOME）。 */
+export const MISE_DEFAULT_CACHE_DIR_NAME = path.join('.cache', 'mise');
+
+/** 任务级隔离缓存目录名。 */
+export const MISE_TASK_CACHE_DIR_NAME = 'mise-cache';
+
+/** 没有任务数据目录时的 tmp 兜底缓存目录名。 */
+export const MISE_HOST_CACHE_DIR_NAME = 'stratix-mise-cache';
+
+export interface MiseCacheDirInput {
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly homeDir?: string | undefined;
+}
+
+/**
+ * 解析 mise 缓存目录（官方优先级）：
+ *   ① `MISE_CACHE_DIR` → ② `XDG_CACHE_HOME`/mise → ③ `~/.cache/mise`。
+ */
+export function resolveMiseCacheDir(input: MiseCacheDirInput = {}): string {
+  const env = input.env ?? {};
+  const home = input.homeDir ?? os.homedir();
+  const explicit = env[MISE_CACHE_DIR_ENV_VAR];
+  if (typeof explicit === 'string' && explicit.trim().length > 0) {
+    return path.resolve(explicit.trim());
+  }
+  const xdg = env.XDG_CACHE_HOME;
+  if (typeof xdg === 'string' && xdg.trim().length > 0) {
+    return path.join(xdg.trim(), 'mise');
+  }
+  return path.join(home, MISE_DEFAULT_CACHE_DIR_NAME);
+}
+
+export interface MiseSandboxCacheDirResolution {
+  readonly relocated: boolean;
+  readonly cacheDir: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly reason: string;
+}
+
+export interface MiseSandboxCacheDirInput extends MiseCacheDirInput {
+  readonly sandbox?: MiseSandboxFacts | undefined;
+  readonly fallbackDirs?: readonly string[] | undefined;
+}
+
+/**
+ * 按本轮沙箱事实解析 cache 落点；只有只读根且原目录在 rw 洞外时才重定向。
+ * 候选必须自身落在 rw 洞内，且在宿主侧确实可建、可写；不据此新开 rw 洞。
+ */
+export function resolveMiseSandboxCacheDir(
+  input: MiseSandboxCacheDirInput = {}
+): MiseSandboxCacheDirResolution {
+  const cacheDir = resolveMiseCacheDir(input);
+  const sandbox = input.sandbox;
+  if (sandbox === undefined || !sandbox.roRoot) {
+    return { relocated: false, cacheDir, env: {}, reason: '' };
+  }
+  if (isInsideWritableDir(sandbox.writableDirs, cacheDir)) {
+    return { relocated: false, cacheDir, env: {}, reason: '' };
+  }
+  for (const candidate of input.fallbackDirs ?? []) {
+    if (!isInsideWritableDir(sandbox.writableDirs, candidate)) continue;
+    const dir = ensureDirectory(candidate);
+    if (dir === null || !isWritableDirectory(dir)) continue;
+    return {
+      relocated: true,
+      cacheDir: dir,
+      env: { [MISE_CACHE_DIR_ENV_VAR]: dir },
+      reason:
+        `mise 缓存目录 ${cacheDir} 不在本轮沙箱的可写洞内` +
+        '（只读根 --ro-bind / / ⇒ 沙箱内不可写，宿主可写不代表沙箱可写）' +
+        ` → 已把 MISE_CACHE_DIR 指向 ${dir}（落在沙箱可写洞内），执行期缓存落到可写处`,
+    };
+  }
+  return {
+    relocated: false,
+    cacheDir,
+    env: {},
+    reason:
+      `mise 缓存目录 ${cacheDir} 不在本轮沙箱的可写洞内，且没有落在可写洞内的备选缓存目录` +
+      ' ⇒ 沙箱内 mise 写 bin_paths 等缓存时仍可能报 Read-only file system (os error 30)',
+  };
+}
+
+/**
+ * 备选缓存目录候选：任务数据目录下的隔离缓存 → 宿主 tmp 兜底。
+ */
+export function resolveMiseCacheFallbackDirs(
+  executionEnvironment?: { readonly dataDir?: string | undefined } | undefined
+): readonly string[] {
+  const dirs: string[] = [];
+  const dataDir = executionEnvironment?.dataDir;
+  if (typeof dataDir === 'string' && dataDir.length > 0) {
+    dirs.push(path.join(dataDir, MISE_TASK_CACHE_DIR_NAME));
+  }
+  dirs.push(path.join(resolveTmpDir(), MISE_HOST_CACHE_DIR_NAME));
+  return dirs;
 }
 
 /**
