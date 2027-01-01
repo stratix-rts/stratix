@@ -37,7 +37,7 @@
  *     之后的每一段静默」，判据 = 同一套三信号。它**不专门管受理段**（本轮首次武装计时
  *     从 spawn 调用起算，语义与 mrt 重叠但窗口更短、且解封时刻不同 —— 见下）；
  *   - 本模块（provision-timeout）：**受理段**窗口（缺省 120s，短于 mrt 的 180s），
- *     解封时刻 = **首个非 accepted 事件**（= 执行体开始说话了，provision 阶段结束）；
+ *     首个非 accepted 事件或任一拍产出证据命中即永久解封；后续静默交回运行期护栏；
  *   - m19（probe-dispatch + disposition）：**分钟级**空闲兜底（10 分钟零事件判死 + 自动落
  *     failed），只看传输流、不接探针 —— 它是最后兜底，不是判活依据。
  *   判死口径同源（前缀 `空闲超时：` ⇒ 引擎 idle_timeout 分类码 ⇒ 既有改道链承接）。
@@ -224,8 +224,8 @@ export function wrapProvisionTimeoutTransport<T extends TaskTransportPort>(
           : null;
       /** 回执到过了吗（`null` 既可能是「本轮确定没有独占会话」，也可能是「还没知道」——两者要分得开）。 */
       let launchSessionIdReported = false;
-      /** 见过非 accepted 事件 —— provision 段结束的信号（= 执行体开始说话了）。 */
-      let sawOutputEvent = false;
+      /** 首个非 accepted 事件或任一拍产出证据命中后，本轮永久解除 provision 计时。 */
+      let provisionReleased = false;
       /** 截止时刻到点（= 本轮被本护栏判成「受理段挂起」）。 */
       let timedOut = false;
       /** 证据读不到（探针坏了）—— 记一笔，别把「读不到」说成「零产出」。 */
@@ -236,17 +236,23 @@ export function wrapProvisionTimeoutTransport<T extends TaskTransportPort>(
       /** 截止计时器（armed 后每 windowMs 判一次「有没有产出」）。 */
       let deadlineTimer: ReturnType<typeof setInterval> | undefined;
 
+      /** 首次确认真实产出即永久解封；后续静默交回运行期超时护栏。 */
+      const releaseProvision = (): void => {
+        provisionReleased = true;
+        if (deadlineTimer !== undefined) {
+          clearInterval(deadlineTimer);
+          deadlineTimer = undefined;
+        }
+      };
+
       /**
        * 截止时刻的裁决：**三信号皆零才判挂起**。
        *
-       * why 每拍都重判而不是一次判死：产出是**可恢复**的（worker 改一行文件就有信号了），
-       *   一次判死会把「慢」误判成「死」；重判的语义 = 「连续 windowMs 零产出」。
+       * 解封前每拍都读当前证据；任一拍确认真实产出就永久停表。
+       * 证据不可读只顺延当前拍，不等于产出，也不解除后续裁决。
        */
       const onDeadline = (): void => {
-        if (sawOutputEvent) {
-          sawOutputEvent = false;
-          return;
-        }
+        if (provisionReleased) return;
         // 本拍的读数（读不到就是读不到，不留上一拍的旧账）。
         evidenceUnreadable = false;
         const evidence = readProductionEvidence({
@@ -266,7 +272,10 @@ export function wrapProvisionTimeoutTransport<T extends TaskTransportPort>(
           evidenceUnreadable = true;
           return;
         }
-        if (evidence.produced) return;
+        if (evidence.produced) {
+          releaseProvision();
+          return;
+        }
         timedOut = true;
         // 判死一次就够了 ⇒ 停表（否则 abort 之后的每一拍都重复记同一条超时日志）。
         if (deadlineTimer !== undefined) {
@@ -300,7 +309,7 @@ export function wrapProvisionTimeoutTransport<T extends TaskTransportPort>(
             }
           },
         })) {
-          if (event.type !== 'accepted') sawOutputEvent = true;
+          if (event.type !== 'accepted') releaseProvision();
           if (typeof event.seq === 'number') lastSeq = event.seq;
           if (timedOut && (event.type === 'error' || event.type === 'done')) {
             // 到点之后这一轮的终局事件（abort 造成的 error / 退出码 143 的 done）**不上送** ——
