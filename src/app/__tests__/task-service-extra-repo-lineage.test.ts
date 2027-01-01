@@ -575,6 +575,10 @@ function makeRestoredHarness(options: {
   /** 信封的改动面（缺省 = mission_38 的纯报告交付 ⇒ 读面豁免重评会试图自动关单）。 */
   readonly changes?: readonly string[];
   readonly additionalTaskIds?: readonly string[];
+  readonly omitDefaultTask?: boolean;
+  readonly onRecoveredFacts?: (
+    facts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null,
+  ) => void;
 }) {
   resetBus();
   const store = createStore();
@@ -593,7 +597,7 @@ function makeRestoredHarness(options: {
       }],
       createdAt: 1,
     }],
-    tasks: [{
+    tasks: options.omitDefaultTask ? [] : [{
       id: 'task-restored-1',
       characterId: CHARACTER.id,
       prompt: '交付一份报告（附加仓里有代码改动）',
@@ -644,6 +648,7 @@ function makeRestoredHarness(options: {
     deliveryLineageProbe: () => 'off-master',
     extraRepoDeliveryLineageProbe: extraProbe.probe,
     ...(options.facts ? { extraRepoDeliveryFacts: () => options.facts ?? null } : {}),
+    ...(options.onRecoveredFacts ? { onExtraRepoDeliveryFactsRecovered: options.onRecoveredFacts } : {}),
   };
   const service = createTaskService(deps);
   const stop = service.start();
@@ -824,21 +829,24 @@ describe('附加仓交付血统 · 重启后持久恢复（registry 的 delivery
 });
 
 
-describe('附加仓交付血统 · registry 有界扫描与目标早停', () => {
+describe('附加仓交付血统 · registry 有界扫描与完整校验', () => {
   interface RegistryReadMetrics {
     readonly bytesRead: () => number;
     readonly jsonParseSizes: readonly number[];
+    readonly recoveredFacts: () => ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined;
   }
 
   async function withRegistry(
     raw: string | null,
     additionalTaskIds: readonly string[],
     run: (harness: ReturnType<typeof makeRestoredHarness>, metrics: RegistryReadMetrics) => Promise<void>,
+    options: { readonly emptyRoster?: boolean } = {},
   ): Promise<void> {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'registry-scan-'));
     const previousDataDir = process.env.STRATIX_DATA_DIR;
     process.env.STRATIX_DATA_DIR = dataDir;
     let bytesRead = 0;
+    let recoveredFacts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined;
     let notifyReadDone: () => void = () => undefined;
     const readDone = new Promise<void>((resolve) => { notifyReadDone = resolve; });
     const jsonParseSizes: number[] = [];
@@ -885,11 +893,19 @@ describe('附加仓交付血统 · registry 有界扫描与目标早停', () => 
       await fs.mkdir(path.join(dataDir, 'task-workspaces'), { recursive: true });
       await fs.writeFile(path.join(dataDir, 'task-workspaces', 'registry.json'), raw, 'utf8');
     }
-    const h = makeRestoredHarness({ additionalTaskIds });
+    const h = makeRestoredHarness({
+      additionalTaskIds,
+      omitDefaultTask: options.emptyRoster,
+      onRecoveredFacts: (facts) => { recoveredFacts = facts; },
+    });
     try {
       await readDone;
       await flush();
-      await run(h, { bytesRead: () => bytesRead, jsonParseSizes });
+      await run(h, {
+        bytesRead: () => bytesRead,
+        jsonParseSizes,
+        recoveredFacts: () => recoveredFacts,
+      });
     } finally {
       h.stop();
       parseSpy.mockRestore();
@@ -927,12 +943,12 @@ describe('附加仓交付血统 · registry 有界扫描与目标早停', () => 
     });
   });
 
-  it('名册目标全部读到后早停，后续大块内容不读', async () => {
+  it('目标读完后仍校验到文件尾，保留分块读取但不提前返回', async () => {
     const target = JSON.stringify({ taskId: 'task-restored-1', deliveryAudit: { extraRwChanges: [worldDelivery()] } });
     const raw = `{"tasks":[${target},{"taskId":"outside","payload":"${'x'.repeat(700_000)}"}]}`;
     await withRegistry(raw, [], async (h, metrics) => {
       expect(h.missionManager.completeMission(MISSION_ID)).toBeNull();
-      expect(metrics.bytesRead()).toBeLessThan(Buffer.byteLength(raw));
+      expect(metrics.bytesRead()).toBe(Buffer.byteLength(raw));
       expect(h.extraProbe.calls).toEqual([{ repo: WORLD_REPO, commit: WORLD_DELIVERED }]);
     });
   });
@@ -988,4 +1004,307 @@ describe('附加仓交付血统 · registry 有界扫描与目标早停', () => 
       expect(h.extraProbe.calls).toEqual([]);
     });
   });
+
+
+describe('附加仓交付血统 · registry 确定性差分（真实恢复读口）', () => {
+  interface RegistryReferenceEntry {
+    readonly taskId: string;
+    readonly deliveryAudit?: { readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[] };
+  }
+
+  function referenceFacts(
+    raw: string,
+    additionalTaskIds: readonly string[] = [],
+    emptyRoster = false,
+  ): ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null {
+    try {
+      const registry = JSON.parse(raw) as { readonly tasks?: unknown };
+      const tasks = Array.isArray(registry.tasks) ? registry.tasks : [];
+      const entries = tasks.flatMap((item): RegistryReferenceEntry[] => {
+        if (!item || typeof item !== 'object') return [];
+        const entry = item as {
+          readonly taskId?: unknown;
+          readonly deliveryAudit?: { readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[] };
+        };
+        return typeof entry.taskId === 'string'
+          ? [{ taskId: entry.taskId, deliveryAudit: entry.deliveryAudit }]
+          : [];
+      });
+      const roster = new Map<string, string>();
+      if (!emptyRoster) roster.set('task-restored-1', MISSION_ID);
+      for (const taskId of additionalTaskIds) roster.set(taskId, MISSION_ID);
+      return assembleExtraRepoDeliveryFacts(entries, roster);
+    } catch {
+      return null;
+    }
+  }
+
+  function serializeFacts(
+    facts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null | undefined,
+  ): string {
+    return JSON.stringify(facts === undefined ? '<恢复读口未回报>' : facts === null ? null : [...facts]);
+  }
+
+  async function expectReferenceMatch(raw: string, additionalTaskIds: readonly string[] = []): Promise<void> {
+    const expected = referenceFacts(raw, additionalTaskIds);
+    await withRegistry(raw, additionalTaskIds, async (_h, metrics) => {
+      expect(serializeFacts(metrics.recoveredFacts())).toBe(serializeFacts(expected));
+    });
+  }
+
+  const deliveredAgain = {
+    ...worldDelivery(),
+    headCommitTo: '1f9eac3bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    committedPaths: ['src/second.ts'],
+  };
+  const invalid = { ...worldDelivery(), known: false };
+  const target = (change: TaskDeliveryExtraRwChange = worldDelivery()): string => JSON.stringify({
+    taskId: 'task-restored-1',
+    deliveryAudit: { extraRwChanges: [change] },
+  });
+  const validRaw = `{"tasks":[${target()}]}`;
+
+  it.each([
+    {
+      name: '重复 taskId：有效 → 有效，后一个有效 deliveries 覆盖',
+      raw: `{"tasks":[${target()},${target(deliveredAgain)}]}`,
+    },
+    {
+      name: '重复 taskId：无效 → 有效，不得被首个条目触发早停',
+      raw: `{"tasks":[${target(invalid)},${target(deliveredAgain)}]}`,
+    },
+    {
+      name: '重复 taskId：有效 → 无效，保留前一个有效 deliveries',
+      raw: `{"tasks":[${target()},${target(invalid)}]}`,
+    },
+    {
+      name: 'registry taskId 首尾空白先 trim 再查名册',
+      raw: `{"tasks":[${JSON.stringify({ taskId: ' \ttask-restored-1\n ', deliveryAudit: { extraRwChanges: [worldDelivery()] } })}]}`,
+    },
+    {
+      name: '重复 deliveryAudit：后一个空对象覆盖前一个 extraRwChanges',
+      raw: `{"tasks":[{"taskId":"task-restored-1","deliveryAudit":${JSON.stringify({ extraRwChanges: [worldDelivery()] })},"deliveryAudit":{}}]}`,
+    },
+    {
+      name: '重复根 tasks：后一个键决定最终任务数组',
+      raw: `{"tasks":[${target()}],"tasks":[]}`,
+    },
+    {
+      name: 'extraRwChanges 在 taskId 前：与旧 JSON.parse 顺序无关语义一致',
+      raw: `{"tasks":[{"deliveryAudit":${JSON.stringify({ extraRwChanges: [worldDelivery()] })},"taskId":"task-restored-1"}]}`,
+    },
+    {
+      name: '重复 taskId 后置为目标：前置 extraRwChanges 仍需保留',
+      raw: `{"tasks":[{"taskId":"outside","deliveryAudit":${JSON.stringify({ extraRwChanges: [worldDelivery()] })},"taskId":"task-restored-1"}]}`,
+    },
+    {
+      name: '目标之后 JSON 损坏：不得返回已扫描的半截事实',
+      raw: `{"tasks":[${target()}],"broken":`,
+    },
+    {
+      name: '缺失 tasks：空恢复表',
+      raw: '{"other":[]}',
+    },
+    {
+      name: '非数组 tasks：空恢复表',
+      raw: '{"tasks":{}}',
+    },
+    {
+      name: '缺失目标任务：空恢复表',
+      raw: '{"tasks":[{"taskId":"outside"}]}',
+    },
+    {
+      name: '合法目标：参考与新读口相同的控制案例',
+      raw: validRaw,
+    },
+    {
+      name: '名册外任务的 null 差量也保持旧 no-throw 降级',
+      raw: '{"tasks":[{"taskId":"outside","deliveryAudit":{"extraRwChanges":[null]}}]}',
+    },
+  ])('$name', async ({ raw }) => {
+    await expectReferenceMatch(raw);
+  });
+
+  it('空名册目标仍读完并返回空恢复表', async () => {
+    const expected = referenceFacts(validRaw, [], true);
+    await withRegistry(validRaw, [], async (_h, metrics) => {
+      expect(serializeFacts(metrics.recoveredFacts())).toBe(serializeFacts(expected));
+    }, { emptyRoster: true });
+  });
+
+  const DIFFERENTIAL_SEED = 0x51a7e123;
+  const DIFFERENTIAL_CASE_COUNT = 480;
+
+  interface DifferentialCase {
+    readonly raw: string;
+    readonly additionalTaskIds: readonly string[];
+    readonly emptyRoster: boolean;
+  }
+
+  function randomSource(seed: number): () => number {
+    let state = seed >>> 0;
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let value = state;
+      value = Math.imul(value ^ (value >>> 15), value | 1);
+      value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+      return ((value ^ (value >>> 14)) >>> 0) / 0x1_0000_0000;
+    };
+  }
+
+  function escapedKey(key: string, random: () => number): string {
+    if (random() < 0.55) return JSON.stringify(key);
+    const index = Math.floor(random() * key.length);
+    const escape = `\\u${key.charCodeAt(index).toString(16).padStart(4, '0')}`;
+    return `"${key.slice(0, index)}${escape}${key.slice(index + 1)}"`;
+  }
+
+  function fillerRaw(random: () => number): string {
+    const values = [
+      JSON.stringify({
+        text: '雪 😀 引号 " 反斜杠 \\ 换行\n',
+        nested: [true, null, -12.5e3, { tasks: 'nested-not-root', deliveryAudit: [] }],
+      }),
+      JSON.stringify(['跨层', { extraRwChanges: 'nested-not-task' }, 0.125, false]),
+      JSON.stringify(null),
+      JSON.stringify(-0.000125e10),
+    ];
+    return values[Math.floor(random() * values.length)]!;
+  }
+
+  function changeRaw(caseIndex: number, entryIndex: number, random: () => number): string {
+    if (random() < 0.04) return 'null';
+    const headCommitTo = (caseIndex * 16 + entryIndex + 1).toString(16).padStart(40, '0');
+    const change: Record<string, unknown> = {
+      ...worldDelivery(),
+      repo: random() < 0.25 ? '/tmp/雪😀/"\\repo' : WORLD_REPO,
+      headCommitTo,
+      committedPaths: random() < 0.3 ? ['src/雪😀".ts', 'src/line\nbreak.ts'] : [`src/${caseIndex}-${entryIndex}.ts`],
+      filler: '可忽略字段',
+    };
+    const invalidKind = Math.floor(random() * 8);
+    if (invalidKind === 0) change.known = false;
+    else if (invalidKind === 1) change.attributable = false;
+    else if (invalidKind === 2) change.headCommitFrom = headCommitTo;
+    else if (invalidKind === 3) change.headCommitTo = 'not-a-commit';
+    else if (invalidKind === 4) delete change.headCommitFrom;
+    return JSON.stringify(change);
+  }
+
+  function extraChangesRaw(caseIndex: number, random: () => number): string {
+    const nonArray = random();
+    if (nonArray < 0.05) return 'null';
+    if (nonArray < 0.09) return '{}';
+    if (nonArray < 0.12) return '"not-an-array"';
+    const count = Math.floor(random() * 4);
+    return `[${Array.from({ length: count }, (_, index) => changeRaw(caseIndex, index, random)).join(',')}]`;
+  }
+
+  function auditRaw(caseIndex: number, random: () => number): string {
+    if (random() < 0.08) return random() < 0.5 ? 'null' : '[]';
+    const properties = [`${escapedKey('extraRwChanges', random)}:${extraChangesRaw(caseIndex, random)}`];
+    if (random() < 0.16) properties.push(`${escapedKey('extraRwChanges', random)}:${extraChangesRaw(caseIndex, random)}`);
+    if (random() < 0.45) properties.push(`"filler":${fillerRaw(random)}`);
+    return `{${properties.join(',')}}`;
+  }
+
+  function taskRaw(caseIndex: number, random: () => number): string {
+    if (random() < 0.06) return random() < 0.5 ? 'null' : '[]';
+    const taskIds: unknown[] = [
+      'task-restored-1',
+      'task-not-in-registry',
+      ' \ttask-restored-1\n ',
+      'outside',
+      '',
+      null,
+      42,
+    ];
+    const finalTaskId = taskIds[Math.floor(random() * taskIds.length)];
+    const idProperty = `${escapedKey('taskId', random)}:${JSON.stringify(finalTaskId)}`;
+    const auditProperty = `${escapedKey('deliveryAudit', random)}:${auditRaw(caseIndex, random)}`;
+    const properties = random() < 0.5 ? [idProperty, auditProperty] : [auditProperty, idProperty];
+    if (random() < 0.28) properties.unshift(`${escapedKey('taskId', random)}:${JSON.stringify(random() < 0.5 ? 'outside' : ' task-not-in-registry ')}`);
+    if (random() < 0.25) properties.push(`${escapedKey('deliveryAudit', random)}:${random() < 0.45 ? '{}' : auditRaw(caseIndex, random)}`);
+    if (random() < 0.55) properties.push(`"filler":${fillerRaw(random)}`);
+    return `{${properties.join(',')}}`;
+  }
+
+  function alignMarkerAtChunk(raw: string, marker: string, offset: number): string {
+    const markerIndex = raw.indexOf(marker);
+    expect(markerIndex).toBeGreaterThanOrEqual(0);
+    const markerBytes = Buffer.byteLength(raw.slice(0, markerIndex));
+    const overhead = Buffer.byteLength('{"pad":"') + Buffer.byteLength('",');
+    const padding = 256 * 1024 + offset - markerBytes - overhead;
+    expect(padding).toBeGreaterThan(0);
+    return `{"pad":"${'x'.repeat(padding)}",${raw.slice(1)}`;
+  }
+
+  function corruptRaw(raw: string, random: () => number): string {
+    const kind = Math.floor(random() * 5);
+    if (kind === 0) return raw.slice(0, 1 + Math.floor(random() * (raw.length - 1)));
+    if (kind === 1) return `${raw} trailing`;
+    if (kind === 2) return `${raw.slice(0, Math.floor(raw.length / 2))}\u0001${raw.slice(Math.floor(raw.length / 2))}`;
+    if (kind === 3) return raw.replace(':', '::');
+    return raw.replace('"taskId"', '"taskId');
+  }
+
+  function makeDifferentialCase(caseIndex: number, random: () => number): DifferentialCase {
+    let raw: string;
+    if (caseIndex < 24) {
+      const unicodeTarget = {
+        ...worldDelivery(),
+        committedPaths: ['src/😀.ts'],
+      };
+      raw = `{"tasks":[${caseIndex % 3 === 0
+        ? `{"deliveryAudit":{"extraRwChanges":[${JSON.stringify(unicodeTarget)}]},"taskId":"task-restored-1"}`
+        : target(unicodeTarget)}]}`;
+      raw = alignMarkerAtChunk(raw, caseIndex % 2 === 0 ? '"extraRwChanges"' : '😀', caseIndex % 9 - 4);
+    } else {
+      const rootKind = random();
+      if (rootKind < 0.025) raw = 'null';
+      else if (rootKind < 0.05) raw = '[]';
+      else if (rootKind < 0.07) raw = '42';
+      else {
+        const properties = [`"filler":${fillerRaw(random)}`];
+        const tasks = Array.from({ length: Math.floor(random() * 5) }, () => taskRaw(caseIndex, random));
+        const tasksProperty = `${escapedKey('tasks', random)}:[${tasks.join(',')}]`;
+        if (rootKind > 0.12) properties.push(tasksProperty);
+        if (random() < 0.12) properties.push(`${escapedKey('tasks', random)}:${random() < 0.5 ? 'null' : '{}'}`, tasksProperty);
+        if (random() < 0.2) properties.push(`${escapedKey('tasks', random)}:${random() < 0.4 ? '[]' : `[${taskRaw(caseIndex, random)}]`}`);
+        if (random() < 0.35) properties.push(`"tail":${fillerRaw(random)}`);
+        raw = `{${properties.join(',')}}`;
+      }
+      if (random() < 0.24) raw = corruptRaw(raw, random);
+    }
+    return {
+      raw,
+      additionalTaskIds: ['task-not-in-registry'],
+      emptyRoster: caseIndex % 97 === 0,
+    };
+  }
+
+  it(`固定 seed=${DIFFERENTIAL_SEED} 的 ${DIFFERENTIAL_CASE_COUNT} 例与旧 JSON.parse 恢复口径一致`, async () => {
+    const random = randomSource(DIFFERENTIAL_SEED);
+    for (let caseIndex = 0; caseIndex < DIFFERENTIAL_CASE_COUNT; caseIndex += 1) {
+      const testCase = makeDifferentialCase(caseIndex, random);
+      const expected = referenceFacts(testCase.raw, testCase.additionalTaskIds, testCase.emptyRoster);
+      try {
+        await withRegistry(testCase.raw, testCase.additionalTaskIds, async (_h, metrics) => {
+          expect(serializeFacts(metrics.recoveredFacts())).toBe(serializeFacts(expected));
+          if (testCase.raw.length > 1024) {
+            expect(Math.max(...metrics.jsonParseSizes)).toBeLessThan(testCase.raw.length);
+          }
+        }, { emptyRoster: testCase.emptyRoster });
+      } catch (error) {
+        const raw = testCase.raw.length <= 4096
+          ? testCase.raw
+          : `${testCase.raw.slice(0, 256)}…[总长 ${testCase.raw.length}，按 seed/case 重建]…${testCase.raw.slice(-256)}`;
+        throw new Error(
+          `差分失败 seed=${DIFFERENTIAL_SEED} case=${caseIndex}\nraw=${raw}\n` +
+          `expected=${serializeFacts(expected)}\n${error instanceof Error ? error.stack : String(error)}`,
+        );
+      }
+    }
+  }, 120_000);
+});
 });

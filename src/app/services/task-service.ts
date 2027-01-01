@@ -3481,6 +3481,10 @@ export interface TaskServiceDeps {
    * 单测注入可控假件，不依赖缺省读口（不读真盘）。
    */
   readonly extraRepoDeliveryFacts?: () => ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null;
+  /** 缺省恢复读口完成后的观测口（含 null / 空表）；异常只记日志，不改变恢复快照。 */
+  readonly onExtraRepoDeliveryFactsRecovered?: (
+    facts: ReadonlyMap<string, readonly MissionExtraRepoDelivery[]> | null,
+  ) => void;
   /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
@@ -5157,9 +5161,8 @@ interface RegistryCapture {
 }
 
 /** 只物化 taskId 与 extraRwChanges；其余字符串和对象在流上校验后即丢弃。 */
-function createRegistryExtraRepoScanner(wanted?: ReadonlySet<string>) {
+function createRegistryExtraRepoScanner() {
   const entries: RegistryScanEntry[] = [];
-  const remaining = new Set(wanted ?? []);
   const stack: JsonScanFrame[] = [];
   let rootState: 'value' | 'end' = 'value';
   let rootIsNull = false;
@@ -5170,7 +5173,6 @@ function createRegistryExtraRepoScanner(wanted?: ReadonlySet<string>) {
   let hasEscape = false;
   let unicodeRemaining = 0;
   let capture: RegistryCapture | null = null;
-  let stopped = false;
 
   const fail = (): never => {
     throw new SyntaxError('registry.json 不是完整有效的 JSON');
@@ -5189,19 +5191,12 @@ function createRegistryExtraRepoScanner(wanted?: ReadonlySet<string>) {
   };
   const commitTask = (task: RegistryTaskScan): void => {
     if (typeof task.taskId !== 'string') return;
-    const taskId = task.taskId;
-    if (!wanted || wanted.has(taskId)) {
-      entries.push({
-        taskId,
-        ...(Array.isArray(task.extraRwChanges)
-          ? { deliveryAudit: { extraRwChanges: task.extraRwChanges as readonly TaskDeliveryExtraRwChange[] } }
-          : {}),
-      });
-    }
-    if (wanted?.has(taskId)) {
-      remaining.delete(taskId);
-      if (remaining.size === 0) stopped = true;
-    }
+    entries.push({
+      taskId: task.taskId.trim(),
+      ...(Array.isArray(task.extraRwChanges)
+        ? { deliveryAudit: { extraRwChanges: task.extraRwChanges as readonly TaskDeliveryExtraRwChange[] } }
+        : {}),
+    });
   };
   const beginValue = (char: string): void => {
     const captureBeforeValue = capture !== null;
@@ -5215,6 +5210,8 @@ function createRegistryExtraRepoScanner(wanted?: ReadonlySet<string>) {
 
     const taskFrame = stack.length === 3 && isTasksArray(stack[1]) ? stack[2] : undefined;
     const task = taskFrame?.task;
+    if (stack.length === 1 && parent?.kind === 'object' && parent.key === 'tasks') entries.length = 0;
+    if (task && parent?.key === 'deliveryAudit') task.extraRwChanges = undefined;
     if (task && parent?.key === 'taskId') {
       capture = { kind: 'taskId', task, raw: char, containerDepth: null };
     } else if (
@@ -5224,10 +5221,7 @@ function createRegistryExtraRepoScanner(wanted?: ReadonlySet<string>) {
       stack[3]?.propertyKey === 'deliveryAudit' &&
       parent?.key === 'extraRwChanges'
     ) {
-      const owner = stack[2].task;
-      const taskId = owner.taskId;
-      const shouldCapture = !wanted || typeof taskId !== 'string' || wanted.has(taskId);
-      if (shouldCapture) capture = { kind: 'extraRwChanges', task: owner, raw: char, containerDepth: null };
+      capture = { kind: 'extraRwChanges', task: stack[2].task, raw: char, containerDepth: null };
     }
 
     if (captureBeforeValue) appendCapture(char);
@@ -5321,10 +5315,10 @@ function createRegistryExtraRepoScanner(wanted?: ReadonlySet<string>) {
     if (frame.task) commitTask(frame.task);
   };
   const push = (text: string): void => {
-    for (let index = 0; index < text.length && !stopped; index += 1) {
+    for (let index = 0; index < text.length; index += 1) {
       const char = text[index]!;
       let again = true;
-      while (again && !stopped) {
+      while (again) {
         again = false;
         if (mode === 'key' || mode === 'string') {
           consumeString(char);
@@ -5401,13 +5395,11 @@ function createRegistryExtraRepoScanner(wanted?: ReadonlySet<string>) {
     }
   };
   const finish = (): void => {
-    if (stopped) return;
     if (mode === 'number') finishNumber();
     if (mode !== 'none' || stack.length > 0 || rootState !== 'end' || capture || rootIsNull) fail();
   };
   return {
     entries,
-    get stopped() { return stopped; },
     push,
     finish,
   };
@@ -5485,20 +5477,18 @@ async function readExtraRepoDeliveryFactsFromRegistry(
       const missionId = task.missionId?.trim() ?? '';
       if (missionId.length > 0 && !missionIdByTaskId.has(task.id)) missionIdByTaskId.set(task.id, missionId);
     }
-    const scanner = createRegistryExtraRepoScanner(new Set(missionIdByTaskId.keys()));
+    const scanner = createRegistryExtraRepoScanner();
     const handle = await fsp.open(registryPath, 'r');
     const decoder = new StringDecoder('utf8');
     const buffer = Buffer.allocUnsafe(REGISTRY_SCAN_CHUNK_BYTES);
     try {
-      while (!scanner.stopped) {
+      while (true) {
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
         if (bytesRead === 0) break;
         scanner.push(decoder.write(buffer.subarray(0, bytesRead)));
       }
-      if (!scanner.stopped) {
-        scanner.push(decoder.end());
-        scanner.finish();
-      }
+      scanner.push(decoder.end());
+      scanner.finish();
     } finally {
       await handle.close();
     }
@@ -6396,6 +6386,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     deps.extraRepoDeliveryFacts ? deps.extraRepoDeliveryFacts() : recoveredExtraRepoFacts;
   if (!deps.extraRepoDeliveryFacts) {
     void readExtraRepoDeliveryFactsFromRegistry(deps.getState().tasks ?? []).then((facts) => {
+      try {
+        deps.onExtraRepoDeliveryFactsRecovered?.(facts);
+      } catch (error) {
+        logger(`[task-service] 附加仓交付恢复观测口抛错：${describe(error)}`);
+      }
       if (facts && facts.size > 0) recoveredExtraRepoFacts = facts;
     });
   }
