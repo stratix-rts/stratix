@@ -5,9 +5,9 @@
  *   ① 适用范围：只管 openclaw（dsh / kimi / claude-code 等逐字不变）；
  *   ② 真挂起路径：受理后零产出且三信号可读 ⇒ 短窗到点 ⇒ 中止本轮 ⇒ 合成
  *      error{code:'idle_timeout'}（死亡来源链 cat=provision_timeout、runId/seq 续编号、底层被 abort）；
- *   ③ 事件解除：accepted 后吐出 message ⇒ 计时解除，健康透传无合成；
- *   ④ 工作区证据（新提交 / 未提交改动）⇒ 不杀 —— 12-27 反转实证钉（_4 的 51KB 未提交 diff）；
- *   ⑤ 会话事件流判活 ⇒ 不杀 —— 12-26 误杀教训钉（_8 的会话在正常 exec 却被按零事件撤单）；
+ *   ③ 事件解除：accepted 后吐出 message ⇒ 永久停表，跨多个窗口静默也不重新判死；
+ *   ④ 工作区证据（新提交 / 未提交改动）⇒ 永久解封 —— 12-27 反转实证钉（_4 的 51KB 未提交 diff）；
+ *   ⑤ 会话事件流判活 ⇒ 永久解封，后续 stale 不再误判 provision 挂起；
  *   ⑥ 探针全读不到 ⇒ 不杀（宁可不杀不冤杀）；
  *   ⑦ 无 runId 形态（运行上下文未启用）正常透传；
  *   ⑧ 事件逐条原样透传（一次都不多不少）。
@@ -66,7 +66,10 @@ type SpawnScript =
       readonly launchSessionId: string;
       readonly hangMs: number;
       readonly reportLaunchSessionId?: boolean;
-    };
+      readonly emitAccepted?: boolean;
+    }
+  /** 首个非 accepted 事件后继续静默，模拟长模型推理。 */
+  | { readonly kind: 'output-then-idle'; readonly hangMs: number };
 
 interface Call {
   readonly prompt: string;
@@ -99,7 +102,54 @@ function fakeTransport(scripts: readonly SpawnScript[]): {
             for (const event of script.events) yield event;
             return;
           }
+          if (script.kind === 'output-then-idle') {
+            yield {
+              type: 'accepted',
+              runId: 'run-output-then-idle',
+              seq: 1,
+              receipt: {
+                status: 'accepted' as const,
+                runId: 'run-output-then-idle',
+                kind: 'openclaw' as const,
+                binary: 'openclaw',
+                startedAt: 0,
+              },
+            };
+            yield { type: 'message', text: '开始干活', runId: 'run-output-then-idle', seq: 2 };
+            const signal = options?.signal;
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, script.hangMs);
+              signal?.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+            if (signal?.aborted === true) {
+              yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+              return;
+            }
+            yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
+            return;
+          }
           if (script.kind === 'session-advancing') {
+            if (script.emitAccepted === true) {
+              yield {
+                type: 'accepted',
+                runId: 'run-session-advancing',
+                seq: 1,
+                receipt: {
+                  status: 'accepted' as const,
+                  runId: 'run-session-advancing',
+                  kind: 'openclaw' as const,
+                  binary: 'openclaw',
+                  startedAt: 0,
+                },
+              };
+            }
             // 传输层回执「本轮生效的独占会话 id」（= adapter 的 prepare 之后的那份）。
             if (script.reportLaunchSessionId !== false) {
               options?.onLaunchSessionId?.(script.launchSessionId);
@@ -226,8 +276,10 @@ describe('受理段快速失败护栏：适用范围', () => {
 describe('受理段快速失败护栏：真挂起 ⇒ 合成受理段超时终局', () => {
   it('受理后零产出且三信号可读 ⇒ 到点中止 ⇒ 合成 error{code:idle_timeout}（不重试、底层被 abort）', async () => {
     const { transport, calls } = fakeTransport([{ kind: 'hang', runId: 'run-1' }]);
+    const logs: string[] = [];
     const wrapped = wrapProvisionTimeoutTransport(transport, {
       timeoutMs: 20,
+      logger: (line) => logs.push(line),
       workspaceGitActivityProbe: NO_COMMIT_PROBE,
       workspaceDirtyProbe: () => '',
       sessionEventLivenessProbe: NO_SESSION_PROBE,
@@ -242,6 +294,7 @@ describe('受理段快速失败护栏：真挂起 ⇒ 合成受理段超时终�
     expect(calls).toHaveLength(1);
     // 底层确实被 abort（进程树被中止）。
     expect(calls[0]?.options?.signal?.aborted).toBe(true);
+    expect(logs.filter((line) => line.includes('timeout kind=openclaw window=20ms'))).toHaveLength(1);
     // 上送两条：accepted（受理事实——发生在受理那一刻，照常上送）+ 合成的受理段超时终局；
     //   「被人取消」的收尸 error 不上送（真相不是被取消，是受理段挂起）。
     expect(out).toHaveLength(2);
@@ -375,6 +428,109 @@ describe('受理段快速失败护栏：per-task 窗口（@since task_1798591680
 });
 
 describe('受理段快速失败护栏：健康路径零回归', () => {
+  it('预热 spawn 不带工作区 ⇒ 不武装，也不读取产出探针', async () => {
+    const { transport, calls } = fakeTransport([
+      { kind: 'delay', ms: 60, events: [{ type: 'done', exitCode: 0, text: '预热完成', sessionId: null }] },
+    ]);
+    const wrapped = wrapProvisionTimeoutTransport(transport, {
+      timeoutMs: 20,
+      workspaceGitActivityProbe: () => {
+        throw new Error('预热不该读取 git 探针');
+      },
+      workspaceDirtyProbe: () => {
+        throw new Error('预热不该读取脏状态探针');
+      },
+      sessionEventLivenessProbe: NO_SESSION_PROBE,
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('预热')) out.push(event);
+
+    expect(calls[0]?.options?.signal?.aborted).toBe(false);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ type: 'done', exitCode: 0 });
+  });
+
+  it('事故形态：首拍会话 alive 后跨拍变 stale、工作区干净，也已永久解封', async () => {
+    const { transport, calls } = fakeTransport([
+      {
+        kind: 'session-advancing',
+        launchSessionId: '0940575e-fake',
+        hangMs: 110,
+        emitAccepted: true,
+      },
+    ]);
+    let sessionQueries = 0;
+    const wrapped = wrapProvisionTimeoutTransport(transport, {
+      timeoutMs: 20,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: (query) => {
+        sessionQueries += 1;
+        return {
+          lastEventAtMs: sessionQueries === 1 ? Date.now() : Date.now() - 10 * 60 * 1000,
+          source: `openclaw-audit:/fake/openclaw.sqlite#${query.launchSessionId ?? ''}`,
+        };
+      },
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE })) out.push(event);
+
+    expect(sessionQueries).toBe(1);
+    expect(calls[0]?.options?.signal?.aborted).toBe(false);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ type: 'accepted' });
+    expect(out[1]).toMatchObject({ type: 'done', exitCode: 0 });
+  });
+
+  it('事故形态：首拍工作区有改动后恢复干净，也已永久解封', async () => {
+    const { transport, calls } = fakeTransport([
+      {
+        kind: 'session-advancing',
+        launchSessionId: 'workspace-release',
+        hangMs: 110,
+        emitAccepted: true,
+      },
+    ]);
+    let dirtyQueries = 0;
+    const wrapped = wrapProvisionTimeoutTransport(transport, {
+      timeoutMs: 20,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => {
+        dirtyQueries += 1;
+        return dirtyQueries === 1 ? ' M src/a.ts' : '';
+      },
+      sessionEventLivenessProbe: recordingSessionProbe({ alive: false, seen: [] }),
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE })) out.push(event);
+
+    expect(dirtyQueries).toBe(1);
+    expect(calls[0]?.options?.signal?.aborted).toBe(false);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ type: 'accepted' });
+    expect(out[1]).toMatchObject({ type: 'done', exitCode: 0 });
+  });
+
+  it('首个非 accepted 事件一次性解封：跨多个窗口静默也不重新武装', async () => {
+    const { transport, calls } = fakeTransport([{ kind: 'output-then-idle', hangMs: 110 }]);
+    const wrapped = wrapProvisionTimeoutTransport(transport, {
+      timeoutMs: 20,
+      workspaceGitActivityProbe: NO_COMMIT_PROBE,
+      workspaceDirtyProbe: () => '',
+      sessionEventLivenessProbe: NO_SESSION_PROBE,
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE })) out.push(event);
+
+    expect(calls[0]?.options?.signal?.aborted).toBe(false);
+    expect(out.map((event) => event.type)).toEqual(['accepted', 'message', 'done']);
+    expect(out[2]).toMatchObject({ exitCode: 0, text: '干完了' });
+  });
+
   it('accepted 后吐出 message ⇒ 计时解除，事件逐条透传，无合成终局', async () => {
     const events: TransportEvent[] = [
       { type: 'accepted', runId: 'run-2', seq: 1, receipt: { status: 'accepted', runId: 'run-2', kind: 'openclaw', binary: 'openclaw', startedAt: 0 } },
@@ -465,6 +621,44 @@ describe('受理段快速失败护栏：健康路径零回归', () => {
 });
 
 describe('受理段快速失败护栏：证据不可读 ⇒ 不杀（宁可不杀不冤杀）', () => {
+  it('unreadable 只顺延当前拍，不解封；后续可读且零产出仍判死', async () => {
+    const { transport, calls } = fakeTransport([
+      {
+        kind: 'session-advancing',
+        launchSessionId: 'unreadable-then-readable',
+        hangMs: 110,
+        reportLaunchSessionId: false,
+        emitAccepted: true,
+      },
+    ]);
+    let gitQueries = 0;
+    let dirtyQueries = 0;
+    const wrapped = wrapProvisionTimeoutTransport(transport, {
+      timeoutMs: 20,
+      workspaceGitActivityProbe: () => {
+        gitQueries += 1;
+        return gitQueries === 1
+          ? null
+          : NO_COMMIT_PROBE({ workspacePath: WORKSPACE.path, baseline: WORKSPACE.baseCommit });
+      },
+      workspaceDirtyProbe: () => {
+        dirtyQueries += 1;
+        return dirtyQueries === 1 ? null : '';
+      },
+      sessionEventLivenessProbe: NO_SESSION_PROBE,
+    });
+
+    const out: TransportEvent[] = [];
+    for await (const event of wrapped.spawn('干活', { workspace: WORKSPACE })) out.push(event);
+
+    expect(gitQueries).toBe(2);
+    expect(dirtyQueries).toBe(2);
+    expect(calls[0]?.options?.signal?.aborted).toBe(true);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ type: 'accepted' });
+    expect(out[1]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+  });
+
   it('探针全读不到（git null / dirty null / 无会话 id）⇒ 静默也不判死，照常收场', async () => {
     const { transport, calls } = fakeTransport([
       { kind: 'session-advancing', launchSessionId: 'no-report', hangMs: 100, reportLaunchSessionId: false },
