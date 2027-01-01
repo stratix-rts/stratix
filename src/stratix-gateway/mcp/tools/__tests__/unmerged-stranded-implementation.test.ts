@@ -13,8 +13,9 @@
  *      （此前判 no_delivery 不列 ⇒ 一样是漏）；
  *   ③ 没有悬空实现的交付（绝大多数）判定**逐字不变**（merged / unmerged / unknown 各归各位）；
  *   ④ unknown 档**不**改（判不了 ≠ 判未并回 —— 不猜）；
- *   ⑤ **老信封兼容**：信封里没有 outOfScopeUntracked 这个键（字段落地前的记录）⇒
- *      行为与字段落地前逐字一致（键缺省 = 空数组）。
+ *   ⑤ **老信封兼容**：两个悬空实现键都不存在（字段落地前的记录）⇒
+ *      行为与字段落地前逐字一致（键缺省 = 空数组）；
+ *   ⑥ allowed+ignored 由 untrackedNotCommitted 携带，同样不得漏判。
  */
 
 import type { TaskResultEnvelope } from '@stratix/contracts';
@@ -58,7 +59,7 @@ function probeOf(table: Readonly<Record<string, boolean>>) {
   };
 }
 
-describe('未并回判定：悬空实现（outOfScopeUntracked）不得被漏掉', () => {
+describe('未并回判定：合同内外悬空实现都不得被漏掉', () => {
   it('① 探针判「已并回」但有悬空实现 ⇒ 判 unmerged（不整条抹掉）', () => {
     const judged = judgeDeliveryEnvelope(
       envelope({ outOfScopeUntracked: ['spike/scene.ts', 'spike/actor.ts'] }),
@@ -108,16 +109,32 @@ describe('未并回判定：悬空实现（outOfScopeUntracked）不得被漏掉
     expect(judged.verdict).toBe('no_delivery');
   });
 
-  it('⑤ 老信封兼容：没有 outOfScopeUntracked 这个键 ⇒ 行为与字段落地前逐字一致', () => {
+  it('⑤ 老信封兼容：两个悬空实现键都缺省 ⇒ 行为与字段落地前逐字一致', () => {
     const legacy = envelope();
     expect('outOfScopeUntracked' in legacy).toBe(false);
+    expect('untrackedNotCommitted' in legacy).toBe(false);
     expect(judgeDeliveryEnvelope(legacy, probeOf({ 'head-x→base-x': true })).verdict).toBe('merged');
     // 空数组（显式带键但没内容）同样按「没有悬空实现」处理。
     expect(judgeDeliveryEnvelope(envelope({ outOfScopeUntracked: [] }), probeOf({ 'head-x→base-x': true })).verdict)
       .toBe('merged');
   });
 
-  it('⑥ unknown 档不放宽：探针判不了（抛错）⇒ 仍判 unknown（判不了 ≠ 判未并回，不猜）', () => {
+  it('⑥ allowed+ignored 未入提交：untrackedNotCommitted 也让已并回交付头保持 unmerged', () => {
+    const judged = judgeDeliveryEnvelope(
+      envelope({
+        untrackedNotCommitted: [
+          'adapters/babylon/README.md',
+          'adapters/babylon/gem-palette.ts',
+          'adapters/babylon/index.ts',
+          'adapters/babylon/scene-runtime.ts',
+        ],
+      }),
+      probeOf({ 'head-x→base-x': true }),
+    );
+    expect(judged.verdict).toBe('unmerged');
+  });
+
+  it('⑦ unknown 档不放宽：探针判不了（抛错）⇒ 仍判 unknown（判不了 ≠ 判未并回，不猜）', () => {
     // 探针抛错 ⇒ unknown（判不了 ≠ 判未并回）。
     expect(judgeDeliveryEnvelope(envelope(), probeOf({})).verdict).toBe('unknown');
     // 有悬空实现时**也不**把 unknown 翻成 unmerged：本单只改「merged 被整条抹掉」那一条

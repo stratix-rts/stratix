@@ -48,6 +48,7 @@ async function makeWorkspace(): Promise<{ dir: string; baseCommit: string }> {
   await git(dir, ['config', 'user.name', 'Stratix']);
   await git(dir, ['config', 'user.email', 'stratix@localhost']);
   await fs.writeFile(path.join(dir, 'base.txt'), 'base\n', 'utf8');
+  await fs.writeFile(path.join(dir, '.gitignore'), '/adapters/\n', 'utf8');
   await git(dir, ['add', '-A']);
   await git(dir, ['commit', '-q', '-m', 'base']);
   const baseCommit = (await git(dir, ['rev-parse', 'HEAD'])).trim();
@@ -55,7 +56,7 @@ async function makeWorkspace(): Promise<{ dir: string; baseCommit: string }> {
 }
 
 const CONTRACT = {
-  allowedPaths: ['reports/weak-model', 'src/app'],
+  allowedPaths: ['reports/weak-model', 'src/app', 'adapters/babylon'],
   forbiddenPaths: [],
   // normalizeTaskDeliveryContract 要求验收命令**非空**（空数组 ⇒ 整场 review 按
   // delivery_evidence_incomplete 短路）—— 用最便宜的真命令占位。
@@ -113,6 +114,37 @@ describe('G2：未提交实现不得形成 completed 空壳（三条路径）', 
     expect(text).toContain('提交这些文件');
     // 前缀即判据：任务级分类码必须落 untracked_not_committed（不是泛化的 task_failed）。
     expect(taskFailureCode({ status: 'failed', output: text })).toBe('untracked_not_committed');
+  });
+
+  it('World 真机同形：allowed 且 ignored 的四件实现未入提交，普通 status 为空也判失败', async () => {
+    const workspace = await makeWorkspace();
+    temps.push(workspace.dir);
+    const files = ['README.md', 'gem-palette.ts', 'index.ts', 'scene-runtime.ts'] as const;
+    await fs.mkdir(path.join(workspace.dir, 'adapters', 'babylon'), { recursive: true });
+    for (const file of files) {
+      await fs.writeFile(path.join(workspace.dir, 'adapters', 'babylon', file), `${file}\n`, 'utf8');
+    }
+
+    // task_1798636927069_4 真机形状：.gitignore:19 /adapters/，普通读面看不见四件货。
+    expect(await git(workspace.dir, ['status', '--porcelain'])).toBe('');
+    expect(await git(workspace.dir, ['ls-files', '--others', '--exclude-standard', '--', 'adapters/babylon']))
+      .toBe('');
+    expect(await git(workspace.dir, ['check-ignore', '-v', 'adapters/babylon/index.ts']))
+      .toContain('.gitignore:1:/adapters/');
+
+    const result = await review(workspace.dir, workspace.baseCommit);
+
+    expect(result.status).toBe('failed');
+    expect(result.failureCode).toBe('untracked_not_committed');
+    expect(result.audit.writeScope).toMatchObject({ status: 'passed', violations: [] });
+    expect(result.audit.untrackedNotCommitted).toEqual(files.map((file) => `adapters/babylon/${file}`));
+    expect(result.audit.changes).toEqual(expect.arrayContaining(
+      files.map((file) => `adapters/babylon/${file}`),
+    ));
+    // 门禁只读：既不自动 add -f，也不吞掉 ignored 实现。
+    expect((await git(workspace.dir, ['diff', '--cached', '--name-only'])).trim()).toBe('');
+    await expect(fs.readFile(path.join(workspace.dir, 'adapters/babylon/index.ts'), 'utf8'))
+      .resolves.toBe('index.ts\n');
   });
 
   it('② 越界 untracked：判写范围违规，文件清单保留；不自动 git add、不吞产物', async () => {

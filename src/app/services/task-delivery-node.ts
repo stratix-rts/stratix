@@ -1790,9 +1790,13 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let preExemptionChanges: readonly string[] | undefined;
     let nodeModulesSymlink = false;
     try {
-      const [tracked, untracked, head, symlink, realNodeModulesDirectory] = await Promise.all([
+      const ignoredAllowedPathspecs = contract.allowedPaths.map((allowed) => `:(top,literal)${allowed}`);
+      const [tracked, untracked, ignoredAllowedUntracked, head, symlink, realNodeModulesDirectory] = await Promise.all([
         git(input.cwd, ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'], maxBuffer),
         git(input.cwd, ['ls-files', '--others', '--exclude-standard', '-z'], maxBuffer),
+        git(input.cwd, [
+          'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', ...ignoredAllowedPathspecs,
+        ], maxBuffer),
         git(input.cwd, ['rev-parse', 'HEAD'], maxBuffer),
         hasNodeModulesSymlink(input.cwd),
         hasRealNodeModulesDirectory(input.cwd),
@@ -1800,8 +1804,12 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       headCommit = head.trim();
       nodeModulesRealDirectory = realNodeModulesDirectory;
       nodeModulesSymlink = symlink;
-      const untrackedCandidates = nulLines(untracked)
-        .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
+      // ignored ≠ 无实现：只补扫合同明确允许的路径，既不漏 allowed+ignored 的货，
+      // 也不把 node_modules、构建缓存等全仓 ignored 产物卷进交付判定。
+      const untrackedCandidates = [...new Set([
+        ...nulLines(untracked),
+        ...nulLines(ignoredAllowedUntracked),
+      ])].sort().filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
       // 脚手架临时目录（@since task_1797609965342_7）在枚举点即剔除：不进 changes、
       // 不进体积守卫、不为它找耦合扫套件（与工具产物目录排除同一落点）；剔除留痕。
       scratchExclusions = untrackedCandidates.filter((file) => isScratchPath(file));

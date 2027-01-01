@@ -18,11 +18,10 @@ export type TaskDeliveryAuditRecord = TaskDeliveryAudit & {
    * 没发生过 ⇒ 键不存在（形状不变纪律，空则不写）。
    */
   readonly baseStale?: BaseStaleEvidence;
-  /**
-   * 写域外**未跟踪**文件单列（快照交付 R2 修面 · task_1797829760952_20）。
-   * 判定不进 writeScope.violations；仅确有时写键（形状不变纪律）。
-   */
+  /** 写域外未跟踪文件单列；这些路径保留在 writeScope.violations 并判死。 */
   readonly observed_untracked?: readonly string[];
+  /** 已知副产物豁免命中清单；仅确有排除时写键。 */
+  readonly sideEffectExclusions?: readonly string[];
   /**
    * 附加可写仓（extra_rw_paths）的交付差量留痕（@since task_1797950282510_19）。
    * G2 的 `changes` 看不见附加仓 ⇒ 零改动交付判定要靠这半边救活（判定在 task-service）；

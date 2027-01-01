@@ -259,8 +259,7 @@ test('脚手架临时目录豁免：scratch 内未跟踪文件不判越界，合
   await mkdir(path.join(fixture.lease.cwd, '.stratix-scratch', 'probe'), { recursive: true });
   await writeFile(path.join(fixture.lease.cwd, '.stratix-scratch/probe/run.log'), 'scaffold\n', 'utf8');
   await writeFile(path.join(fixture.lease.cwd, 'foo.txt'), 'bare violation\n', 'utf8');
-  // R2 修面（task_1797829760952_20）：untracked 合同外文件改单列不判死 ⇒
-  // 「合同外裸文件照旧判死」改走 committed 腿；scratch 脚手架保持 untracked。
+  // 普通越界走 committed 腿；scratch 脚手架保持 untracked，仍在枚举点豁免。
   git(fixture.lease.cwd, 'add', 'foo.txt');
   git(fixture.lease.cwd, 'commit', '-m', 'bare violation');
 

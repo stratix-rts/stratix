@@ -900,7 +900,8 @@ test('gitignore 内 allowedPaths 的改动不进 WIP，无提交无报告命中�
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
   expect(entry.deliveryAudit).toMatchObject({
     status: 'failed', failureCode: 'verification_failed',
-    baseCommit: entry.baseCommit, headCommit: entry.baseCommit, changes: [],
+    baseCommit: entry.baseCommit, headCommit: entry.baseCommit,
+    changes: ['tmp/result.ts'], untrackedNotCommitted: ['tmp/result.ts'],
   });
   // 被忽略的交付不再被 -f 硬塞进快照：HEAD 停在基线，基线之后零提交；
   // 盘上文件仅留作现场（保留语义照旧），但提交树里绝不出现。
@@ -1010,6 +1011,8 @@ test('running 补授权后首次交付审计与收尾快照使用合并后合同
     addedPaths: ['reports/weak-model'],
     g2: null,
   });
+  git(lease.cwd, 'add', 'reports/weak-model/grant.md');
+  git(lease.cwd, 'commit', '-m', 'worker authorized delivery');
 
   const review = await lease.reviewDelivery();
   expect(review).toMatchObject({

@@ -99,6 +99,8 @@ describe('续 WIP 派单：工作区基点 = 上一轮的 WIP 快照提交（tas
 
     // ── 第二轮再干一点活，跑交付门禁 G2 ──
     await fs.writeFile(path.join(second.cwd, 'src', 'next.ts'), 'export const next = 2;\n', 'utf8');
+    git(second.cwd, 'add', 'src/next.ts');
+    git(second.cwd, 'commit', '-m', 'next delivery');
     const review = await second.reviewDelivery();
     expect(review).not.toBeNull();
     const audit = review!.audit;

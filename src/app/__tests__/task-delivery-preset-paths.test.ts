@@ -98,7 +98,7 @@ interface PersistedAudit {
 }
 
 describe('G2 预置目录交付排除（presetPaths）', () => {
-  it('未声明 presetPaths ⇒ 行为逐字不变：审计不含 presetPathExclusions 键，改动照常入 changes', async () => {
+  it('未声明 presetPaths ⇒ 无预置豁免：审计不含排除键，未提交越界照常判死', async () => {
     const fixture = await makeFixtureRepo();
     try {
       // 未登记 ⇒ 工作树里的预置目录改动照旧进 changes（既有行为：按合同写范围判）。
@@ -108,7 +108,8 @@ describe('G2 预置目录交付排除（presetPaths）', () => {
       const review = await runReview(fixture, contractWith({}), 'task_preset_no_declaration');
       const persisted = JSON.parse(await fs.readFile(review.auditPath, 'utf8')) as PersistedAudit;
 
-      expect(review.status).toBe('passed');
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('write_scope_violation');
       expect(persisted.changes).toContain('.kling-home/token.json');
       expect('presetPathExclusions' in persisted).toBe(false);
     } finally {
@@ -182,9 +183,10 @@ describe('G2 预置目录交付排除（presetPaths）', () => {
       );
       const persisted = JSON.parse(await fs.readFile(review.auditPath, 'utf8')) as PersistedAudit;
 
-      expect(review.status).toBe('passed');
-      // 深层命中被剔除；兄弟目录不在登记前缀内 —— 未登记 ⇒ 不剔除（交由写范围判定，
-      // allowedPaths 未放行它 ⇒ 越界，但本夹具只断言枚举面：不在排除清单即可）。
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('write_scope_violation');
+      // 深层命中被剔除；兄弟目录不在登记前缀内 —— 未登记 ⇒ 不剔除，
+      // allowedPaths 未放行它且文件未提交 ⇒ 写范围判死。
       expect(persisted.changes).not.toContain('.kling-home/sub/creds');
       expect(persisted.presetPathExclusions).toEqual(['.kling-home/sub/creds']);
       expect(persisted.changes).toContain('.kling-home-backup/creds');

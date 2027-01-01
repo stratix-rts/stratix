@@ -179,6 +179,8 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
    *   兼容断言零回归）。
    */
   readonly outOfScopeUntracked?: readonly string[];
+  /** 合同允许但未进提交的文件；来自既有 G2 审计，仅在非空时携带。 */
+  readonly untrackedNotCommitted?: readonly string[];
   readonly dependsOn: readonly string[];
   readonly blockedBy: TaskBlockedBy | null;
   readonly segments: readonly TaskResultSegment[];

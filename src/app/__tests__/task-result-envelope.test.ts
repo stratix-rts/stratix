@@ -170,6 +170,7 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
   expect(afterRestart).toMatchObject({
     status: 'failed', failureCode: 'untracked_not_committed',
     outOfScopeUntracked: ['handoff-only.md'],
+    untrackedNotCommitted: ['new-dir/untracked.txt'],
     writeScope: {
       status: 'passed', allowedPaths: ['tracked.txt', 'new-dir'],
       forbiddenPaths: ['new-dir/blocked.txt'], violations: [], auditPath: review!.auditPath,

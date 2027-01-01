@@ -1039,6 +1039,13 @@ type JudgedDelivery =
   | { readonly verdict: 'no_delivery' }
   | { readonly verdict: 'merged' };
 
+function strandedUntracked(result: TaskResultEnvelope): readonly string[] {
+  return [...new Set([
+    ...(result.outOfScopeUntracked ?? []),
+    ...(result.untrackedNotCommitted ?? []),
+  ])].sort();
+}
+
 /**
  * 单条信封 → 未并回交付的判定；unmerged 才翻成收件箱入参（带分支 / 基线 / 完成时间）。
  *
@@ -1048,8 +1055,9 @@ type JudgedDelivery =
  *   hasFailedDeliveryLineageSubject / probeFailedDeliveryLineage）。
  *
  * @since task_1798636931699_8 · 事故 task_1798591671078_5：**悬空实现**不得被漏掉。
- *   信封的 `outOfScopeUntracked` = 收尾时**没进任何提交**的合同外文件（它们只躺在
- *   工作区里，交付头里没有）⇒ 那部分实现**从未并回基线**。此前这一路只看「交付头
+ *   信封的 `outOfScopeUntracked` / `untrackedNotCommitted` = 收尾时**没进任何提交**的
+ *   合同外 / 合同内文件（它们只躺在工作区里，交付头里没有）⇒ 那部分实现**从未并回基线**。
+ *   此前这一路只看「交付头
  *   在不在血统上」：头在血统上就判 merged ⇒ 整条交付**不列** ⇒ 实证「unmerged=0」，
  *   而实现全在工作区没进提交 —— 父会话拿到的盘点结论是「没有悬空交付」，实际是空壳。
  *   现行口径：**探针判 merged 但仍有悬空实现 ⇒ 判 unmerged**（交付整体没并回）；
@@ -1062,8 +1070,8 @@ export function judgeDeliveryEnvelope(result: TaskResultEnvelope, probe: Deliver
   const head = result.workspace?.headCommit ?? null;
   const base = result.workspace?.baseCommit ?? null;
   const subject: DeliveryLineageSubject = { status: result.status, headCommit: head, baseCommit: base };
-  // 悬空实现：收尾时没进任何提交的合同外文件（老信封没这个键 ⇒ 空数组 ⇒ 行为不变）。
-  const stranded = result.outOfScopeUntracked ?? [];
+  // 合同内外未提交文件都是悬空实现；老信封两个键都缺省 ⇒ 行为不变。
+  const stranded = strandedUntracked(result);
   const unmergedEntry = (): Extract<JudgedDelivery, { readonly verdict: 'unmerged' }> => ({
     verdict: 'unmerged',
     entry: {
@@ -1546,7 +1554,7 @@ interface UnmergedDeliveryEntry {
   readonly superseded_by?: string;
   /**
    * **悬空实现**明细（@since task_1798636931699_8 · 事故 task_1798591671078_5）：
-   *   收尾时**没进任何提交**的合同外文件（只躺在工作区里 ⇒ 交付头里没有 ⇒ 从未并回）。
+   *   收尾时**没进任何提交**的合同内外文件（只躺在工作区里 ⇒ 交付头里没有 ⇒ 从未并回）。
    *   仅在确有一批时写出（形状不变纪律：没有则键不出现）。
    *   why 要点名：这批文件是「交付看着干净、实际货没进来」的物证 —— 父会话据此知道
    *   并回这个分支**不会**把它们带进基线（它们压根不在任何提交里）。
@@ -1765,6 +1773,7 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
       : adoption.verdict === 'adopted'
         ? 'adopted'
         : 'unmerged';
+    const stranded = strandedUntracked(result);
     if (verdict === 'superseded') supersededTotal += 1;
     if (verdict === 'adopted') adoptedTotal += 1;
     all.push({
@@ -1780,9 +1789,7 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
       ...(superseding ? { superseded_by: superseding } : {}),
       // 悬空实现明细（@since task_1798636931699_8）：没进任何提交的文件 ——
       //   并回这个分支不会把它们带进基线（它们不在任何提交里）。
-      ...(result.outOfScopeUntracked && result.outOfScopeUntracked.length > 0
-        ? { stranded_untracked: result.outOfScopeUntracked }
-        : {}),
+      ...(stranded.length > 0 ? { stranded_untracked: stranded } : {}),
       adoption,
     });
   }

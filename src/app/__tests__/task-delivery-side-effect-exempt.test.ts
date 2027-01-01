@@ -238,10 +238,11 @@ describe('G2 已知副产物豁免路径（sideEffectExemptPaths）', () => {
       );
       const persisted = JSON.parse(await fs.readFile(review.auditPath, 'utf8')) as PersistedAudit;
 
-      expect(review.status).toBe('passed');
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('write_scope_violation');
       expect(persisted.changes).not.toContain('scripts/repo-split/other.json');
       expect(persisted.sideEffectExclusions).toEqual(['scripts/repo-split/other.json']);
-      // 兄弟目录不在登记前缀内 ⇒ 不剔除（交由写范围判定；本夹具只断言枚举面）。
+      // 兄弟目录不在登记前缀内 ⇒ 不剔除；未提交且越界 ⇒ 写范围判死。
       expect(persisted.changes).toContain('scripts2/sibling.json');
     } finally {
       await destroyFixtureRepo(fixture.root);
