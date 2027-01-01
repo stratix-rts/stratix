@@ -15,10 +15,16 @@ import { createCliTransport } from '../runtime';
 import type { CliTransport, ProcessFactory } from '../transport';
 import { collect, createFakeProcessFactory } from '../../../__tests__/helpers/fake-process';
 
-/** 微任务冲刷：把 promise 链推到下一个真正等外部事件的挂起点（不碰真实时钟）。 */
+/** 真实事件循环的 setImmediate：fake timers 只接管墙钟，不挡住 prepare 的真实文件系统等待。 */
+const realSetImmediate = jest.requireActual<typeof import('timers')>('timers').setImmediate;
+
+/** 等 prepare 的真实异步工作与微任务链完成；有界轮询，不推进 fake timers 的墙钟。 */
 async function spinUntil(predicate: () => boolean, maxSpins = 500): Promise<void> {
-  for (let i = 0; i < maxSpins && !predicate(); i++) await Promise.resolve();
-  if (!predicate()) throw new Error('spinUntil：微任务冲刷后仍未就绪');
+  for (let i = 0; i < maxSpins && !predicate(); i++) {
+    await Promise.resolve();
+    await new Promise<void>((resolve) => realSetImmediate(resolve));
+  }
+  if (!predicate()) throw new Error('spinUntil：等待真实异步准备后仍未就绪');
 }
 
 interface ChannelSpec {

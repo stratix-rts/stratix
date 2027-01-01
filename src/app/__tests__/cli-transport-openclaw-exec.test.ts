@@ -11,17 +11,18 @@
  *   3. 信封解析 —— usage / costUsd / error / 超时归类 / 不上送 session；
  *   4. 退出码 2 ⇒ 超时；
  *   5. **开关关 ⇒ argv 与现状逐项相同**（缺省路径行为不变的回归钉）；
- *   6. runtime（内存替身）—— TMPDIR 钉死、不挂中止钩子（终止只杀树、不拉第二条命令）、用量带到 done 与日志；
+ *   6. runtime（内存替身）—— TMPDIR / TSX_DISABLE_CACHE 钉死、不挂中止钩子、用量带到 done 与日志；
  *   7. `parseExitCode` 钩子的 runtime 契约（与具体 CLI 无关）；
  *   8. runtime（真进程：真实 child_process + 磁盘上的假 openclaw）—— 子进程**实际**拿到的 cwd / TMPDIR。
  *
  * 禁止事项：
  *   1. 真拉 openclaw —— 真机门禁是 scripts/sac-openclaw-exec-gate.sh（由父会话跑）；本文件的「真进程」
  *      跑的是磁盘上的假脚本；
- *   2. 读宿主 process.env 的开关 —— 本文件一律显式注入 adapter 参数（唯一动 process.env 的地方是
- *      STRATIX_CLI_ENV 那条优先级用例，用完在 finally 里还原，写法同 cli-transport-spawn-env.test.ts）。
+ *   2. 读宿主 process.env 的开关 —— 本文件一律显式注入 adapter 参数；少数优先级用例会临时改
+ *      STRATIX_CLI_ENV / OPENCLAW_CONFIG_PATH，都在 finally 里还原。
  */
 
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -30,6 +31,8 @@ import {
   createCliTransport,
   createNodeProcessFactory,
   createOpenclawAdapter,
+  buildPidNamespaceInvocation,
+  readHostPidNamespace,
   type CliAdapter,
   type ProcessFactory,
   type TransportEvent,
@@ -59,6 +62,9 @@ const WORKTREE = '/data/task-workspaces/task-1';
 const MODEL = 'provider/role-model-1';
 /** 合同里 `--config-override` 的 JSON 串（与 openclawExecConfigOverride() 的序列化逐字相同）。 */
 const OVERRIDE_JSON = JSON.stringify(openclawExecConfigOverride());
+/** 未显式覆盖时，argv 应使用进程环境配置；连它也没有才回退到当前用户 home。 */
+const DEFAULT_CONFIG_PATH =
+  process.env.OPENCLAW_CONFIG_PATH ?? path.join(os.homedir(), '.openclaw', 'openclaw.json');
 
 /** 成功信封里的可见回复。 */
 const TEXT = '做完了：README 已改成中文';
@@ -130,7 +136,7 @@ function flagValue(args: readonly string[], flag: string): string | undefined {
 // ============================================================================
 
 describe('exec 形态：argv（纯函数）', () => {
-  test('完整形状：agent exec --cwd <派单 cwd> --model <角色模型> --config-override <json> --json -- <prompt>', () => {
+  test('完整形状：agent exec --cwd <派单 cwd> --model <角色模型> --config <环境配置> --config-override <json> --json -- <prompt>', () => {
     expect(buildOpenclawExecArgs('把 README 改成中文', { cwd: WORKTREE, model: MODEL })).toEqual([
       'agent',
       'exec',
@@ -138,6 +144,8 @@ describe('exec 形态：argv（纯函数）', () => {
       WORKTREE,
       '--model',
       MODEL,
+      '--config',
+      DEFAULT_CONFIG_PATH,
       '--config-override',
       OVERRIDE_JSON,
       '--json',
@@ -150,6 +158,8 @@ describe('exec 形态：argv（纯函数）', () => {
     expect(buildOpenclawExecArgs('你好')).toEqual([
       'agent',
       'exec',
+      '--config',
+      DEFAULT_CONFIG_PATH,
       '--config-override',
       OVERRIDE_JSON,
       '--json',
@@ -162,6 +172,8 @@ describe('exec 形态：argv（纯函数）', () => {
       'exec',
       '--cwd',
       WORKTREE,
+      '--config',
+      DEFAULT_CONFIG_PATH,
       '--config-override',
       OVERRIDE_JSON,
       '--json',
@@ -180,8 +192,8 @@ describe('exec 形态：argv（纯函数）', () => {
     ];
     for (const prompt of prompts) {
       const args = buildOpenclawExecArgs(prompt, { cwd: WORKTREE });
-      // agent exec --cwd <W> --config-override <json> --json -- <prompt>
-      expect(args).toHaveLength(9);
+      // agent exec --cwd <W> --config <path> --config-override <json> --json -- <prompt>
+      expect(args).toHaveLength(11);
       expect(args[args.length - 2]).toBe('--');
       expect(args[args.length - 1]).toBe(prompt);
     }
@@ -217,6 +229,239 @@ describe('exec 形态：argv（纯函数）', () => {
       '--json',
     ]);
   });
+});
+
+// ============================================================================
+// 1b. R2：配置路径与每轮独立 bootstrap
+// ============================================================================
+
+describe('R2：exec 配置路径与独立 bootstrap', () => {
+  let sandbox = '';
+
+  beforeEach(() => {
+    sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'ocexec-r2-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  test('--config 与 prepare 的 OPENCLAW_CONFIG_PATH 同源，位于 --model 后、--config-override 前', async () => {
+    const configPath = path.join(sandbox, 'explicit config.json');
+    const adapter = createOpenclawAdapter({
+      exec: true,
+      env: { OPENCLAW_CONFIG_PATH: path.join(sandbox, 'channel.json') },
+    });
+    const prepared = (await adapter.prepare?.({
+      model: MODEL,
+      env: { OPENCLAW_CONFIG_PATH: configPath },
+    })) ?? {};
+    const args = adapter.buildArgs('你好', prepared);
+
+    expect(flagValue(args, '--config')).toBe(configPath);
+    expect(prepared.env?.OPENCLAW_CONFIG_PATH).toBe(configPath);
+    expect(args.indexOf('--model')).toBeLessThan(args.indexOf('--config'));
+    expect(args.indexOf('--config')).toBeLessThan(args.indexOf('--config-override'));
+    for (const flag of ['--isolated', '--local', '--state-dir']) expect(args).not.toContain(flag);
+  });
+
+  test('配置优先级：逐次 env > 通道 env > 进程 env > os.homedir() 默认路径', async () => {
+    const processConfig = path.join(sandbox, 'process.json');
+    const channelConfig = path.join(sandbox, 'channel.json');
+    const perCallConfig = path.join(sandbox, 'per-call.json');
+    const previous = process.env.OPENCLAW_CONFIG_PATH;
+    process.env.OPENCLAW_CONFIG_PATH = processConfig;
+    try {
+      expect(flagValue(buildOpenclawExecArgs('你好'), '--config')).toBe(processConfig);
+      const channel = createOpenclawAdapter({ exec: true, env: { OPENCLAW_CONFIG_PATH: channelConfig } });
+      expect(flagValue(channel.buildArgs('你好'), '--config')).toBe(channelConfig);
+      expect(flagValue(channel.buildArgs('你好', { env: { OPENCLAW_CONFIG_PATH: perCallConfig } }), '--config')).toBe(
+        perCallConfig
+      );
+
+      delete process.env.OPENCLAW_CONFIG_PATH;
+      expect(flagValue(buildOpenclawExecArgs('你好'), '--config')).toBe(
+        path.join(os.homedir(), '.openclaw', 'openclaw.json')
+      );
+    } finally {
+      if (previous === undefined) delete process.env.OPENCLAW_CONFIG_PATH;
+      else process.env.OPENCLAW_CONFIG_PATH = previous;
+    }
+  });
+
+  test('两次 prepare 各建一个 tmpDir 下的新 state dir；其它 env 与 TMPDIR 钉法不变', async () => {
+    const tmpDir = path.join(sandbox, 'data', 'tmp');
+    const configPath = path.join(sandbox, 'config.json');
+    const adapter = createOpenclawAdapter({
+      exec: true,
+      tmpDir,
+      env: { OPENCLAW_CONFIG_PATH: configPath, CHANNEL_ONLY: 'channel', SHARED: 'channel' },
+    });
+    const first = (await adapter.prepare?.({
+      env: { PER_CALL: 'call', SHARED: 'call', TMPDIR: '/per-call-tmp' },
+    })) ?? {};
+    const second = (await adapter.prepare?.({})) ?? {};
+
+    const firstState = first.env?.OPENCLAW_STATE_DIR;
+    const secondState = second.env?.OPENCLAW_STATE_DIR;
+    expect(firstState).toBeDefined();
+    expect(secondState).toBeDefined();
+    expect(firstState).not.toBe(secondState);
+    for (const stateDir of [firstState, secondState]) {
+      expect(path.dirname(stateDir ?? '')).toBe(tmpDir);
+      expect(path.basename(stateDir ?? '')).toMatch(/^openclaw-exec-bootstrap-[0-9a-f-]{36}$/);
+      expect(fs.statSync(stateDir ?? '').isDirectory()).toBe(true);
+    }
+    expect(first.env).toMatchObject({
+      CHANNEL_ONLY: 'channel',
+      PER_CALL: 'call',
+      SHARED: 'call',
+      TMPDIR: tmpDir,
+      OPENCLAW_CONFIG_PATH: configPath,
+    });
+    expect(flagValue(adapter.buildArgs('你好', first), '--config')).toBe(first.env?.OPENCLAW_CONFIG_PATH);
+  });
+
+  test('一次性 exec 钉死 TSX_DISABLE_CACHE=1：通道 / 逐次 env 显式给 0 也不能重开磁盘缓存', async () => {
+    const adapter = createOpenclawAdapter({
+      exec: true,
+      tmpDir: path.join(sandbox, 'cache-env'),
+      env: { TSX_DISABLE_CACHE: '0' },
+    });
+    const prepared = (await adapter.prepare?.({ env: { TSX_DISABLE_CACHE: '0' } })) ?? {};
+    expect(prepared.env?.TSX_DISABLE_CACHE).toBe('1');
+  });
+
+  test('tmpDir 缺席时在系统临时目录建 state dir，且不覆盖逐次 TMPDIR', async () => {
+    const adapter = createOpenclawAdapter({ exec: true });
+    const prepared = (await adapter.prepare?.({ env: { TMPDIR: '/per-call-tmp' } })) ?? {};
+    expect(path.dirname(prepared.env?.OPENCLAW_STATE_DIR ?? '')).toBe(os.tmpdir());
+    expect(fs.statSync(prepared.env?.OPENCLAW_STATE_DIR ?? '').isDirectory()).toBe(true);
+    expect(prepared.env?.TMPDIR).toBe('/per-call-tmp');
+  });
+});
+
+// ============================================================================
+// 1c. R2：生产拼参与真实 bwrap / PID namespace 联跑（假 CLI，不联网）
+// ============================================================================
+
+describe('R2：真实 bwrap 中的 exec 配置与 state 隔离', () => {
+  const bwrapAvailable =
+    process.platform === 'linux' && spawnSync('bwrap', ['--version'], { stdio: 'ignore' }).status === 0;
+  let sandbox = '';
+
+  beforeAll(() => {
+    if (!bwrapAvailable) return;
+    sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'ocexec-r2-bwrap-'));
+  });
+
+  afterAll(() => {
+    if (sandbox) fs.rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  (bwrapAvailable ? test : test.skip)(
+    '假 openclaw 经生产 argv/prepare + buildPidNamespaceInvocation：新 PID ns、配置/state 隔离、tsx 磁盘缓存禁用',
+    async () => {
+      const tmpDir = path.join(sandbox, 'data', 'tmp');
+      const configPath = path.join(sandbox, 'config', 'openclaw.json');
+      const probeWorktree = path.join(sandbox, 'task-worktree');
+      fs.mkdirSync(probeWorktree, { recursive: true });
+      const fakeCli = path.join(sandbox, 'fake-openclaw.js');
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fs.writeFileSync(configPath, '{"probe":"R2_CONFIG_OK"}\n');
+      fs.writeFileSync(
+        fakeCli,
+        `#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+const configIndex = args.indexOf('--config');
+if (configIndex < 0 || !args[configIndex + 1]) throw new Error('missing --config');
+const configPath = args[configIndex + 1];
+const configText = fs.readFileSync(configPath, 'utf8');
+const stateDir = process.env.OPENCLAW_STATE_DIR;
+if (!stateDir) throw new Error('missing OPENCLAW_STATE_DIR');
+const entriesBefore = fs.readdirSync(stateDir);
+const cwdEntries = fs.readdirSync(process.cwd());
+const cacheDir = path.join(process.cwd(), '.openclaw', 'tmp');
+let cacheMode = 'memory';
+if (process.env.TSX_DISABLE_CACHE) {
+  const cache = new Map();
+  cache.set('probe', 'in-memory');
+} else {
+  cacheMode = 'disk';
+  fs.mkdirSync(path.join(cacheDir, 'tsx-1000'), { recursive: true });
+  fs.writeFileSync(path.join(cacheDir, 'tsx-1000', 'probe-cache'), 'disk-cache');
+}
+fs.writeFileSync(path.join(stateDir, 'probe.txt'), process.env.R2_PROBE_LABEL || '');
+const result = {
+  args,
+  configPath,
+  configText,
+  stateDir,
+  entriesBefore,
+  stateText: fs.readFileSync(path.join(stateDir, 'probe.txt'), 'utf8'),
+  pidNamespace: fs.readlinkSync('/proc/self/ns/pid'),
+  label: process.env.R2_PROBE_LABEL,
+  cwdEntries,
+  tsxDisableCache: process.env.TSX_DISABLE_CACHE,
+  cacheMode,
+  cwdCacheExists: fs.existsSync(cacheDir),
+};
+process.stdout.write(JSON.stringify(result) + '\\n');
+`,
+        { mode: 0o755 }
+      );
+
+      const adapter = createOpenclawAdapter({ exec: true, tmpDir });
+      const hostNamespace = readHostPidNamespace();
+      const runProbe = async (label: string) => {
+        const prepared = (await adapter.prepare?.({
+          cwd: probeWorktree,
+          env: { OPENCLAW_CONFIG_PATH: configPath, R2_PROBE_LABEL: label, TSX_DISABLE_CACHE: '0' },
+        })) ?? {};
+        const args = buildOpenclawExecArgs('只做离线探针', prepared);
+        const invocation = buildPidNamespaceInvocation(fakeCli, args, hostNamespace, {
+          roRoot: true,
+          writableDirs: [tmpDir, probeWorktree],
+        });
+        const spawned = spawnSync(invocation.command, invocation.args, {
+          cwd: probeWorktree,
+          env: { ...process.env, ...prepared.env },
+          encoding: 'utf8',
+          timeout: 20000,
+        });
+        expect(spawned.error).toBeUndefined();
+        expect(spawned.status).toBe(0);
+        expect(spawned.stderr).toBe('');
+        const payload = JSON.parse(spawned.stdout) as Record<string, unknown>;
+        expect(spawned.stdout).toBe(`${JSON.stringify(payload)}\n`);
+        return { payload, prepared };
+      };
+
+      const first = await runProbe('first');
+      const second = await runProbe('second');
+      for (const { payload, prepared } of [first, second]) {
+        expect(payload.pidNamespace).not.toBe(hostNamespace);
+        expect(payload.configPath).toBe(configPath);
+        expect(payload.configText).toBe('{"probe":"R2_CONFIG_OK"}\n');
+        expect(payload.stateDir).toBe(prepared.env?.OPENCLAW_STATE_DIR);
+        expect(path.dirname(payload.stateDir as string)).toBe(tmpDir);
+        expect(payload.entriesBefore).toEqual([]);
+        expect(payload.stateText).toBe(payload.label);
+        expect(payload.args).toEqual([...buildOpenclawExecArgs('只做离线探针', prepared)]);
+        expect(payload.cwdEntries).toEqual([]);
+        expect(payload.tsxDisableCache).toBe('1');
+        expect(payload.cacheMode).toBe('memory');
+        expect(payload.cwdCacheExists).toBe(false);
+      }
+      expect(first.payload.label).toBe('first');
+      expect(second.payload.label).toBe('second');
+      expect(first.payload.stateDir).not.toBe(second.payload.stateDir);
+      expect(fs.existsSync(path.join(probeWorktree, '.openclaw', 'tmp'))).toBe(false);
+    },
+    30000
+  );
 });
 
 // ============================================================================
@@ -816,6 +1061,8 @@ describe('exec 形态 × runtime（内存替身）', () => {
       WORKTREE,
       '--model',
       MODEL,
+      '--config',
+      DEFAULT_CONFIG_PATH,
       '--config-override',
       OVERRIDE_JSON,
       '--json',
@@ -856,7 +1103,7 @@ describe('exec 形态 × runtime（内存替身）', () => {
 
     const env = fake.spawnOptions[0]?.env ?? {};
     expect(env.TMPDIR).toBe(tmpDir);
-    // 只钉 TMPDIR 这一个键：逐次 env / STRATIX_CLI_ENV 的其它键照旧带。
+    // 安全键之外，逐次 env / STRATIX_CLI_ENV 的其它键照旧带。
     expect(env.PER_CALL).toBe('1');
     expect(env.FROM_CLI_ENV).toBe('1');
     expect(fs.existsSync(tmpDir)).toBe(true);
@@ -867,11 +1114,13 @@ describe('exec 形态 × runtime（内存替身）', () => {
       { env: { TMPDIR: '/per-call', SHARED: 'call' } },
       { env: { OC_CHANNEL: 'channel', SHARED: 'channel' } }
     );
-    expect(fake.spawnOptions[0]?.env).toEqual({
+    expect(fake.spawnOptions[0]?.env).toMatchObject({
       TMPDIR: '/per-call',
       SHARED: 'call',
       OC_CHANNEL: 'channel',
+      OPENCLAW_CONFIG_PATH: DEFAULT_CONFIG_PATH,
     });
+    expect(fake.spawnOptions[0]?.env?.OPENCLAW_STATE_DIR).toBeDefined();
   });
 
   test('成功：信封 ⇒ message（带用量）+ done（exitCode 0、sessionId 恒 null、带同一份用量）+ 一行用量日志', async () => {
@@ -1309,6 +1558,8 @@ describe('exec 形态 × runtime（真进程）', () => {
         worktree,
         '--model',
         MODEL,
+        '--config',
+        DEFAULT_CONFIG_PATH,
         '--config-override',
         OVERRIDE_JSON,
         '--json',
