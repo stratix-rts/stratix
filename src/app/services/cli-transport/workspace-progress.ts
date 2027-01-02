@@ -13,7 +13,12 @@
  *   ① **HEAD 变化**：`git rev-parse HEAD` 与上一拍不同（worker 提交过）；
  *   ② **脏状态变化**：`git status --porcelain` 规范化签名与上一拍不同，
  *      或脏文件里**最大 mtime** 前移（worker 改了文件但还没 commit / 没 add）；
- *   ③ **活跃子进程**：主进程名下此刻有活的直接子进程（工具调用在场的廉价口径）。
+ *   ③ ~~**活跃子进程**~~ —— **不再是进展信号**（@since task_1798880927734_4 · 事故
+ *      task_1798869883100_9）：主进程名下有活的直接子进程，只说明「进程还在」，
+ *      **不说明「它在产出」** —— 拿它当进展，等于让一次零产出、零工作区改动的派单
+ *      把①级活动台账一路续命（事故实证：看门狗每拍都看到「主进程仍活 / 活跃子进程 1」，
+ *      工作区却零改动）。子进程数**保留为诊断信息**（写在 detail 里、只做留证），
+ *      但**不再**能把 progressed 顶成 true。
  *
  * ============ 只读纪律（与 workspace-git-activity.ts 同款）============
  *   只读：`rev-parse HEAD` / `status --porcelain` / `stat` / `/proc` 表——
@@ -263,27 +268,36 @@ export function createWorkspaceProgressTracker(options: {
     ) {
       reasons.push('脏文件 mtime 前移');
     }
-    if (childCount !== null && childCount > 0) {
-      reasons.push(`主进程名下有 ${childCount} 只活子进程`);
-    }
+    // 子进程数**只作诊断留证**（@since task_1798880927734_4）——「进程还在」不是
+    //   「它在产出」：它不再能把 progressed 顶成 true（事故 task_1798869883100_9
+    //   就是被「1 只活子进程」把零产出、零工作区改动的运行一路续命）。
+    const childNote =
+      childCount !== null && childCount > 0
+        ? `（诊断：主进程名下有 ${childCount} 只活子进程 —— 不作为进展证据）`
+        : '';
     if (reasons.length > 0) {
-      return { progressed: true, detail: reasons.join('；'), snapshot: current };
+      return { progressed: true, detail: reasons.join('；') + childNote, snapshot: current };
     }
-    return { progressed: false, detail: '三信号均无变化（或无证据）', snapshot: current };
+    return {
+      progressed: false,
+      detail: 'git 三信号均无变化（或无证据）' + childNote,
+      snapshot: current,
+    };
   };
 
   return {
     probe: (taskId, workspacePath, pid) => {
       const childCount = pid === null ? null : countChildren(pid);
-      // 无工作区挂载（普通聊天 / 租约缺席）⇒ git 类信号无证据：基线**不被更新**，
-      //   只剩 pid 信号可用（progressed = 有活子进程；绝无 mtime/HEAD 证据时不编造）。
+      // 无工作区挂载（普通聊天 / 租约缺席）⇒ git 类信号无证据：基线**不被更新**。
+      //   「有活子进程」**不是**进展证据（@since task_1798880927734_4）⇒ 无工作区时
+      //   一律 progressed = false（子进程数只写进 detail 做诊断留证）。
       if (workspacePath === null) {
-        const progressed = childCount !== null && childCount > 0;
         return {
-          progressed,
-          detail: progressed
-            ? `无工作区挂载；主进程名下有 ${childCount} 只活子进程`
-            : '无工作区挂载；无 pid 证据（pid 未观测或零活子进程）',
+          progressed: false,
+          detail:
+            childCount !== null && childCount > 0
+              ? `无工作区挂载；主进程名下有 ${childCount} 只活子进程（诊断信息，不作为进展证据）`
+              : '无工作区挂载；无 pid 证据（pid 未观测或零活子进程）',
           snapshot: null,
         };
       }

@@ -1,0 +1,41 @@
+[jest] pixelfx 源 = /home/hotjp/Work/stratix-world/vendor/pixelfx（来源：STRATIX_WORLD_PATH）
+FAIL src/app/services/cli-transport/__tests__/idle-dead-tree-zero-output.test.ts
+  runtime：进程树已死 + 整轮零输出 ⇒ 会话事件不得单独豁免（收尸）
+    ✓ OpenClaw 通道（事故形状）：零输出 + 进程树 dead + ②级活 ⇒ 到点收尸，回执带三级证据 (11 ms)
+    ✓ 车道体制（事故那一轮就在车道 qwen 里）⇒ 车道豁免预算不救这一形态 (1 ms)
+  runtime：进程树判活 ⇒ 首输出前的思考期照旧豁免（不误伤）
+    ✓ 产出型子进程在场 ⇒ 连过三拍都不杀（既有豁免 / 封顶语义不变） (3 ms)
+    ✓ 子树里有正在烧 CPU 的后代（busy descendants）⇒ 同样判活，照旧豁免 (1 ms)
+    ✓ ③级判活（CLI 进程此刻还在烧 CPU）⇒ 照旧豁免（②级不是唯一的活性证据） (1 ms)
+  runtime：进程树判不了（unknown）⇒ 不许当成 dead
+    ✓ ①级探针抛错（探不到快照）⇒ ②级判活时照旧豁免，不进新规则 (1 ms)
+  runtime：已有输出事件 ⇒ 旧行为不变（会话事件仍可豁免）
+    ✕ 产出过一次之后：零产出规则不进，照旧按探活豁免顺延 (3 ms)
+
+  ● runtime：已有输出事件 ⇒ 旧行为不变（会话事件仍可豁免） › 产出过一次之后：零产出规则不进，照旧按探活豁免顺延
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 1
+    + Received  + 3
+
+    - Array []
+    + Array [
+    +   "SIGTERM",
+    + ]
+
+      318 |
+      319 |     await jest.advanceTimersByTimeAsync(30);
+    > 320 |     expect(fake.kills).toEqual([]);
+          |                        ^
+      321 |     expect(receipts.at(-1)?.action).toBe('exempt');
+      322 |
+      323 |     fake.pushStdout(JSON.stringify({ type: 'result', is_error: false }));
+
+      at Object.<anonymous> (src/app/services/cli-transport/__tests__/idle-dead-tree-zero-output.test.ts:320:24)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 6 passed, 7 total
+Snapshots:   0 total
+Time:        3.309 s
+Ran all test suites matching /src\/app\/services\/cli-transport\/__tests__\/idle-dead-tree-zero-output.test.ts/i.
