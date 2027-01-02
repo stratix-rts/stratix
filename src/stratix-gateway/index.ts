@@ -101,7 +101,7 @@ import {
   type ProjectInstanceView,
 } from '../core/types';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
-import { initializeDatabase } from '../stratix-database';
+import { destroyDatabase, initializeDatabase } from '../stratix-database';
 import { createNocoDBService, type NocoDBServiceOptions } from '../stratix-nocodb';
 import { OrchestrationSync } from '../stratix-orchestration/OrchestrationSync';
 
@@ -2136,6 +2136,16 @@ export async function startGatewayService(
         console.log(summary);
       }
       logNoiseGate.dispose();
+    });
+
+    // 关库（@since task_1798878186980_26 · mission_1798872963601_41）：**最后一步**才关 ——
+    //   上面每一步都可能往库里写（service / review service / 落库点），它们停了才轮到关库。
+    //   why 必须显式关：sql.js 是**内存库**，落盘 = export 整库（adapter 的 close() 才做这件事）；
+    //   缺了这一步 ⇒ 优雅关闭时内存库被直接丢弃，最后一个防抖窗口（≤100ms）内的写入**静默丢失**
+    //   （实测：建档 program 后立刻 SIGTERM，重启后 program 读不回；等过防抖窗口再关才读得回）。
+    //   destroyDatabase（仓内既有导出）→ StratixDatabase.close() → adapter.close() ⇒ 先原子落盘再关内存库。
+    await runStep('Close database', () => {
+      destroyDatabase();
     });
 
     const exitCode = errors.length > 0 ? 1 : 0;
