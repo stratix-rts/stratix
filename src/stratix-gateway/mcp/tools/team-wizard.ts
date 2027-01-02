@@ -41,7 +41,11 @@ import { DEFAULT_INSTANCE_ID } from '../../../core/types';
 import { countCodePoints, optionalBoolean, optionalString, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
-import { runTeamBootstrap, type TeamBootstrapDomain } from './team-bootstrap';
+import {
+  runTeamBootstrap,
+  type BootstrapData,
+  type TeamBootstrapDomain,
+} from './team-bootstrap';
 
 // ============================================================================
 // 行业模板表（内置两类；未命中 ⇒ 通用工程队）
@@ -255,6 +259,61 @@ async function attachProgram(
   }
 }
 
+/**
+ * 这一轮到底该不该建 program（**终回执的一部分**）。
+ *
+ * why 不再按「回放」单列一支：回放路径**不走本函数** —— runTeamBootstrap 把台账里那份
+ *   **完整**终回执原样返回（program / program_note 与首次逐字段一致）。
+ *   改前那句「幂等回放 ⇒ program=null」是对调用方的谎：program 明明建过。
+ */
+async function resolveProgramOutcome(
+  host: McpHost,
+  goal: string,
+  data: BootstrapData,
+  confirm: boolean,
+): Promise<WizardProgramOutcome> {
+  if (!confirm) {
+    return { program: null, note: '计划面零写：program 不建档（confirm=true 落盘时才建）' };
+  }
+  const status = data.status as string | undefined;
+  if (status !== 'succeeded') {
+    return {
+      program: null,
+      note: '建队没走完（见 failed_step / error）：program 不建档 —— 不给一支没建成的队挂目标层编组',
+    };
+  }
+  return attachProgram(host, goal, (data.mission_id as string | null) ?? null);
+}
+
+/** 终回执的 next 段（计划面 / 没走完 / 建成了，三种形态各自说清下一步）。 */
+function buildNext(
+  goal: string,
+  data: BootstrapData,
+  program: WizardProgramView | null,
+): { readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly hint: string } {
+  const status = data.status as string | undefined;
+  const missionId = (data.mission_id as string | null) ?? null;
+  if (status === 'planned') {
+    return {
+      tool: 'stratix_team_wizard',
+      args: { goal: goal.trim(), confirm: true },
+      hint: '把 confirm 改成 true 就按这份计划落盘（建档 ×4 + 立编组 + 派工 + 接单开工 + 立目标层 program）',
+    };
+  }
+  if (status === 'failed') {
+    return {
+      tool: 'stratix_mission_status',
+      args: missionId ? { mission_id: missionId } : {},
+      hint: '建队没走完（见 failed_step / error）—— 已落地的角色与编组任务如实列出、不回滚；处置后重试请换一个 idempotencyKey',
+    };
+  }
+  return {
+    tool: 'stratix_mission_status',
+    args: missionId ? { mission_id: missionId } : {},
+    hint: `队伍已在看板上（编组任务 + 4 个单位）· 用 stratix_registry 复核名册；用 stratix_task_assign 给某位成员派活${program ? `；叶子任务挂进 program ${program.id}` : ''}`,
+  };
+}
+
 // ============================================================================
 // 工具注册项
 // ============================================================================
@@ -282,8 +341,12 @@ export const teamWizardTool: ToolSpec = {
     'program 服务未接入 / 被拒 ⇒ 团队照常建成，回执 program=null + program_note 如实说清。',
     'confirm 缺省 **true** = 直接落盘；confirm=false = 零写（只回计划）。',
     '硬前置（与界面向导同一套守门）：本项目要有**活跃 driver**（确认者）与**非空名册**。',
-    '幂等：同一个 idempotencyKey 重复调用回放首次建队回执（不再建第二支队、不再建 program）；台账在**进程内**',
-    '（网关重启即清空）：重启后同键会再建一队。',
+    '幂等：同一个 idempotencyKey 重复调用回放首次的**完整**终回执（不再建第二支队、不再建 program；',
+    '回放原样带回首次的 program / program_note —— 不写「回放所以 program=null」）；台账有界（32 条 FIFO，只淘汰已完成记录）。',
+    '作用域 = **实例 id + 幂等键** —— 不同实例用同一个键各建各的，互不串回执。',
+    '台账落点随宿主：挂了持久账的宿主（网关 / service）⇒ 账落在 <dataDir>/team-idempotency.json，**跨重启可恢复**；',
+    '没有 dataDir 的宿主（stdio 等）⇒ 回落**进程级**内存台账（网关重启即清空，重启后同键会再建一队）。',
+    '同键的建队没走完（台账里是未决记录）⇒ 后续同键调用 fail-closed（不再建一队）；要真正重做请换键。',
     '错误：invalid_arguments（目标为空 / 超长 / 名册为空 / 名册已满 / 拟名被拒）/ driver_not_active（本项目没有活跃 driver）/ internal_error。',
   ].join('\n'),
   inputSchema: {
@@ -308,7 +371,7 @@ export const teamWizardTool: ToolSpec = {
       idempotencyKey: {
         type: 'string',
         maxLength: 200,
-        description: '幂等键（选填）。同一个键重复调用回放首次建队回执，不再建第二支队。台账在进程内 —— 网关重启后不保留。',
+        description: '幂等键（选填）。同一个键重复调用回放首次的完整终回执（含 program），不再建第二支队。作用域含实例 id（不同实例同键各建各的）。台账随宿主：挂了持久账的宿主跨重启可恢复；无 dataDir 的宿主仅进程级（重启后不保留）。',
       },
     },
     required: ['goal'],
@@ -334,6 +397,9 @@ export const teamWizardTool: ToolSpec = {
     const template = wizardTeamTemplate(match.templateId);
 
     // —— 建队：组合 runTeamBootstrap（队形定死 + 行业模板注入；护栏不开覆盖）——
+    //   **program 是终回执的一部分**：由 finalizeExtra 在最外层补齐 —— 建队写面之后、
+    //   幂等账原子替换写最终回执**之前**（回放必须原样带回 program / program_note）。
+    //   回放路径不走这个钩子：runTeamBootstrap 直接把台账里那份**完整**终回执原样返回。
     const run = await runTeamBootstrap(host, {
       goal,
       template: WIZARD_FORMATION,
@@ -343,64 +409,33 @@ export const teamWizardTool: ToolSpec = {
       instanceId,
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
       domain: domainOf(template),
+      // 意图段记**实际**发起的工具名（向导经本件组合 ⇒ 台账里不留假名）。
+      tool: 'stratix_team_wizard',
+      finalizeExtra: async (data) => {
+        const programOutcome = await resolveProgramOutcome(host, goal, data, confirm);
+        return {
+          wizard: {
+            template: match.templateId,
+            template_label: template.label,
+            template_source: match.source,
+            matched_keywords: [...match.matchedKeywords],
+            note: match.note,
+            formation_locked: WIZARD_FORMATION,
+            worker_count: WIZARD_WORKER_COUNT,
+            guardrail_defaults: {
+              max_rework_rounds: WIZARD_GUARDRAIL_DEFAULTS.maxReworkRounds,
+              wip_limit: WIZARD_GUARDRAIL_DEFAULTS.wipLimit,
+              verification_stop_condition: WIZARD_GUARDRAIL_DEFAULTS.verificationStopCondition,
+            },
+            guardrail_overridable: false,
+          },
+          program: programOutcome.program,
+          program_note: programOutcome.note,
+          next: buildNext(goal, data, programOutcome.program),
+        };
+      },
     });
 
-    // —— 目标层 program（只在「本次真的建成了队」时挂；回放 / 零写 / 建队失败都不挂）——
-    let programOutcome: WizardProgramOutcome;
-    if (!confirm) {
-      programOutcome = { program: null, note: '计划面零写：program 不建档（confirm=true 落盘时才建）' };
-    } else if (run.replayed) {
-      programOutcome = {
-        program: null,
-        note: '幂等回放：本次没有建队，也没有再建 program（首次调用成功时的回执里有 program_id；可用 stratix_program_get 核对）',
-      };
-    } else if (run.data.status !== 'succeeded') {
-      programOutcome = {
-        program: null,
-        note: '建队没走完（见 failed_step / error）：program 不建档 —— 不给一支没建成的队挂目标层编组',
-      };
-    } else {
-      programOutcome = await attachProgram(host, goal, (run.data.mission_id as string | null) ?? null);
-    }
-
-    const missionId = (run.data.mission_id as string | null) ?? null;
-    const data = {
-      ...run.data,
-      wizard: {
-        template: match.templateId,
-        template_label: template.label,
-        template_source: match.source,
-        matched_keywords: [...match.matchedKeywords],
-        note: match.note,
-        formation_locked: WIZARD_FORMATION,
-        worker_count: WIZARD_WORKER_COUNT,
-        guardrail_defaults: {
-          max_rework_rounds: WIZARD_GUARDRAIL_DEFAULTS.maxReworkRounds,
-          wip_limit: WIZARD_GUARDRAIL_DEFAULTS.wipLimit,
-          verification_stop_condition: WIZARD_GUARDRAIL_DEFAULTS.verificationStopCondition,
-        },
-        guardrail_overridable: false,
-      },
-      program: programOutcome.program,
-      program_note: programOutcome.note,
-      next: run.data.status === 'planned'
-        ? {
-            tool: 'stratix_team_wizard',
-            args: { goal: goal.trim(), confirm: true },
-            hint: '把 confirm 改成 true 就按这份计划落盘（建档 ×4 + 立编组 + 派工 + 接单开工 + 立目标层 program）',
-          }
-        : run.data.status === 'failed'
-          ? {
-              tool: 'stratix_mission_status',
-              args: missionId ? { mission_id: missionId } : {},
-              hint: '建队没走完（见 failed_step / error）—— 已落地的角色与编组任务如实列出、不回滚；处置后重试请换一个 idempotencyKey',
-            }
-          : {
-              tool: 'stratix_mission_status',
-              args: missionId ? { mission_id: missionId } : {},
-              hint: `队伍已在看板上（编组任务 + 4 个单位）· 用 stratix_registry 复核名册；用 stratix_task_assign 给某位成员派活${programOutcome.program ? `；叶子任务挂进 program ${programOutcome.program.id}` : ''}`,
-            },
-    };
-    return toToolResult({ ok: true, data });
+    return toToolResult({ ok: true, data: run.data });
   },
 };

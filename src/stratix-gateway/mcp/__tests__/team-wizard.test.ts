@@ -22,6 +22,10 @@ import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import type { CharacterView, WorldState } from '../../../core/types';
 import type { ProgramServiceFailure } from '../../../app/services/program-service';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
 import { createTaskDriverService } from '../../../app/services/task-driver';
 import { DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS } from '../../../app/services/eval-optimize-loop';
 import { TEAM_GUARDRAIL_FACTS } from '../../../app/services/team-preview-service';
@@ -181,15 +185,19 @@ function expectWizardTeamBuilt(host: McpHost, data: WizardData): void {
 describe('stratix_team_wizard', () => {
   let store: CoreStore;
   let stopRuntime: () => void;
+  /** 落盘目录（幂等账落在这儿）—— 每例一份临时目录，跑完即清。 */
+  let dataDir: string;
 
   beforeEach(() => {
     store = makeStore();
     const runtime = createCoreRuntime({ store });
     stopRuntime = runtime.start();
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-team-wizard-'));
   });
 
   afterEach(() => {
     stopRuntime();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
   const makeHost = (overrides: Partial<CoreMcpHostOptions> = {}): McpHost =>
@@ -198,6 +206,8 @@ describe('stratix_team_wizard', () => {
       dispatch: emitCommand,
       // driver 注册表：没登记的项目回落内置副驾（ui-copilot）——与生产同口径。
       drivers: createTaskDriverService(),
+      // 落盘目录：显式给 ⇒ 幂等账走真落盘那份（生产同款路径；不给就回落进程级内存账）。
+      dataDir,
       ...overrides,
     });
 
@@ -453,7 +463,7 @@ describe('stratix_team_wizard', () => {
     expect(programService.created).toHaveLength(0);
   });
 
-  it('幂等回放：同一个 idempotencyKey 第二次不再建队、不再建 program，回执标 idempotent_replay', async () => {
+  it('幂等回放：同一个 idempotencyKey 第二次不再建队、不再建 program，回执标 idempotent_replay 且**原样带回 program**', async () => {
     const programService = stubProgramService();
     const host = makeHost({ programService });
     const first = await callWizard(host, { goal: '做一个像素游戏', idempotencyKey: 'wiz-1' });
@@ -465,9 +475,11 @@ describe('stratix_team_wizard', () => {
     expect(second.mission_id).toBe(first.mission_id);
     expect(host.getWorldState().characters).toHaveLength(5);
     expect(programService.created).toHaveLength(1);
-    // 回放不带 program 段（台账里存的是建队回执）—— 如实说清，不编造。
-    expect(second.program).toBeNull();
-    expect(second.program_note).toContain('幂等回放');
+    // 回放**原样带回**首次的 program / program_note ——
+    //   program 是终回执的一部分（task_1798860272026_1）：「回放所以 program=null」是对调用方的谎
+    //   （program 明明建过）；回放是「原样再给一次首次的终回执」，不是「按 id 重建一份近似品」。
+    expect(second.program).toEqual(first.program);
+    expect(second.program_note).toBe(first.program_note);
     // 向导段照旧（纯函数重算，同一句话同一个结果）。
     expect(second.wizard.template).toBe('game-dev');
   });

@@ -65,6 +65,12 @@ import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
 import { validateCharacterName } from '../../../core/character/name';
 import { CHARACTER_UNIT_ID_PREFIX } from '../../../core/character/unit-projection';
 import { scopeOf } from '../../../core/project/entity-scope';
+import {
+  createInMemoryTeamIdempotencyLedger,
+  type TeamIdempotencyLedger,
+  type TeamIdempotencyRecord,
+  type TeamIdempotencyScope,
+} from '../../../core/team/idempotency';
 import { SKIN_IDS } from '../../../core/theme/skin-registry';
 import { DEFAULT_INSTANCE_ID, isBindableAgentKind, type AgentKind } from '../../../core/types';
 import { countCodePoints, optionalBoolean, optionalEnum, optionalInteger, optionalString, requireString } from '../args';
@@ -155,24 +161,43 @@ type BootstrapRole = 'orchestrator' | 'worker' | 'reviewer';
 // 幂等台账（有界）
 // ============================================================================
 
-/** 幂等台账条数上限（满了丢最老的一条 ⇒ 内存有界）。 */
-const MAX_IDEMPOTENCY_RECORDS = 32;
+/**
+ * 幂等账的**兜底实例**：宿主没挂持久账（stdio 等没有 dataDir 的宿主）时用的**进程级**内存账。
+ *
+ * why 是模块级单例：`stratix_team_bootstrap` 与 `stratix_team_wizard` 必须共用**同一个**账本 ——
+ *   两件工具各持一份的话，同一个键在两件工具之间会看到两份不同的账（回放会串）。
+ *
+ * **边界如实说清**：这份兜底账**仅进程级**（网关重启即清空）—— 工具描述里如实写明，
+ *   不拿「幂等」两个字了事。宿主挂了持久账（`host.teamIdempotency`，生产 = Node 文件账）时
+ *   走的是那份**跨进程重建可恢复**的账。
+ */
+const fallbackIdempotencyLedger = createInMemoryTeamIdempotencyLedger();
+
+/** 取幂等账（宿主那份优先；没挂就回落进程级内存账）。 */
+function ledgerOf(host: McpHost): TeamIdempotencyLedger {
+  return host.teamIdempotency ?? fallbackIdempotencyLedger;
+}
+
+/** 把未知错误说成人话（回执里不甩栈）。 */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
- * 幂等台账（key → 首次回执的数据段）。
+ * 读幂等账（**fail-closed**：读不出来就拒，不降级成「空账本」）。
  *
- * **作用域 = 进程内**（网关重启即清空）—— 与既有 `stratix_team_create` 同款边界，
- *   工具描述里如实写明（不拿「幂等」两个字了事）。
+ * why 降级成空账本很危险：判不了账本状态当「没有记录」⇒ 同键会再建一队 ——
+ *   那正是本单要消灭的那件事。宁可这次建队被拒（有据可查），也不放行一次重复建队。
  */
-const idempotencyRecords = new Map<string, Record<string, unknown>>();
-
-function rememberIdempotency(key: string, data: Record<string, unknown>): void {
-  idempotencyRecords.delete(key);
-  idempotencyRecords.set(key, data);
-  while (idempotencyRecords.size > MAX_IDEMPOTENCY_RECORDS) {
-    const oldest = idempotencyRecords.keys().next();
-    if (oldest.done) break;
-    idempotencyRecords.delete(oldest.value);
+function readLedger(ledger: TeamIdempotencyLedger, scope: TeamIdempotencyScope): TeamIdempotencyRecord | null {
+  try {
+    return ledger.read(scope);
+  } catch (error) {
+    throw new McpToolError(
+      'internal_error',
+      `幂等账读不出来（${describeError(error)}）· 判不了账本状态，本次不放行建队`,
+      { hint: '查一下幂等账文件是否损坏（<dataDir>/team-idempotency.json）' },
+    );
   }
 }
 
@@ -730,7 +755,7 @@ function executeBootstrap(host: McpHost, plan: BootstrapPlan): BootstrapOutcome 
 // 回执
 // ============================================================================
 
-type BootstrapData = Readonly<Record<string, unknown>>;
+export type BootstrapData = Readonly<Record<string, unknown>>;
 
 function guardrailsData(plan: BootstrapPlan): Record<string, unknown> {
   return {
@@ -856,8 +881,12 @@ export const teamBootstrapTool: ToolSpec = {
     '护栏装配，不进名册、不占在制，幂等台账不消耗；回执带 dry_run: true 标记（形状与 confirm=false 的',
     '计划面同一张计划）。探针 / 审计调用在共享实例上的**零残留**形态 —— 缺省 false 照旧真建，不做自动探测。',
     '硬前置（与界面向导同一套守门）：本项目要有**活跃 driver**（确认者）与**非空名册**。',
-    '幂等：同一个 idempotencyKey 重复调用回放首次回执（不再建第二支队）；台账有界（32 条 FIFO）。',
-    '台账在**进程内**（网关重启即清空）：重启后同键会再建一队 —— 名册里会出现「…工人一」这种后缀名。',
+    '幂等：同一个 idempotencyKey 重复调用回放首次的**完整**终回执（不再建第二支队、不新增角色 / mission / program）；',
+    '台账有界（32 条 FIFO，只淘汰已完成记录）。作用域 = **实例 id + 幂等键** —— 不同实例用同一个键各建各的，互不串回执。',
+    '台账落点随宿主：挂了持久账的宿主（网关 / service）⇒ 账落在 <dataDir>/team-idempotency.json，**跨重启可恢复**；',
+    '没有 dataDir 的宿主（stdio 等）⇒ 回落**进程级**内存台账（网关重启即清空，重启后同键会再建一队 —— ',
+    '名册里会出现「…工人一」这种后缀名，工具描述不宣称跨重启）。',
+    '同键的建队没走完（台账里是未决记录）⇒ 后续同键调用 fail-closed（不再建一队）；要真正重做请换键。',
     '错误：invalid_arguments（目标为空 / 超长 / 歧义句 / 模板与句中信号不一致 / 人数撑不起队形 / 名册为空 /',
     '名册已满）/ driver_not_active（本项目没有活跃 driver）/ internal_error。',
   ].join('\n'),
@@ -919,7 +948,7 @@ export const teamBootstrapTool: ToolSpec = {
       idempotencyKey: {
         type: 'string',
         maxLength: 200,
-        description: '幂等键（选填）。同一个键重复调用回放首次回执，不再建第二支队。台账在进程内 —— 网关重启后不保留。',
+        description: '幂等键（选填）。同一个键重复调用回放首次的完整终回执，不再建第二支队。作用域含实例 id（不同实例同键各建各的）。台账随宿主：挂了持久账的宿主跨重启可恢复；无 dataDir 的宿主仅进程级（重启后不保留）。',
       },
     },
     required: ['goal'],
@@ -977,6 +1006,24 @@ export interface TeamBootstrapRunInput {
   readonly audit?: boolean;
   /** 向导注入的行业模板（本件单独调用 = undefined）。 */
   readonly domain?: TeamBootstrapDomain;
+  /**
+   * 发起这次建队的**工具名**（记进幂等账的意图段，审计用）。
+   *
+   * 缺省 = `stratix_team_bootstrap`；向导（`stratix_team_wizard`）经本件组合时显式传自己的名字 ——
+   *   意图里写「谁占了这个键」要写**真的**那个（不然台账里的审计信息是假的）。
+   */
+  readonly tool?: string;
+  /**
+   * 终回执附加段（向导用）：建队写面走完后、写最终回执**之前**调用，返回要并进终回执的那一段。
+   *
+   * why 需要它：向导的 `program` 是**终回执的一部分** —— 首次调用成功时 program 已在回执里，
+   *   幂等回放必须**原样带回** program / program_note（改前回放写「回放所以 program=null」，
+   *   那是对调用方的谎：program 明明建过）。
+   *   ⇒ 最外层组合必须**先**把 program 补齐、**再**让幂等账原子替换写最终回执。
+   *
+   * 缺省 = 不调用（`stratix_team_bootstrap` 单独调用时终回执就是它自己的形状，逐字不变）。
+   */
+  readonly finalizeExtra?: (data: BootstrapData) => Promise<Readonly<Record<string, unknown>>>;
 }
 
 /** 一次建队调用的结果：回执数据段 + 是否幂等回放（回放时不再建队、不派任何命令）。 */
@@ -1030,10 +1077,24 @@ export async function runTeamBootstrap(host: McpHost, input: TeamBootstrapRunInp
   }
 
   // —— 幂等回放（写面才消耗台账；计划面不消耗；audit 干跑不读台账 —— 探针不吃真建回执）——
-  if (confirm && input.audit !== true && idempotencyKey !== undefined) {
-    const replay = idempotencyRecords.get(idempotencyKey);
-    if (replay) {
-      return { data: { ...replay, idempotent_replay: true }, replayed: true };
+  //   作用域 = **实例 id + 幂等键**（不同实例用同一个键各建各的，互不串回执）。
+  const scope: TeamIdempotencyScope | null = idempotencyKey !== undefined
+    ? { instanceId, idempotencyKey }
+    : null;
+  const ledger = ledgerOf(host);
+  if (scope !== null && confirm && input.audit !== true) {
+    const existing = readLedger(ledger, scope);
+    if (existing !== null) {
+      if (existing.state === 'completed') {
+        // 回放 = 原样再给一次首次的**完整**终回执（不新增角色 / mission / program）。
+        return { data: { ...(existing.data ?? {}), idempotent_replay: true }, replayed: true };
+      }
+      // 未决（pending）⇒ fail-closed：终回执没落 = 状态不明 ⇒ 同键不得再建一队。
+      throw new McpToolError(
+        'internal_error',
+        `幂等键「${scope.idempotencyKey}」在实例「${scope.instanceId}」上还有一条未决记录（建队没走完）· 不得再建一队`,
+        { hint: '等首次调用收尾后重试；要真正重做请换一个 idempotencyKey' },
+      );
     }
   }
 
@@ -1116,14 +1177,60 @@ export async function runTeamBootstrap(host: McpHost, input: TeamBootstrapRunInp
   }
   // —— 零写面 / 写面 ——
   if (!confirm) {
-    return { data: planData(plan), replayed: false };
+    // 零写面：**完全不落幂等账**（计划面不是一次建队 —— 不占键、不留 pending）。
+    const data = planData(plan);
+    return { data: await withFinalizeExtra(input, data), replayed: false };
   }
+
+  // ① 先落 pending 意图（写失败 ⇒ **零副作用拒收**：一条命令都还没发出去）。
+  if (scope !== null) {
+    try {
+      ledger.begin(scope, { tool: input.tool ?? 'stratix_team_bootstrap', goal });
+    } catch (error) {
+      throw new McpToolError(
+        'internal_error',
+        `幂等账写入失败（pending 意图没落盘）：${describeError(error)} · 本次建队零副作用拒收`,
+        { hint: '查一下落盘目录是否可写；确认台账状态后再重试（换一个 idempotencyKey 也行）' },
+      );
+    }
+  }
+
+  // ② 建队（写面：立编组 → 建档 → 派工 → 检查点 → 接单开工）。
   const outcome = executeBootstrap(host, plan);
-  const data = buildData(plan, outcome, host);
-  if (idempotencyKey !== undefined) {
-    rememberIdempotency(idempotencyKey, data);
+  let data = buildData(plan, outcome, host);
+
+  // ③ 终回执附加段（向导的 program 在这里补齐）—— 必须在 finalize **之前**：
+  //    program 是终回执的一部分 ⇒ 回放要原样带回它。
+  data = await withFinalizeExtra(input, data);
+
+  // ④ 原子替换写最终完整回执（写失败 ⇒ pending **保留** ⇒ 同键后续调用 fail-closed）。
+  if (scope !== null) {
+    try {
+      ledger.finalize(scope, data);
+    } catch (error) {
+      throw new McpToolError(
+        'internal_error',
+        `幂等账完成写失败（pending 保留）：${describeError(error)} · 同键后续调用一律 fail-closed，不再建队`,
+        { hint: '这次建队已经落地（查名册 / 编组任务）；修好落盘后同键可回放，不要换键重做' },
+      );
+    }
   }
   return { data, replayed: false };
+}
+
+/**
+ * 终回执附加段（向导注入）。
+ *
+ * why 是**最外层组合**才能做的事：program 是建好队之后才建的（给一支没建成的队挂目标层编组 = 孤儿），
+ *   而 program 又必须进**终回执**（回放要原样带回它）⇒ 只能在建队写面之后、终回执落账之前补。
+ */
+async function withFinalizeExtra(
+  input: TeamBootstrapRunInput,
+  data: BootstrapData,
+): Promise<BootstrapData> {
+  if (!input.finalizeExtra) return data;
+  const extra = await input.finalizeExtra(data);
+  return { ...data, ...extra };
 }
 
 /** 绑定 CLI：从活跃 driver 对应的名册角色读 kind，认不得回落 claude-code（与既有链同口径）。 */
