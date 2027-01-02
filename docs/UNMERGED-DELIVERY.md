@@ -1,7 +1,7 @@
 # 未并回交付（unmerged delivery）—— 只读判定与读面口径
 
 > @since task_1797175679268_3；判据口径修正 @since task_1797202141806_16，R3 复刻 @since task_1797205767669_33；
-> stranded 残留受控废弃 @since task_1798848942274_16。
+> stranded 残留受控废弃 @since task_1798848942274_16；跨副本废弃 @since task_1798853564347_31。
 > 术语照 docs/UBIQUITOUS-LANGUAGE.md（血统 / 读口 / 写范围 / 编组任务）；
 > 本文件是**口径说明**，不是规范 —— MCP 工具契约的权威描述在 docs/MCP-SPEC.md §2.55。
 
@@ -111,4 +111,28 @@ spawnSync + 5000ms 超时 + `windowsHide`，**正结论（已并回）缓存**�
 
 操作指引：先读条目里的 `stranded_untracked`。要保留残留实现，就让 worker 补提交或按合同流程扩写范围后再并回；
 确认残留不再需要，才调用 `stratix_task_discard_delivery` 并给出具体 `reason`。这个出口只清理治理清单中的
-未提交残留事实，不是删除文件或撤销已经并回的提交。跨副本 `instanceId` 处置不在本口径内。
+未提交残留事实，不是删除文件或撤销已经并回的提交。
+
+## 8. 跨副本受控废弃（@since task_1798853564347_31）
+
+先用 `stratix_unmerged_deliveries { instanceId: "wsp_world" }` 确认目标副本里的交付，再把同一个
+`instanceId` 交给 `stratix_task_discard_delivery`，并以 **world 的活跃 driver** 调用：
+
+```json
+{
+  "taskId": "task_…",
+  "reason": "确认这份 world 交付不再需要",
+  "driver": "external:xunji",
+  "instanceId": "wsp_world"
+}
+```
+
+- 缺省不传 `instanceId` 时仍只认当前活跃副本，老调用与回执形状不变；显式传值才启用跨副本定位。
+- 任务、driver 鉴权、废弃账本/审计和回执都指向同一目标副本。sandbox 的活跃 driver 不能操作 world；
+  world 没有活跃 driver 时仍回 `driver_not_active`，显式副本不是绕过鉴权的通道。
+- 错副本、未知副本或任务实际属于另一副本均回 `task_not_found`，账本与审计零写入；重复调用仍按
+  `already_discarded` / `changed=false` 幂等处理，首次标记不改。
+- 全程不调用 `project.enter` / `project.exit`，不改 UI `activeInstanceId`，也不改世界快照。
+  `stratix_task.discard_delivery` 与旧工具入口复用同一 ToolSpec，参数和语义相同。
+- 显式跨副本回执、账本和审计带 `instance_id`；原始 ToolSpec 的 `poll.args.instance_id` 指向目标副本，
+  注册面按统一参数方言投影为 `poll.args.instanceId`。stranded 合并头的处置规则仍按 §7，不因跨副本改变。

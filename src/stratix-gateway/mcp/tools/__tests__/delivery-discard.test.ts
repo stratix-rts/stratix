@@ -20,14 +20,16 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import { ensureInstanceMirror, readInstanceWorldState } from '../../../../app/services/persistence/instance-loader-mirror';
 import { createTaskDriverService } from '../../../../app/services/task-driver';
 import type { TaskResultEnvelope, TaskResultService } from '../../../../app/services/task-result';
 import { createStore, type CoreStore } from '../../../../core/store';
-import { DEFAULT_INSTANCE_ID } from '../../../../core/types';
+import { DEFAULT_INSTANCE_ID, type ProjectInstanceId, type WorldState } from '../../../../core/types';
 import { createCoreMcpHost } from '../../context';
 import { McpToolError } from '../../envelope';
 import { buildToolRegistry } from '../../registry';
 import type { McpHost } from '../../types';
+import { stratixTaskTool } from '../domain';
 import {
   DELIVERY_DISCARD_AUDIT_FILE_NAME,
   DELIVERY_DISCARDS_FILE_NAME,
@@ -44,6 +46,7 @@ const REASON = '探针单，结论作废';
 
 interface DiscardData {
   readonly task_id: string;
+  readonly instance_id?: string;
   readonly status: 'discarded' | 'already_discarded';
   readonly changed: boolean;
   readonly verdict: 'unmerged' | 'unknown';
@@ -141,6 +144,56 @@ function makeHost(options: HostOptions): McpHost {
   };
 }
 
+const SANDBOX: ProjectInstanceId = DEFAULT_INSTANCE_ID;
+const WORLD: ProjectInstanceId = 'wsp_world';
+const WORLD_DRIVER = 'external:xunji';
+const SANDBOX_DRIVER = 'external:sandbox';
+
+interface CrossInstanceHostOptions {
+  readonly results: readonly TaskResultEnvelope[];
+  readonly merged?: boolean;
+  readonly claimWorldDriver?: boolean;
+  readonly defaultDriver?: string;
+}
+
+function makeCrossInstanceHost(options: CrossInstanceHostOptions): { readonly host: McpHost; readonly store: CoreStore } {
+  const worldCharacter = {
+    id: 'ch_world',
+    name: 'world 角色',
+    persona: 'world',
+    level: 1,
+    experience: 0,
+    agentKind: 'kimi' as const,
+    instanceId: WORLD,
+  };
+  const sandboxCharacter = { ...worldCharacter, id: 'ch_sandbox', name: 'sandbox 角色', instanceId: SANDBOX };
+  const store = createStore({ activeInstanceId: WORLD, characters: [worldCharacter] } as Partial<WorldState>);
+  ensureInstanceMirror(store);
+  store.replaceEntities({ missions: [], tasks: [], sessions: [], characters: [sandboxCharacter], units: [] });
+  store.patch({ activeInstanceId: SANDBOX });
+
+  const drivers = createTaskDriverService();
+  if (options.claimWorldDriver !== false) drivers.claim(WORLD, WORLD_DRIVER);
+  drivers.claim(SANDBOX, SANDBOX_DRIVER);
+  const taskResults: TaskResultService = {
+    get: async (taskId) => options.results.find((item) => item.taskId === taskId) ?? null,
+    list: async () => ({ tasks: [], nextCursor: null }),
+    wait: async () => null,
+  };
+  const host: McpHost = {
+    ...createCoreMcpHost({
+      store,
+      dispatch: () => undefined,
+      dataDir,
+      drivers,
+      defaultDriver: options.defaultDriver ?? SANDBOX_DRIVER,
+    }),
+    taskResults,
+    deliveryLineage: () => options.merged ?? false,
+  };
+  return { host, store };
+}
+
 async function discardCall(host: McpHost, args: Record<string, unknown>): Promise<DiscardData> {
   const tool = registry.getTool(deliveryDiscardTool.name)!;
   const result = await tool.handler(args, host);
@@ -157,7 +210,7 @@ async function discardError(host: McpHost, args: Record<string, unknown>): Promi
   throw new Error('预期废弃标记被拒，但受理成功了');
 }
 
-function readLedger(dataDir: string): { readonly discards: Record<string, { readonly task_id: string; readonly at: number; readonly by: string; readonly reason: string }> } {
+function readLedger(dataDir: string): { readonly discards: Record<string, { readonly task_id: string; readonly instance_id?: string; readonly at: number; readonly by: string; readonly reason: string }> } {
   return JSON.parse(fs.readFileSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME), 'utf8'));
 }
 
@@ -596,5 +649,208 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
     // 淘汰的是**最早**标记的那几条（后标的不该被踢）。
     expect(kept).not.toContain('task-0');
     expect(kept).toContain(`task-${MAX_DELIVERY_DISCARDS + 4}`);
+  });
+});
+
+describe('跨副本废弃标记 · 显式 instanceId', () => {
+  it('sandbox → world 成功：目标 driver 鉴权、账本/审计/回执同指 world，幂等且不改 UI 与世界快照', async () => {
+    const result = envelope('task-world', { instanceId: WORLD, driver: WORLD_DRIVER });
+    const { host, store } = makeCrossInstanceHost({ results: [result] });
+    const liveBefore = JSON.stringify(host.getWorldState());
+    const worldBefore = JSON.stringify(readInstanceWorldState(store, WORLD));
+
+    const first = await discardCall(host, {
+      taskId: result.taskId,
+      reason: '清理 world 的探针交付',
+      driver: WORLD_DRIVER,
+      instanceId: WORLD,
+    });
+
+    expect(first).toMatchObject({
+      task_id: result.taskId,
+      instance_id: WORLD,
+      status: 'discarded',
+      changed: true,
+      by: WORLD_DRIVER,
+      poll: { tool: 'stratix_unmerged_deliveries', args: { instanceId: WORLD } },
+    });
+    expect(readLedger(dataDir).discards[result.taskId]).toMatchObject({
+      task_id: result.taskId,
+      instance_id: WORLD,
+      by: WORLD_DRIVER,
+    });
+    expect(readAudit(dataDir)[0]).toMatchObject({
+      task_id: result.taskId,
+      instance_id: WORLD,
+      actor: WORLD_DRIVER,
+      outcome: 'discarded',
+    });
+    const firstRecord = readLedger(dataDir).discards[result.taskId];
+
+    const second = await discardCall(host, {
+      task_id: result.taskId,
+      reason: 'snake_case 重复清理',
+      driver: WORLD_DRIVER,
+      instance_id: WORLD,
+    });
+    expect(second).toMatchObject({
+      instance_id: WORLD,
+      status: 'already_discarded',
+      changed: false,
+      reason: '清理 world 的探针交付',
+      poll: { args: { instanceId: WORLD } },
+    });
+    expect(readLedger(dataDir).discards[result.taskId]).toEqual(firstRecord);
+    expect(readAudit(dataDir).map((line) => line.outcome)).toEqual(['discarded', 'already_discarded']);
+    expect(readAudit(dataDir)[1]).toMatchObject({ instance_id: WORLD, actor: WORLD_DRIVER });
+    expect(store.getState().activeInstanceId).toBe(SANDBOX);
+    expect(JSON.stringify(host.getWorldState())).toBe(liveBefore);
+    expect(JSON.stringify(readInstanceWorldState(store, WORLD))).toBe(worldBefore);
+  });
+
+  it('越权：sandbox 身份不能放行 world；world 未接管时显式副本仍 driver_not_active，均零落账', async () => {
+    const result = envelope('task-world-auth', { instanceId: WORLD, driver: WORLD_DRIVER });
+    const first = makeCrossInstanceHost({ results: [result] });
+    const wrongDriver = await discardError(first.host, {
+      taskId: result.taskId,
+      reason: 'sandbox 身份越权',
+      driver: SANDBOX_DRIVER,
+      instanceId: WORLD,
+    });
+    expect(wrongDriver.code).toBe('driver_not_active');
+    expect(String(wrongDriver.message)).toContain(WORLD);
+
+    const second = makeCrossInstanceHost({
+      results: [result],
+      claimWorldDriver: false,
+      defaultDriver: WORLD_DRIVER,
+    });
+    const inactive = await discardError(second.host, {
+      taskId: result.taskId,
+      reason: 'world 尚未接管',
+      instanceId: WORLD,
+    });
+    expect(inactive.code).toBe('driver_not_active');
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARD_AUDIT_FILE_NAME))).toBe(false);
+    expect(first.store.getState().activeInstanceId).toBe(SANDBOX);
+    expect(second.store.getState().activeInstanceId).toBe(SANDBOX);
+  });
+
+  it('错副本、未知副本与空副本参数都拒绝，不落账', async () => {
+    const results = [
+      envelope('task-world-scope', { instanceId: WORLD, driver: WORLD_DRIVER }),
+      envelope('task-sandbox-scope', { instanceId: SANDBOX, driver: SANDBOX_DRIVER }),
+    ];
+    const { host } = makeCrossInstanceHost({ results });
+
+    const wrongInstance = await discardError(host, {
+      taskId: 'task-sandbox-scope',
+      reason: 'sandbox 交付不能借 world 寻址',
+      driver: WORLD_DRIVER,
+      instanceId: WORLD,
+    });
+    expect(wrongInstance.code).toBe('task_not_found');
+    expect(String(wrongInstance.message)).toContain(WORLD);
+
+    const unknownInstance = await discardError(host, {
+      taskId: 'task-world-scope',
+      reason: '未知副本',
+      driver: WORLD_DRIVER,
+      instanceId: 'wsp_unknown',
+    });
+    expect(unknownInstance.code).toBe('task_not_found');
+
+    const emptyInstance = await discardError(host, {
+      taskId: 'task-world-scope',
+      reason: '空副本',
+      driver: WORLD_DRIVER,
+      instanceId: '   ',
+    });
+    expect(emptyInstance.code).toBe('invalid_arguments');
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARD_AUDIT_FILE_NAME))).toBe(false);
+  });
+
+  it('缺省旧调用：world 交付仍在 sandbox 报 task_not_found；sandbox 成功回执与账本不增 instance_id', async () => {
+    const results = [
+      envelope('task-world-default', { instanceId: WORLD, driver: WORLD_DRIVER }),
+      envelope('task-sandbox-default', { instanceId: SANDBOX, driver: SANDBOX_DRIVER }),
+    ];
+    const { host } = makeCrossInstanceHost({ results });
+
+    const oldError = await discardError(host, { taskId: 'task-world-default', reason: '缺省旧调用' });
+    expect(oldError.code).toBe('task_not_found');
+    expect(String(oldError.message)).toContain(`当前副本（${SANDBOX}）`);
+    expect(String(oldError.hint)).toContain('本工具不跨副本动手');
+
+    const data = await discardCall(host, { taskId: 'task-sandbox-default', reason: '缺省清理本副本' });
+    expect(data).not.toHaveProperty('instance_id');
+    expect(data.poll.args).toEqual({ instanceId: SANDBOX });
+    expect(readLedger(dataDir).discards['task-sandbox-default']).not.toHaveProperty('instance_id');
+    expect(readAudit(dataDir)[0]).not.toHaveProperty('instance_id');
+  });
+
+  it('world 的 stranded 合并头新语义仍可只废弃残留', async () => {
+    const result = envelope('task-world-stranded', {
+      instanceId: WORLD,
+      driver: WORLD_DRIVER,
+      untrackedNotCommitted: ['world-stranded.txt'],
+    });
+    const { host } = makeCrossInstanceHost({ results: [result], merged: true });
+
+    const data = await discardCall(host, {
+      taskId: result.taskId,
+      reason: '头部已并回，只清理 world 残留',
+      driver: WORLD_DRIVER,
+      instanceId: WORLD,
+    });
+    expect(data).toMatchObject({
+      instance_id: WORLD,
+      status: 'discarded',
+      discard_scope: 'stranded_untracked',
+      stranded_untracked: ['world-stranded.txt'],
+      head_verdict: 'merged',
+      poll: { args: { instanceId: WORLD } },
+    });
+  });
+
+  it('stratix_task.discard_delivery 复用同一 ToolSpec，跨副本入口同样可用', async () => {
+    const result = envelope('task-world-domain', { instanceId: WORLD, driver: WORLD_DRIVER });
+    const { host } = makeCrossInstanceHost({ results: [result] });
+    const domainRegistry = buildToolRegistry([deliveryDiscardTool, stratixTaskTool]);
+    const tool = domainRegistry.getTool('stratix_task')!;
+
+    const response = await tool.handler({
+      action: 'discard_delivery',
+      taskId: result.taskId,
+      reason: '域工具跨副本清理',
+      driver: WORLD_DRIVER,
+      instanceId: WORLD,
+    }, host);
+    const data = (response.structuredContent as { readonly ok: boolean; readonly data: DiscardData }).data;
+    expect(data).toMatchObject({
+      task_id: result.taskId,
+      instance_id: WORLD,
+      status: 'discarded',
+      by: WORLD_DRIVER,
+      poll: { args: { instanceId: WORLD } },
+    });
+  });
+});
+
+describe('跨副本废弃标记 · ToolSpec 内部回执', () => {
+  it('原始 handler 的 poll.args.instance_id 指向目标副本（注册面再按统一方言投影为 instanceId）', async () => {
+    const result = envelope('task-world-raw', { instanceId: WORLD, driver: WORLD_DRIVER });
+    const { host } = makeCrossInstanceHost({ results: [result] });
+    const response = await deliveryDiscardTool.handler({
+      task_id: result.taskId,
+      reason: '直验 ToolSpec 内部回执',
+      driver: WORLD_DRIVER,
+      instance_id: WORLD,
+    }, host);
+    const data = (response.structuredContent as { readonly ok: boolean; readonly data: DiscardData }).data;
+    expect(data.instance_id).toBe(WORLD);
+    expect(data.poll.args).toEqual({ instance_id: WORLD });
   });
 });

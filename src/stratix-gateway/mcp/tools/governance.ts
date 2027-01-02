@@ -66,7 +66,13 @@ import type { McpHost, ToolSpec } from '../types';
 // 角色名回查（在制占用明细里的「承接角色」要给人话名字）—— 与 mission.ts 同款取法。
 //   读面的副本解析与按副本取数也在这里（@since task_1798717413810_4 · R3）：
 //   读面一律缺省沙盒（界面切副本 / 退大厅不再改驾驶面读数），写面不走这条路。
-import { characterName, readScopeInstanceId, readWorldState } from './common';
+import {
+  characterName,
+  instanceDriverAuthorizationHost,
+  readScopeInstanceId,
+  readWorldState,
+  requestedWriteInstanceId,
+} from './common';
 // 合并台账读口（@since mission_1797805713196_13）：delivery-merges-audit.jsonl 的只读解析
 //   —— stratix_unmerged_deliveries 判「未并回」时要认 stratix_delivery_merge 记下的第二类排除事实。
 // 交付收敛与跨链收编辅助判定（@since task_1797970009553_8）：同 mission 链的 superseded 标记 +
@@ -2185,6 +2191,8 @@ export const MAX_DELIVERY_DISCARD_REASON_CODE_POINTS = 500;
 /** 一条废弃标记（谁、什么时候、哪条任务、为什么）。 */
 export interface DeliveryDiscardRecord {
   readonly task_id: string;
+  /** 显式跨副本标记的目标；缺省旧调用不写这个键。 */
+  readonly instance_id?: ProjectInstanceId;
   /** 标记时刻（毫秒时间戳）。 */
   readonly at: number;
   /** 归属 driver（审计的 who —— 必须是当时的活跃 driver）。 */
@@ -2254,15 +2262,23 @@ export function parseDeliveryDiscardsLedger(raw: string): DeliveryDiscardsLedger
     }
     const item = value as {
       readonly task_id?: unknown;
+      readonly instance_id?: unknown;
       readonly at?: unknown;
       readonly by?: unknown;
       readonly reason?: unknown;
     };
     if (typeof item.task_id !== 'string' || typeof item.at !== 'number' || !Number.isFinite(item.at)
-      || typeof item.by !== 'string' || typeof item.reason !== 'string') {
+      || typeof item.by !== 'string' || typeof item.reason !== 'string'
+      || (item.instance_id !== undefined && typeof item.instance_id !== 'string')) {
       throw new Error(`废弃账本 ${DELIVERY_DISCARDS_FILE_NAME} 里 ${taskId} 的记录字段不对`);
     }
-    discards[taskId] = { task_id: item.task_id, at: item.at, by: item.by, reason: item.reason };
+    discards[taskId] = {
+      task_id: item.task_id,
+      ...(item.instance_id === undefined ? {} : { instance_id: item.instance_id as ProjectInstanceId }),
+      at: item.at,
+      by: item.by,
+      reason: item.reason,
+    };
   }
   return {
     version: typeof record.version === 'number' ? record.version : 1,
@@ -2338,6 +2354,7 @@ interface DeliveryDiscardAuditLine {
   readonly at: number;
   readonly actor: string;
   readonly task_id: string;
+  readonly instance_id?: ProjectInstanceId;
   readonly reason: string;
   readonly outcome: 'discarded' | 'already_discarded';
 }
@@ -2391,6 +2408,7 @@ async function writeDeliveryDiscardsLedger(dataDir: string, ledger: DeliveryDisc
 export async function markDeliveryDiscard(input: {
   readonly dataDir: string;
   readonly taskId: string;
+  readonly instanceId?: ProjectInstanceId;
   readonly reason: string;
   readonly by: string;
   readonly at?: number;
@@ -2416,6 +2434,7 @@ export async function markDeliveryDiscard(input: {
         at,
         actor: input.by,
         task_id: input.taskId,
+        ...(input.instanceId === undefined ? {} : { instance_id: input.instanceId }),
         reason: input.reason,
         outcome: 'already_discarded',
       });
@@ -2423,6 +2442,7 @@ export async function markDeliveryDiscard(input: {
     }
     const record: DeliveryDiscardRecord = {
       task_id: input.taskId,
+      ...(input.instanceId === undefined ? {} : { instance_id: input.instanceId }),
       at,
       by: input.by,
       reason: input.reason,
@@ -2449,6 +2469,7 @@ export async function markDeliveryDiscard(input: {
         at,
         actor: input.by,
         task_id: input.taskId,
+        ...(input.instanceId === undefined ? {} : { instance_id: input.instanceId }),
         reason: input.reason,
         outcome: 'discarded',
       });
@@ -2541,10 +2562,11 @@ export const deliveryDiscardTool: ToolSpec = {
   description: [
     '把一条已完成（尚未并回基线，或头已并回但仍有未提交残留）、已失败或已取消的任务交付宣告作废（废弃标记）：写一行废弃账本 + 一行审计（谁、什么时候、哪条任务、为什么），并让后续续 WIP 派单预检不再把这份交付留下的未提交改动算成越界触点。',
     '何时用：探针单 / 半成品 / 与主线冲突的方案交付完却没并回，且它压着的改动正挡着下一单派单（续 WIP 预检判 wip_touched_outside_allowed）—— 先宣告作废，下一单才派得出去；失败或取消交付同理（保留工作区或空交付的合同外残留也挡着下一单）；头部已并回但结果信封仍带 outOfScopeUntracked / untrackedNotCommitted 时，也可只废弃这部分 stranded 残留；何时不用：交付没问题只是还没并回（照常并回）；已并回且没有未提交残留的没有可废弃的东西（本工具拒收）。',
-    '怎么用：带上 task_id 与 reason（reason 必填、逐字落审计）；重复标记同一条任务是幂等的 —— 回执 status=already_discarded、历史标记（时刻 / 归属 / 理由）不改，审计另记一行。头已并回、只清理 stranded 残留时，回执另带 discard_scope=stranded_untracked、stranded_untracked 文件清单与 head_verdict=merged，明确废弃范围不包括已并回头部。',
+    '怎么用：带上 task_id 与 reason（reason 必填、逐字落审计）；要清理另一本副本的交付时另带 instanceId（协议层也接受 instance_id）。重复标记同一条任务是幂等的 —— 回执 status=already_discarded、历史标记（时刻 / 归属 / 理由）不改，审计另记一行。头已并回、只清理 stranded 残留时，回执另带 discard_scope=stranded_untracked、stranded_untracked 文件清单与 head_verdict=merged，明确废弃范围不包括已并回头部。',
     '边界：只作废「交付」这一层 —— 不改任务相位、不合并、不推送、不删文件、不删工作区也不删分支（那些是并回收尾面的事）；判据是「这条交付现在还没并回基线，或头部已并回但仍有结果信封记录的未提交残留」，判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理并在回执里如实标 verdict=unknown；废弃失败或取消交付的前提是取消/失败现场已落盘（task-artifacts/<task_id>/ 下 delivery.json 或 workspace.diff 任一份在盘上），拿不到就拒收并指路先落证。',
-    '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计里的归属就是过鉴权的那个身份）。',
-    '错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ task_not_found（没有这条任务或它没有可废弃的交付）/ illegal_transition（这条任务还没跑完，或它已取消/失败但取消/失败现场未落盘，或它的交付已并回基线且没有未提交残留 —— 没有可废弃的东西）/ invalid_arguments（参数形状不对：task_id / reason 缺失或 reason 超长）/ internal_error（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。',
+    '跨副本：缺省不传 instanceId 时逐字保持当前活跃副本旧行为；显式传值时任务定位、driver 鉴权、账本/审计、回执与 poll.args.instance_id 全部指向目标副本，全程不调用 project.enter/exit、不改 UI activeInstanceId 或世界快照。错副本、未知副本与任务属于另一副本均按 task_not_found 拒。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是目标副本的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计里的归属就是过鉴权的那个身份）。',
+    '错误：driver_not_active（行使身份不是目标副本的活跃 driver，不可重试）/ task_not_found（没有这条任务、它没有可废弃的交付，或交付不属于指定副本）/ illegal_transition（这条任务还没跑完，或它已取消/失败但取消/失败现场未落盘，或它的交付已并回基线且没有未提交残留 —— 没有可废弃的东西）/ invalid_arguments（参数形状不对：task_id / reason 缺失、reason 超长或 instanceId 为空）/ internal_error（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -2565,15 +2587,21 @@ export const deliveryDiscardTool: ToolSpec = {
       //   端点缺省身份是**端点属性**，不是调用方属性（公共端点 external:mcp 被外部 agent 复用时，
       //   它不是项目的活跃 driver ⇒ 真实调用方被挡死，2026-12-16 真机事故同一形态）。
       driver: CALLER_DRIVER_ARG_PROPERTY,
+      instance_id: {
+        type: 'string',
+        minLength: 1,
+        description: '交付所属的目标副本 id（选填）；缺省保持当前活跃副本旧行为。显式传值时按该副本定位任务并核其活跃 driver，不切换 UI 副本。',
+      },
     },
     required: ['task_id', 'reason'],
   },
   async handler(args, host) {
-    // 先鉴权、后干活（与调度策略两件同款：零副作用的先拒）。
+    // 缺省路径先鉴权、后干活，顺序与旧调用一致；显式副本先只读定位任务，再按目标副本鉴权。
     // 身份取「driver 入参 → 端点缺省」（@since task_1797399499333_14，与 stratix_dispatch_policy_* 同一把尺）：
     //   形状不合规当场 invalid_arguments（不静默回落成端点身份），非活跃身份 driver_not_active（不可重试）。
     const driver = resolveCallerDriver(args, host);
-    authorizeDriver(host, driver);
+    const explicitInstance = requestedWriteInstanceId(args);
+    if (explicitInstance === null) authorizeDriver(host, driver);
     const taskId = requireString(args, 'task_id');
     const reason = requireString(args, 'reason');
     if (countCodePoints(reason) > MAX_DELIVERY_DISCARD_REASON_CODE_POINTS) {
@@ -2604,13 +2632,21 @@ export const deliveryDiscardTool: ToolSpec = {
         hint: '用 stratix_unmerged_deliveries 查清单里的 task_id',
       });
     }
-    // 写面：落在活 store 装的那本副本上（写哪本看哪本）—— 不用读面的缺省沙盒口径。
+    // 缺省写面仍认活 store 装的那本副本；显式 instanceId 只选目标，不替换 live store。
     const state = host.getWorldState();
-    const instanceId = writeInstanceId(args, state);
+    const instanceId = explicitInstance ?? writeInstanceId(args, state);
     if (!inInstanceScope(envelope, instanceId)) {
+      if (explicitInstance !== null) {
+        throw new McpToolError('task_not_found', `任务 ${taskId} 的交付不在指定副本（${instanceId}）—— 没有可废弃的交付`, {
+          hint: 'instanceId 必须来自 stratix_unmerged_deliveries 的副本口径，且要是这条交付实际所属的副本',
+        });
+      }
       throw new McpToolError('task_not_found', `任务 ${taskId} 的交付不在当前副本（${instanceId}）—— 没有可废弃的交付`, {
         hint: '切到那条交付所属的副本再标；本工具不跨副本动手',
       });
+    }
+    if (explicitInstance !== null) {
+      authorizeDriver(instanceDriverAuthorizationHost(host, instanceId), driver);
     }
     if (envelope.status !== 'completed') {
       // failed / cancelled 都是终态：保留工作区里的交付或空交付残留都可能压着同 base 的下一单。
@@ -2688,6 +2724,7 @@ export const deliveryDiscardTool: ToolSpec = {
       marked = await markDeliveryDiscard({
         dataDir: host.dataDir,
         taskId,
+        ...(explicitInstance === null ? {} : { instanceId }),
         reason,
         by,
       });
@@ -2698,6 +2735,7 @@ export const deliveryDiscardTool: ToolSpec = {
     }
     return toToolResult(ok({
       task_id: taskId,
+      ...(explicitInstance === null ? {} : { instance_id: instanceId }),
       status: marked.status,
       changed: marked.changed,
       verdict,

@@ -3942,22 +3942,23 @@ scripts/stratix-dispatch.py assign \
 
 **映射与落点**：工具 `src/stratix-gateway/mcp/tools/eval.ts`；守门与裁决的语义全部在服务 `EvalOptimizeLoopService`（`src/app/services/eval-optimize-loop.ts` 的 `applyDriverDecision` / `decideForTask`）—— MCP 工具与 HTTP 确认口是同一落点的两个入口；工具直调单测 `src/stratix-gateway/mcp/__tests__/eval-confirm.test.ts`，服务级四决策两拒绝直测 `src/app/__tests__/eval-confirm-service.test.ts`（approve_merge 用真 git worktree + 真 diffReader 验 headCommit 绑定）。**写面**：`readOnly=false`、经 `decideForTask` 改自循环状态（确认记录入账）。
 
-### 2.62 `stratix_task_discard_delivery`（v1.62 新增）
+### 2.62 `stratix_task_discard_delivery`（v1.62 新增；task_1798853564347_31 增补跨副本 instanceId）
 
 > **排序位**：第 10 位（排序位 3.5，紧跟 `stratix_unmerged_deliveries`，task 域写面）。
 > **新增工具**（task_1797304699299_13）：**交付废弃的受控标记口** —— 把一条**已完成但还没并回基线**的交付宣告作废（写一行废弃账本 + 一行审计），并让后续续 WIP 派单预检不再把这份交付留下的未提交改动算成越界触点。
+> **跨副本增补**（task_1798853564347_31）：选填 `instanceId` 可直接清理目标副本的交付，无需切换 UI 活跃副本。缺省不传仍是当前活跃副本旧语义；显式传值时任务定位、driver 鉴权、账本/审计与回执都指向同一目标副本，全程不调用 `project.enter` / `project.exit`，不改 `activeInstanceId` 或世界快照。
 
 **description**
 
 > 把一条已完成、尚未并回基线的任务交付宣告作废（废弃标记）：写一行废弃账本 + 一行审计（谁、什么时候、哪条任务、为什么），并让后续续 WIP 派单预检不再把这份交付留下的未提交改动算成越界触点。
 > **何时用**：探针单 / 半成品 / 与主线冲突的方案交付完却没并回，且它压着的改动正挡着下一单派单（续 WIP 预检判 `wip_touched_outside_allowed`）—— 先宣告作废，下一单才派得出去。
 > **何时不用**：交付没问题只是还没并回（照常并回）；已并回的没有可废弃的东西（本工具拒收）；只是想知道哪些交付悬着没并回 —— 用 `stratix_unmerged_deliveries`（只读清单）。
-> **边界**：只作废「交付」这一层 —— **不改任务相位、不合并、不推送、不删工作区也不删分支**（那些是并回收尾面的事）。判据是「这条交付现在还没并回基线」；判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理，并在回执里如实标 `verdict=unknown`（不猜结论）。跨副本的交付按 `task_not_found` 拒（本工具不跨副本动手）。
-> **入参**：`taskId`（必填）与 `reason`（必填，≤500 码点，**逐字落审计**）。顶层 `additionalProperties: false` —— 未知字段在 schema 门就被拒（先于必填检查）。
+> **边界**：只作废「交付」这一层 —— **不改任务相位、不合并、不推送、不删工作区也不删分支**（那些是并回收尾面的事）。判据是「这条交付现在还没并回基线」；判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理，并在回执里如实标 `verdict=unknown`（不猜结论）。缺省调用仍只认当前活跃副本；显式 `instanceId` 指向另一副本时可跨副本清理，但错副本、未知副本或任务实际属于另一副本仍按 `task_not_found` 拒。
+> **入参**：`taskId`（必填）、`reason`（必填，≤500 码点，**逐字落审计**）与 `instanceId`（选填，交付所属目标副本；下划线 `instance_id` 由 §2.0.1 拼写归一层收下）。顶层 `additionalProperties: false` —— 未知字段在 schema 门就被拒（先于必填检查）。
 > **幂等**：重复标记同一条任务是**幂等的** —— 回执 `status=already_discarded` / `changed=false`，**历史标记不改**（时刻 / 归属 / 理由都留第一次那一份），审计**另记一行** `outcome=already_discarded`（追得到谁又标了一次）。
-> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 `driver_not_active`（不可重试）。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算），**审计行的 actor 与废弃账本的 `by` 都是过鉴权的那个身份**。
+> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 行使身份必须是目标副本的活跃 driver，否则 `driver_not_active`（不可重试）。显式 `instanceId` 不会让 sandbox 身份放行 world，也不能绕过目标副本的 `driver_not_active`。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算），**审计行的 actor 与废弃账本的 `by` 都是过鉴权的那个身份**。
 > **driver 入参（可选 · v1.72 补 · task_1797399499333_14）**：`driver`（string，1..100 码点）—— 行使身份。端点缺省身份是**端点属性**、不是调用方属性：公共端点被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方被挡死（2026-12-16 真机事故）。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
-> **错误**：`driver_not_active`（行使身份不是本项目的活跃 driver，不可重试）/ `task_not_found`（没有这条任务或它没有已完成的交付）/ `illegal_transition`（这条任务还没跑完，或它的交付已并回基线 —— 没有可废弃的东西）/ `invalid_arguments`（参数形状不对：taskId / reason 缺失或 reason 超长，或 `driver` 形状不合规）/ `internal_error`（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。
+> **错误**：`driver_not_active`（行使身份不是目标副本的活跃 driver，不可重试）/ `task_not_found`（没有这条任务、它没有已完成的交付，或交付不属于指定副本）/ `illegal_transition`（这条任务还没跑完，或它的交付已并回基线 —— 没有可废弃的东西）/ `invalid_arguments`（参数形状不对：taskId / reason 缺失或 reason 超长、`driver` 形状不合规，或 `instanceId` 为空）/ `internal_error`（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。
 
 **inputSchema**
 
@@ -3972,7 +3973,8 @@ scripts/stratix-dispatch.py assign \
       "type": "string", "minLength": 1, "maxLength": 500,
       "description": "废弃理由（必填；逐字落审计账本；上限 500 码点）。"
     },
-    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" }
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" },
+    "instanceId": { "type": "string", "minLength": 1, "description": "交付所属的目标副本 id（选填）；缺省保持当前活跃副本旧行为。显式传值时按该副本定位任务并核其活跃 driver，不切换 UI 副本。" }
   },
   "required": ["taskId", "reason"],
   "additionalProperties": false
@@ -3996,6 +3998,8 @@ scripts/stratix-dispatch.py assign \
 
 `status` = `discarded`（本次真标记了）/ `already_discarded`（之前已标记，幂等，历史不改）；`changed` 同步报本次有没有改写标记；`verdict` = `unmerged`（判成未并回）/ `unknown`（判不了，如实标，不冒充结论）；`poll` 给出**查法**（回 `stratix_unmerged_deliveries` 读那条交付的当前状态）。
 
+显式 `instanceId` 调用时，成功与幂等回执都带 `instance_id=<目标副本>`，对应账本记录和审计行也带同一 `instance_id`；缺省调用不新增这些键。原始 ToolSpec 的 `poll.args.instance_id` 同样指向目标副本；注册面按 §2.0.1 的下一跳入参投影规则显示为 `poll.args.instanceId`，两种拼写都可用于下一次调用。
+
 **落盘（两份文件，有界）**：
 
 | 文件（`<dataDir>` 下） | 作用 | 有界口径 |
@@ -4007,7 +4011,7 @@ scripts/stratix-dispatch.py assign \
 
 落盘纪律：集合**原子替换**（同目录临时文件 `wx` + `rename`），审计**纯追加**（常态 O(1) 写，触发上限才整档重写）；**先写账本再记审计，审计记不上 ⇒ 账本退回原样并抛错**（记不上审计就不算落过账）。读口 fail-open（账本坏了按空集继续 + 如实报 `degraded`），写面**不** fail-open（坏账本整体拒写，不许拿空账本覆盖坏数据）。
 
-**映射与落点**：工具 `src/stratix-gateway/mcp/tools/governance.ts` 的 `deliveryDiscardTool`；判据 = `McpHost.taskResults.get`（任务结果信封）+ `McpHost.deliveryLineage`（血统探针，与 `stratix_unmerged_deliveries` **同一份**并回判定 —— 同一件事不许有两个口径）；归属闸 = `authorizeDriver`（与 `stratix_task_assign` / `stratix_dispatch_policy_set` **同一个判定函数**）；落盘 = `McpHost.dataDir` 下的两个文件（**不走状态机**、不进 `WorldState`、不进 SQLite，同 §2.57 合成记录那一类文件面写工具）。**写面**：`readOnly=false`。
+**映射与落点**：工具 `src/stratix-gateway/mcp/tools/governance.ts` 的 `deliveryDiscardTool`；判据 = `McpHost.taskResults.get`（任务结果信封）+ `McpHost.deliveryLineage`（血统探针，与 `stratix_unmerged_deliveries` **同一份**并回判定 —— 同一件事不许有两个口径）；归属闸 = `authorizeDriver`（与 `stratix_task_assign` / `stratix_dispatch_policy_set` **同一个判定函数**；显式副本通过只读目标副本上下文鉴权，不改 live store）；落盘 = `McpHost.dataDir` 下的两个文件（**不走状态机**、不进 `WorldState`、不进 SQLite，同 §2.57 合成记录那一类文件面写工具）。**写面**：`readOnly=false`。
 
 **读口同步**：`stratix_unmerged_deliveries`（仍是只读工具，分类未变）每个条目多一个**状态位** `discarded: boolean`，废弃了的条目另带 `discard: {by, at, reason}` —— **废弃了也照列**（悄悄从清单里除名就是「冒充消失」）；总数 `discarded_count` 与账本状态 `discard_ledger_state`（`ok` / `missing` / `degraded` / `unavailable`）一并如实报出。
 
