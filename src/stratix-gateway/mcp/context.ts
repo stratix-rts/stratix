@@ -65,6 +65,7 @@ import type {
   TaskStopOutcome,
   SteerDeliveryOutcome,
 } from '../../app/services/task-service';
+import { createNodeTeamIdempotencyStore } from '../../app/services/team-idempotency-store';
 import { createUsageLedger } from '../../app/services/usage-ledger-node';
 import { createUsageLedgerReader, type UsageLedgerReader } from '../../app/services/usage-reading';
 import {
@@ -80,6 +81,7 @@ import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
+import type { TeamIdempotencyLedger } from '../../core/team/idempotency';
 // 挂起 / 恢复写面（@since task_1798476695694_22 · S3 T4 §6 组 5/7）：窄口工厂与缺省落库通路。
 import {
   createDefaultTaskPersist,
@@ -243,6 +245,14 @@ export interface CoreMcpHostOptions {
   readonly readUsageLedger?: UsageLedgerReader['readUsageLedger'];
   /** usage 账本目录；缺省与 gateway 一样走 resolveRuntimePaths()。 */
   readonly dataDir?: string;
+  /**
+   * 建队幂等账（@since task_1798860272026_1 · mission_1798860184562_1），透传到 `host.teamIdempotency`：
+   * `stratix_team_bootstrap` 与 `stratix_team_wizard` 共用的**唯一**幂等真源。
+   *
+   * 缺省 = 按 dataDir 现场装一份 Node 文件账（`<dataDir>/team-idempotency.json`，原子替换写）——
+   *   与备忘录存储 / usage 账目读口同款缺省组装口径。显式注入优先（单测用替身驱动失败分支）。
+   */
+  readonly teamIdempotency?: TeamIdempotencyLedger;
   /**
    * 备忘录存储（@since v3.3，task_1797477892077_1 · 三层分域备忘录）—— 接到 `host.memo`：
    * 副驾面四件备忘录工具（列 / 读 / 写 / 删）的唯一落点。
@@ -704,6 +714,21 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const memo = options.memo ?? createNodeMemoStore({
     dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
   });
+  // 建队幂等账（task_1798860272026_1 · mission_1798860184562_1）：**有 dataDir 时装同一份** Node 文件账
+  //   （`<dataDir>/team-idempotency.json`，原子替换写）—— `stratix_team_bootstrap` 与
+  //   `stratix_team_wizard` 共用这一个真源（不各持一份私有台账：各持一份 = 两边的账本会漂）。
+  //   跨进程重建可恢复 ⇒ 网关重启后同键回放首次**完整**终回执，不再复制一支队
+  //   （改前只有进程内 32 条 FIFO：见 reports/design/one-sentence-team-r7.md 的实测）。
+  //   单测环境（NODE_ENV=test）且没显式给 dataDir ⇒ **不装** ⇒ 工具回落到进程级内存账
+  //   （单测不该往用户真实数据目录写文件 —— 仓库既有口径见 agent-detection.ts 的 persistEnabled；
+  //   显式给了 dataDir 的一律落 —— 测试用临时目录）。
+  const teamIdempotency = options.teamIdempotency ?? (
+    options.dataDir !== undefined || process.env.NODE_ENV !== 'test'
+      ? createNodeTeamIdempotencyStore({
+        dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
+      })
+      : undefined
+  );
   // 写面调用方名单（mission_1798519797778_147 · caller-guard）：显式入参优先、环境变量
   //   STRATIX_MCP_CALLER 后备；两处都没有 ⇒ null ⇒ 不挂键（门不存在，行为逐字不变）。
   const mcpWriteCallers = resolveMcpWriteCallerConfig({
@@ -947,6 +972,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 备忘录存储（@since v3.3，task_1797477892077_1）：没给就按 dataDir 现场装一份 ——
     //   四件备忘录工具据此如实读写，不回空清单冒充「真没有备忘录」。
     ...(memo ? { memo } : {}),
+    // 建队幂等账（task_1798860272026_1）：两件建队工具共用的唯一幂等真源。
+    //   缺省不挂这个键 ⇒ 工具回落到进程级内存账（仅进程级，工具描述里如实写明）。
+    ...(teamIdempotency ? { teamIdempotency } : {}),
     // 项目注册表（@since task_1797345040499_19）：项目域四件工具的唯一落点。
     //   缺省不挂这个键 ⇒ 工具如实报 internal_error（绝不回空清单冒充「真没有项目」）。
     ...(options.projectRegistry ? { projectRegistry: options.projectRegistry } : {}),

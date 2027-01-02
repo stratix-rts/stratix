@@ -87,6 +87,7 @@ import type { MissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
+import type { TeamIdempotencyLedger } from '../../core/team/idempotency';
 import type { CharacterView, HudCommand, ProjectInstanceId, TaskStatus, WorldState } from '../../core/types';
 import type {
   DeliveryHeadTipVerdict,
@@ -1811,6 +1812,20 @@ export interface McpHost {
    *   也不假装「已经记上了」。
    */
   readonly dataDir?: string;
+  /**
+   * **建队幂等账**（@since task_1798860272026_1 · mission_1798860184562_1）——
+   * `stratix_team_bootstrap` 与 `stratix_team_wizard` 共用的**唯一**幂等真源
+   * （按实例隔离、跨进程重建可恢复）。
+   *
+   * why 是端口：账本要落盘（落在 service 进程的 dataDir 下），协议层与工具层不认识文件系统 ——
+   *   与缺口账本 / 需求门账本 / 调度策略同一纪律。纯契约在 `src/core/team/idempotency.ts`，
+   *   Node 落盘实现在 `src/app/services/team-idempotency-store.ts`（原子替换写）。
+   * 生产实现 = `createCoreMcpHost` 在有 dataDir 时装同一份（见 context.ts）——
+   *   **两件工具共用这一个实例**，不各持一份私有台账（各持一份 = 两边看到的账本会漂）。
+   * 缺省 = 本进程没有落盘目录（stdio 等宿主）⇒ 工具回落到**进程级**内存账
+   *   （仅进程级，网关重启即清空 —— 工具描述里如实写明，不宣称跨重启）。
+   */
+  readonly teamIdempotency?: TeamIdempotencyLedger;
   /**
    * **usage 账目读口**（SAC L2 · v1.60）—— `stratix_usage_list` 的唯一数据面：读全部天的
    * token 账目事件并 join 任务索引（character / instance 维）。

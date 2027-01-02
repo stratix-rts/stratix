@@ -18,6 +18,10 @@ import { DEFAULT_MISSION_TOKEN_BUDGET_TOKENS } from '@stratix-rts/task-engine';
 import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
 import { createTaskDriverService } from '../../../app/services/task-driver';
 import { DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS } from '../../../app/services/eval-optimize-loop';
 import {
@@ -143,15 +147,19 @@ function dutySentenceOf(persona: string): string {
 describe('stratix_team_bootstrap', () => {
   let store: CoreStore;
   let stopRuntime: () => void;
+  /** 落盘目录（幂等账落在这儿）—— 每例一份临时目录，跑完即清。 */
+  let dataDir: string;
 
   beforeEach(() => {
     store = makeStore();
     const runtime = createCoreRuntime({ store });
     stopRuntime = runtime.start();
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-team-bootstrap-'));
   });
 
   afterEach(() => {
     stopRuntime();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
   const makeHost = (overrides: Partial<CoreMcpHostOptions> = {}): McpHost =>
@@ -160,6 +168,8 @@ describe('stratix_team_bootstrap', () => {
       dispatch: emitCommand,
       // driver 注册表：没登记的项目回落内置副驾（ui-copilot）——与生产同口径。
       drivers: createTaskDriverService(),
+      // 落盘目录：显式给 ⇒ 幂等账走真落盘那份（生产同款路径；不给就回落进程级内存账）。
+      dataDir,
       ...overrides,
     });
 
