@@ -103,6 +103,7 @@ import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-l
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import { LANE_TABLE, createTaskService } from '../../app/services/task-service';
+import { createUsageLedger } from '../../app/services/usage-ledger-node';
 import type {
   DeliverableExistenceProbe,
   TaskService,
@@ -1116,6 +1117,13 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     sessions: deps.sessions,
     onTaskSettled: deps.onTaskSettled,
     onMissionSettled: deps.onMissionSettled,
+    // pull 实耗与 push/wake 落同一本账；显式注入优先，append 自吞错误只 warn。
+    onPullRoundUsage:
+      deps.onPullRoundUsage ??
+      createUsageLedger({
+        dataDir,
+        warn: deps.logger ?? ((line: string): void => console.warn(line)),
+      }).append,
     // 基础设施相位失败的编组留痕（@since task_1797096446632_29）：工作区创建失败 ⇒
     //   任务如实 failed，但**不**把编组任务打成 cancelled（留在原相位，可重派）。
     //   给了才传（缺省 ⇒ 组合根自己接默认实现，见 stratix-service.ts）。

@@ -6205,7 +6205,14 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
       scripts: [
         scripted(
           message('干着'),
-          done('干完了', { input: 120, output: 40, total: 160 }),
+          {
+            type: 'done',
+            exitCode: 0,
+            text: '干完了',
+            sessionId: null,
+            usage: { input: 120, output: 40, total: 160 },
+            model: 'provider/actual-done',
+          },
         ),
       ],
     });
@@ -6225,6 +6232,7 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
         round: attemptsAtClaim,
         inputTokens: 120,
         outputTokens: 40,
+        model: 'provider/actual-done',
         at: expect.any(Number),
       },
     ]);
@@ -6235,7 +6243,10 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
   test('回合上报 token 用量：error 事件同样上报；没带 usage ⇒ 不调上报口；上报口抛错 ⇒ 回合照常收尾', async () => {
     // error 分支：带 usage 也收。
     const errored = makePullHarness({
-      scripts: [scripted({ type: 'error', message: '上游炸了', code: 'timeout', usage: { input: 7, output: 3, total: 10 } })],
+      scripts: [scripted(
+        { type: 'error', message: '上游炸了', code: 'timeout', usage: { input: 7, output: 3, total: 10 }, model: 'provider/actual-error' },
+        { type: 'error', message: 'exit 1', code: 'nonzero_exit', usage: { input: 7, output: 3, total: 10 }, model: 'provider/actual-error' },
+      )],
     });
     const erroredTask = await claimedPull(errored);
     const erroredAttemptsBeforeRound = taskOf(errored, erroredTask.id).pipeline?.attempts ?? 0;
@@ -6244,11 +6255,15 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
       round: { action: 'failed' },
     });
     expect(errored.roundUsage).toEqual([
-      { taskId: erroredTask.id, round: erroredAttemptsBeforeRound, inputTokens: 7, outputTokens: 3, at: expect.any(Number) },
+      { taskId: erroredTask.id, round: erroredAttemptsBeforeRound, inputTokens: 7, outputTokens: 3, model: 'provider/actual-error', at: expect.any(Number) },
     ]);
 
-    // done 不带 usage（CLI 没给）⇒ 不调上报口，回合照常收尾。
-    const bare = makePullHarness({ scripts: [scripted(message('做'), done('做完'))] });
+    // done 不带 usage（CLI 没给）⇒ 即使有实跑 model 也不调上报口，不制造 0 账。
+    const bare = makePullHarness({
+      scripts: [scripted(message('做'), {
+        type: 'done', exitCode: 0, text: '做完', sessionId: null, model: 'provider/actual-without-usage',
+      })],
+    });
     const bareTask = await claimedPull(bare);
     expect(await bare.service.runPullTaskRound({ taskId: bareTask.id })).toMatchObject({ ok: true });
     expect(bare.roundUsage).toEqual([]);
@@ -6274,7 +6289,14 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
       scripts: [
         scripted(
           message('干着'),
-          done('干完了', { input: 120, output: 40, total: 160, cached: 80 }),
+          {
+            type: 'done',
+            exitCode: 0,
+            text: '干完了',
+            sessionId: null,
+            usage: { input: 120, output: 40, total: 160, cached: 80 },
+            model: 'provider/actual-cached-done',
+          },
         ),
       ],
     });
@@ -6289,6 +6311,7 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
         inputTokens: 120,
         cachedTokens: 80,
         outputTokens: 40,
+        model: 'provider/actual-cached-done',
         at: expect.any(Number),
       },
     ]);
@@ -6301,6 +6324,7 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
           message: '上游炸了',
           code: 'timeout',
           usage: { input: 7, output: 3, total: 10, cached: 2 },
+          model: 'provider/actual-cached-error',
         }),
       ],
     });
@@ -6317,6 +6341,7 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
         inputTokens: 7,
         cachedTokens: 2,
         outputTokens: 3,
+        model: 'provider/actual-cached-error',
         at: expect.any(Number),
       },
     ]);

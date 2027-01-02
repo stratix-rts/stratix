@@ -74,10 +74,10 @@
  * cwd 供给（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）：子进程工作目录由注入的
  *   `CwdProvider` 端口供给（缺省实现返回 undefined ⇒ 与今天逐字节一致）—— 见「resolveCwd」。
  *
- * 用量与退出码（@since B06a · SAC）：adapter 可在 message / error 事件上带可选的 `usage` / `costUsd`
- *   （TransportEvent 词汇表字段，CLI 自报才有）—— 运行时把**最后见到**的那份带到收尾 `done` 上，并在收尾时
- *   打一行日志（`[cli-transport] <kind> 用量 input=… output=… total=…`）：上层今天还不落用量，
- *   服务日志是它唯一出得来的地方（真机门禁据此判「usage 非空」）。
+ * 用量与退出码（@since B06a · SAC）：adapter 可在 message / error 事件上带可选的 `usage` / `costUsd` / `model`
+ *   （TransportEvent 词汇表字段，CLI 自报才有）—— 运行时把**最后见到**的那份带到收尾 `done` 与普通
+ *   `nonzero_exit` 上，并在收尾时打一行日志（`[cli-transport] <kind> 用量 input=… output=… total=…`）。
+ *   pull 回合再由 task-service 上报到既有 usage 账；缺报仍是 unknown，不补 0。
  *   adapter 还可选地提供 `parseExitCode(exitCode, stderrTail)`：进程非 0 退出、且没有被更具体的判定命中时，
  *   运行时**只**采纳它返回的 `error` 事件（取代 `nonzero_exit`）；没提供 / 返回 null / 抛错 ⇒ 行为逐字不变。
  *   两者都不认识任何一家 CLI 的字段（openclaw 的翻译在 adapters/openclaw.ts）。
@@ -1851,7 +1851,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (event.costUsd !== undefined) seenCostUsd = event.costUsd;
       if (event.model !== undefined) seenModel = event.model;
     };
-    /** 带进收尾 done 的用量字段（一个都没见到 ⇒ `{}`，done 形状与改动前逐字相同）。 */
+    /** 带进收尾 done / 普通 nonzero_exit 的用量字段（一个都没见到 ⇒ `{}`，事件形状与改动前逐字相同）。 */
     const usageFields = (): TransportUsageFields => ({
       ...(seenUsage !== undefined ? { usage: seenUsage } : {}),
       ...(seenCostUsd !== undefined ? { costUsd: seenCostUsd } : {}),
@@ -3533,6 +3533,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           code: 'nonzero_exit',
           deathChain,
           ...phaseField('settling'),
+          ...usageFields(),
         };
         return;
       }

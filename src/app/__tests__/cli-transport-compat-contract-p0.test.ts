@@ -214,7 +214,7 @@ describe('fixture 驱动的契约测试（七家逐家重放）', () => {
     const events = parseOpenclawOutput(readWhole('openclaw-2026.12.1-agent-result.json'));
     expect(events).toEqual([
       { type: 'session', sessionId: 'stratix-task055-1792943657' },
-      { type: 'message', text: '蓝鲸号' },
+      { type: 'message', text: '蓝鲸号', model: 'glm-5.3' },
     ]);
   });
 

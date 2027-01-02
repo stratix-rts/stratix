@@ -14,7 +14,8 @@
  *      {"runId":"...","status":"ok","summary":"completed",
  *       "result":{"payloads":[{"text":"..."}],"meta":{"durationMs":...,
  *       "agentMeta":{"sessionId":"...","provider":"...","model":"..."},"aborted":false}}}
- *      —— 文本在 result.payloads[].text，会话 id 在 result.meta.agentMeta.sessionId。
+ *      —— 文本在 result.payloads[].text，会话 id 在 result.meta.agentMeta.sessionId；
+ *      实跑 usage / costUsd / model 也在 result.meta.agentMeta，复用 exec 的校验规则搬到事件上。
  *      （task_035 时只认顶层扁平信封，两处都解析不到 —— 实证 bug，task_055 修。）
  *   ② 扁平简形（历史兼容）：{"payloads":[{"text":"..."}],"meta":{...},"delivery":{...}}
  *      与 {"result":"...","sessionId":"..."}。
@@ -209,6 +210,9 @@ export function parseOpenclawOutput(text: string): readonly TransportEvent[] {
   const resultMeta = asRecord(result?.meta);
   const agentMeta = asRecord(resultMeta?.agentMeta);
 
+  // gateway 的实跑事实与 exec 扁平信封同键，复用同一份校验与字段规则。
+  const usageFields = parseOpenclawExecUsage(agentMeta ?? {});
+
   // —— 会话 id：信封各处都可能出现，都认一遍（哪处有就用哪处；新旧两代全覆盖）——
   const meta = asRecord(doc.meta);
   const delivery = asRecord(doc.delivery);
@@ -256,11 +260,11 @@ export function parseOpenclawOutput(text: string): readonly TransportEvent[] {
       if (value) text2 = text2 ? `${text2}\n${value}` : value;
     }
   }
-  if (text2) events.push({ type: 'message', text: text2 });
+  if (text2) events.push({ type: 'message', text: text2, ...usageFields });
 
   // —— 失败：aborted / 错误信封（两代形状的 aborted 都认）——
   if (meta?.aborted === true || resultMeta?.aborted === true) {
-    events.push({ type: 'error', message: 'openclaw 运行被中止', code: 'cli_error' });
+    events.push({ type: 'error', message: 'openclaw 运行被中止', code: 'cli_error', ...usageFields });
     return events;
   }
   const error = asRecord(doc.error) ?? asRecord(result?.error);
@@ -268,7 +272,7 @@ export function parseOpenclawOutput(text: string): readonly TransportEvent[] {
     const data = asRecord(error.data);
     const message = asString(data?.message) ?? asString(error.message) ?? 'openclaw 报错';
     // 上游 429 也走这条路（openclawErrorEvent：限流语境 ⇒ rate_limited，否则照旧 cli_error）。
-    events.push(openclawErrorEvent(message));
+    events.push({ ...openclawErrorEvent(message), ...usageFields });
   }
 
   return events;
@@ -431,7 +435,7 @@ function asNonNegativeNumber(value: unknown): number | null {
 }
 
 /**
- * 从 exec 信封里取用量字段（见文件头「嵌入式 exec 形态」）。
+ * 从 exec 扁平信封或 gateway 的 agentMeta 里取用量字段（两种形状在这里同键）。
  *   - `usage` 的三个计数**齐全**才带 `usage`（缺一个就整个不带 —— 不拿两个数冒充一份用量）；
  *   - `cached`（缓存命中，@since task_1798833566736_16）在三个计数齐全时**额外**读 `usage.cacheRead`：
  *     非法（负 / NaN / Infinity / 非数）或缺席 ⇒ 只省略 cached，**不拖丢整份合法 usage**；
