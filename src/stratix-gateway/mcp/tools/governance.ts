@@ -1063,9 +1063,9 @@ async function readResultsWindow(
   return results.slice(0, limit);
 }
 
-/** 单条已完成信封的判定结论（判别联合：unknown 的条数要如实报账，入列与否单独说）。 */
+/** 单条终态信封的判定结论（判别联合：unknown 的条数要如实报账，入列与否单独说）。 */
 type JudgedDelivery =
-  | { readonly verdict: 'unmerged'; readonly entry: NeedsYouUnmergedDeliveryInput }
+  | { readonly verdict: 'unmerged'; readonly entry: NeedsYouUnmergedDeliveryInput; readonly headMerged: boolean }
   | { readonly verdict: 'unknown' }
   /** @since task_1797854573942_16：failed 任务**没留下交付快照** ⇒ 压根没有交付可谈
    *  （不是「判不了」—— 判不了的是血统，压根没交付是另一回事，不混进 unknown_count）。 */
@@ -1105,8 +1105,9 @@ export function judgeDeliveryEnvelope(result: TaskResultEnvelope, probe: Deliver
   const subject: DeliveryLineageSubject = { status: result.status, headCommit: head, baseCommit: base };
   // 合同内外未提交文件都是悬空实现；老信封两个键都缺省 ⇒ 行为不变。
   const stranded = strandedUntracked(result);
-  const unmergedEntry = (): Extract<JudgedDelivery, { readonly verdict: 'unmerged' }> => ({
+  const unmergedEntry = (headMerged = false): Extract<JudgedDelivery, { readonly verdict: 'unmerged' }> => ({
     verdict: 'unmerged',
+    headMerged,
     entry: {
       id: result.taskId,
       // goalTitle 是服务端从需求全文推导的标题；没有就让它落到缺省「未并回交付：任务 <id>」。
@@ -1124,7 +1125,7 @@ export function judgeDeliveryEnvelope(result: TaskResultEnvelope, probe: Deliver
       return stranded.length > 0 ? unmergedEntry() : { verdict: 'no_delivery' };
     }
     const failedVerdict = probeFailedDeliveryLineage(subject, probe);
-    if (failedVerdict === 'merged' && stranded.length > 0) return unmergedEntry();
+    if (failedVerdict === 'merged' && stranded.length > 0) return unmergedEntry(true);
     if (failedVerdict !== 'unmerged') return { verdict: failedVerdict };
     return unmergedEntry();
   }
@@ -1134,7 +1135,7 @@ export function judgeDeliveryEnvelope(result: TaskResultEnvelope, probe: Deliver
     return stranded.length > 0 ? unmergedEntry() : { verdict: 'unknown' };
   }
   const verdict = probeDeliveryLineage(subject, probe);
-  if (verdict === 'merged' && stranded.length > 0) return unmergedEntry();
+  if (verdict === 'merged' && stranded.length > 0) return unmergedEntry(true);
   if (verdict !== 'unmerged') return { verdict };
   return unmergedEntry();
 }
@@ -1882,7 +1883,7 @@ export const unmergedDeliveriesTool: ToolSpec = {
   description: [
     '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；docs 线交付（@since task_1798415991026_31）改按基线表判：是 origin/docs/product-atlas 的祖先同样算已并回，不列；**例外**：stratix_delivery_merge 的合并台账（@since mission_1797805713196_13）记了该任务已并回、且台账里的并回提交自己就在当前基线血统上 ⇒ 判「已并回」不列 —— cherry-pick 并回的交付信封 head 永远不在血统上，只有台账记得它真落了基线；只读判定，不合并、不推送）。',
     'failed 交付也进清单（@since task_1797854573942_16）：failed 任务若**留下了交付快照**（工作区分支长出过提交 —— 典型形态：门禁全绿后死在「写交付报告」步，真机 m35），那笔交付同样悬空 ⇒ 照列（判据与 completed 交付同一把尺，只是资格门的 status 不同）；failed 任务**没留快照**的压根没有交付，不列、也不混进 unknown_count。并回这批交付用 stratix_delivery_merge 的 merge_failed=true（原生并回通道）；宣告作废用 stratix_task_discard_delivery。',
-    '**悬空实现**也进清单（@since task_1798636931699_8 · 事故 task_1798591671078_5）：收尾时**没进任何提交**的文件（只躺在任务工作区里 ⇒ 交付头里根本没有它们 ⇒ 那部分实现**从未并回基线**）⇒ 这份交付即便「交付头已在血统上」也照列（此前按「只看交付头」判已并回就整条不列 ⇒ 实证 unmerged=0，而实现全在工作区没进提交 = 空壳交付被当成完成）；这类条目带 stranded_untracked（没进提交的文件清单）—— 并回该分支**不会**把它们带进基线（它们不在任何提交里），要么让 worker 补提交，要么改合同把它们登记进写范围。',
+    '**悬空实现**也进清单（@since task_1798636931699_8 · 事故 task_1798591671078_5）：收尾时**没进任何提交**的文件（只躺在任务工作区里 ⇒ 交付头里根本没有它们 ⇒ 那部分实现**从未并回基线**）⇒ 这份交付即便「交付头已在血统上」也照列（此前按「只看交付头」判已并回就整条不列 ⇒ 实证 unmerged=0，而实现全在工作区没进提交 = 空壳交付被当成完成）；这类条目带 stranded_untracked（没进提交的文件清单）—— 并回该分支**不会**把它们带进基线（它们不在任何提交里），要么让 worker 补提交，要么改合同把它们登记进写范围；确认残留不再需要时，用 stratix_task_discard_delivery 只废弃这部分残留（头部已并回的事实不改写）。',
     '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
     '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；**已被宣告废弃的交付不列**（@since mission_1797525504779_18：discard 账本是第一类排除事实 —— task_id 在 discards 里即判已废弃，无论 reason；本轮排除条数见 discarded_excluded_count，账本状态见 discard_ledger_state）；**合并台账记了已并回的也不列**（@since mission_1797805713196_13：delivery-merges-audit 台账是第二类排除事实 —— 台账 outcome=merged/already_merged 且台账并回提交经同一探针判「在当前基线血统上」才排除；台账没记录、或台账提交判不了 / 不在血统上 ⇒ 照列不假绿；本轮排除条数见 merged_excluded_count，台账状态见 merge_ledger_state，读不动时降级照旧按分支实况报）——两类排除事实都只收窄清单：排除的事实留在账本与审计里，不丢。',
     '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 且未被两类排除事实排除的总数见 unmerged_count（本轮废弃排除条数见 discarded_excluded_count，本轮合并台账排除条数见 merged_excluded_count）。',
@@ -2515,7 +2516,7 @@ async function failureSceneOnDisk(
 }
 
 /**
- * 受控标记口（`stratix_task_discard_delivery`）—— 把一条**已完成但还没并回**、
+ * 受控标记口（`stratix_task_discard_delivery`）—— 把一条**已完成且还没并回（或头部已并回但仍有残留）**、
  * **已失败**或**已取消**的交付宣告作废。
  *
  * 为什么要这个口：交付做完却不并回（探针单 / 半成品 / 与主线冲突的方案）时，
@@ -2538,12 +2539,12 @@ export const deliveryDiscardTool: ToolSpec = {
   readOnly: false,
   errors: ['invalid_arguments', 'task_not_found', 'illegal_transition', 'driver_not_active', 'internal_error'],
   description: [
-    '把一条已完成（尚未并回基线）、已失败或已取消的任务交付宣告作废（废弃标记）：写一行废弃账本 + 一行审计（谁、什么时候、哪条任务、为什么），并让后续续 WIP 派单预检不再把这份交付留下的未提交改动算成越界触点。',
-    '何时用：探针单 / 半成品 / 与主线冲突的方案交付完却没并回，且它压着的改动正挡着下一单派单（续 WIP 预检判 wip_touched_outside_allowed）—— 先宣告作废，下一单才派得出去；失败或取消交付同理（保留工作区或空交付的合同外残留也挡着下一单）；何时不用：交付没问题只是还没并回（照常并回）；已并回的没有可废弃的东西（本工具拒收）。',
-    '怎么用：带上 task_id 与 reason（reason 必填、逐字落审计）；重复标记同一条任务是幂等的 —— 回执 status=already_discarded、历史标记（时刻 / 归属 / 理由）不改，审计另记一行。',
-    '边界：只作废「交付」这一层 —— 不改任务相位、不合并、不推送、不删工作区也不删分支（那些是并回收尾面的事）；判据是「这条交付现在还没并回基线」，判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理并在回执里如实标 verdict=unknown；废弃失败或取消交付的前提是取消/失败现场已落盘（task-artifacts/<task_id>/ 下 delivery.json 或 workspace.diff 任一份在盘上），拿不到就拒收并指路先落证。',
+    '把一条已完成（尚未并回基线，或头已并回但仍有未提交残留）、已失败或已取消的任务交付宣告作废（废弃标记）：写一行废弃账本 + 一行审计（谁、什么时候、哪条任务、为什么），并让后续续 WIP 派单预检不再把这份交付留下的未提交改动算成越界触点。',
+    '何时用：探针单 / 半成品 / 与主线冲突的方案交付完却没并回，且它压着的改动正挡着下一单派单（续 WIP 预检判 wip_touched_outside_allowed）—— 先宣告作废，下一单才派得出去；失败或取消交付同理（保留工作区或空交付的合同外残留也挡着下一单）；头部已并回但结果信封仍带 outOfScopeUntracked / untrackedNotCommitted 时，也可只废弃这部分 stranded 残留；何时不用：交付没问题只是还没并回（照常并回）；已并回且没有未提交残留的没有可废弃的东西（本工具拒收）。',
+    '怎么用：带上 task_id 与 reason（reason 必填、逐字落审计）；重复标记同一条任务是幂等的 —— 回执 status=already_discarded、历史标记（时刻 / 归属 / 理由）不改，审计另记一行。头已并回、只清理 stranded 残留时，回执另带 discard_scope=stranded_untracked、stranded_untracked 文件清单与 head_verdict=merged，明确废弃范围不包括已并回头部。',
+    '边界：只作废「交付」这一层 —— 不改任务相位、不合并、不推送、不删文件、不删工作区也不删分支（那些是并回收尾面的事）；判据是「这条交付现在还没并回基线，或头部已并回但仍有结果信封记录的未提交残留」，判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理并在回执里如实标 verdict=unknown；废弃失败或取消交付的前提是取消/失败现场已落盘（task-artifacts/<task_id>/ 下 delivery.json 或 workspace.diff 任一份在盘上），拿不到就拒收并指路先落证。',
     '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计里的归属就是过鉴权的那个身份）。',
-    '错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ task_not_found（没有这条任务或它没有可废弃的交付）/ illegal_transition（这条任务还没跑完，或它已取消/失败但取消/失败现场未落盘，或它的交付已并回基线 —— 没有可废弃的东西）/ invalid_arguments（参数形状不对：task_id / reason 缺失或 reason 超长）/ internal_error（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。',
+    '错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ task_not_found（没有这条任务或它没有可废弃的交付）/ illegal_transition（这条任务还没跑完，或它已取消/失败但取消/失败现场未落盘，或它的交付已并回基线且没有未提交残留 —— 没有可废弃的东西）/ invalid_arguments（参数形状不对：task_id / reason 缺失或 reason 超长）/ internal_error（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -2642,10 +2643,13 @@ export const deliveryDiscardTool: ToolSpec = {
     //   orchestration.judgeFailedRescue 同一份实现（信封按形状取 workspace 段；failed 挡在调用侧）；
     //   completed 信封不走这段（judgeDeliveryEnvelope 已有自己的 merged 拒收，逐字不变）；
     //   台账没账 / 探针判不出 ⇒ 判不了冲突，照旧往下走（verdict=unknown 如实报，不假绿）。
+    //   唯一例外：结果信封确有 stranded 残留时，已并回的是头部，未提交残留仍可受控废弃；
+    //   废弃账本与审计沿用同一份，回执另行点名 discard_scope，不改写头部与合并账事实。
+    const stranded = strandedUntracked(envelope);
     const rescueConflicted = envelope.status === 'failed'
       ? await judgeFailedRescue(host, envelope, taskId)
       : null;
-    if (rescueConflicted) {
+    if (rescueConflicted && stranded.length === 0) {
       throw new McpToolError(
         'illegal_transition',
         `任务 ${taskId} 的交付已并回当前基线（合并台账记有 merge_commit=${rescueConflicted.mergeCommit}）—— 已并回的交付没有可废弃的东西`,
@@ -2673,6 +2677,8 @@ export const deliveryDiscardTool: ToolSpec = {
         { hint: '已并回的交付本来就不进未并回清单；要撤的是还没并回、准备丢弃的那条' }
       );
     }
+    const strandedHeadDiscard = judged.verdict === 'unmerged'
+      && (judged.headMerged || rescueConflicted !== null);
     const verdict = judged.verdict === 'unmerged' ? 'unmerged' : 'unknown';
     // 留痕记**过鉴权的那个身份**（@since task_1797399499333_14）：入参给了 driver 就是它，
     //   没给就是端点缺省身份 —— 审计要看出是谁宣告作废的，不能只记端点。
@@ -2695,6 +2701,12 @@ export const deliveryDiscardTool: ToolSpec = {
       status: marked.status,
       changed: marked.changed,
       verdict,
+      ...(strandedHeadDiscard ? {
+        discard_scope: 'stranded_untracked',
+        stranded_untracked: stranded,
+        head_verdict: 'merged',
+        detail: '交付头已并回当前基线；本次只废弃结果信封记录的未提交残留，不改写头部、任务相位或合并台账',
+      } : {}),
       reason: marked.record.reason,
       by: marked.record.by,
       at: marked.record.at,
@@ -2703,9 +2715,8 @@ export const deliveryDiscardTool: ToolSpec = {
       poll: { tool: 'stratix_unmerged_deliveries', args: { instance_id: instanceId } },
       // 废弃的是一条**失败**交付时多带一句说明（@since task_1797320297060_32）：
       //   completed 的回执形状逐字不变（这个键只在 failed 分支出现）。
-      //   why 要说：status=discarded 说的是「废弃动作的结果」，不是任务相位 ——
-      //   父会话看回执要能一眼分出「废弃了一条失败交付」（它的条目不会进未并回清单：
-      //   那份清单只扫已完成交付）。
+      //   why 要说：status=discarded 说的是「废弃动作的结果」，不是任务相位；
+      //   failed_is_truth 不因交付处置而改写。
       ...(envelope.status === 'failed' ? { task_status: 'failed' } : {}),
     }));
   },
