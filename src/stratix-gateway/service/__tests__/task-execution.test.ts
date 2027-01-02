@@ -589,10 +589,10 @@ describe('service 执行环的审批续段持久化接线（task_249）', () => 
 });
 
 // ============================================================================
-// pull 实耗的生产组合根接线：真 parser / runtime / JSONL / reader
+// transport 实耗的生产组合根接线：真 parser / runtime / JSONL / reader
 // ============================================================================
 
-describe('service 执行环的 pull 实耗落账接线', () => {
+describe('service 执行环的 transport 实耗落账接线', () => {
   const temps: string[] = [];
   let seq = 0;
 
@@ -673,6 +673,66 @@ describe('service 执行环的 pull 实耗落账接线', () => {
     }
   }
 
+  async function runGatewayDirect(options: {
+    readonly dataDir: string;
+    readonly agentMeta: Record<string, unknown>;
+  }): Promise<string> {
+    const directCharacter: CharacterView = {
+      id: 'ch-direct-usage',
+      name: '直接派单用量角色',
+      persona: '验证直接派单实耗。',
+      level: 1,
+      experience: 0,
+      agentKind: 'openclaw',
+      skinId: null,
+      externalSessionId: null,
+    };
+    const store = createStore();
+    store.setState((state) => ({
+      ...state,
+      characters: [directCharacter],
+      detectedAgents: [
+        { kind: 'openclaw', tier: 'T1', installed: true, status: 'installed', version: null, path: null },
+      ],
+      units: [],
+    }));
+    const manager = createTaskManager({
+      store,
+      now: () => 1_700_000_000_000,
+      createId: (prefix) => `${prefix}_${++seq}`,
+    });
+    const service = createServiceTaskExecution({
+      store,
+      taskManager: manager,
+      dataDir: options.dataDir,
+      createTransport: () => {
+        const fake = createFakeProcessFactory({
+          stdout: [JSON.stringify({
+            runId: 'run-direct-usage',
+            status: 'ok',
+            result: {
+              payloads: [{ text: '直接任务输出' }],
+              meta: { agentMeta: options.agentMeta, aborted: false },
+            },
+          })],
+        });
+        return createCliTransport(createOpenclawAdapter(), { factory: fake.factory });
+      },
+    });
+    const stop = service.start();
+    try {
+      const task = manager.assignTask({ characterId: directCharacter.id, prompt: '# 直接派单实耗验收\n\n跑一轮。' });
+      if (!task) throw new Error('直接派单任务入队失败');
+      await waitFor(
+        () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'completed',
+        '直接派单任务完成',
+      );
+      return task.id;
+    } finally {
+      stop();
+    }
+  }
+
   function estimateFor(taskId: string): UsageEvent {
     return {
       taskId,
@@ -737,6 +797,44 @@ describe('service 执行环的 pull 实耗落账接线', () => {
     expect(summarizeUsageByDimensions(events).count).toBe(1);
     expect(summarizeUsageEstimates(events).items).toEqual([
       expect.objectContaining({ taskId, actualFound: true, actualTotalTokens: 240 }),
+    ]);
+  });
+
+  it('直接派单 done：真写当日 JSONL 且只有一条非 estimate，reader 读到 actual_found=true', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'stratix-service-direct-usage-'));
+    temps.push(dataDir);
+    const taskId = await runGatewayDirect({
+      dataDir,
+      agentMeta: {
+        sessionId: 'sess-direct-usage',
+        model: 'openclaw/qwen3-coder-plus',
+        usage: { input: 117_688, output: 2_721, total: 120_409, cacheRead: 98_000 },
+      },
+    });
+
+    const ledger = createUsageLedger({ dataDir });
+    expect(ledger.readAll()).toEqual([{
+      taskId,
+      round: 0,
+      inputTokens: 117_688,
+      cachedTokens: 98_000,
+      outputTokens: 2_721,
+      model: 'openclaw/qwen3-coder-plus',
+      at: expect.any(Number),
+    }]);
+    const actual = ledger.readAll()[0];
+    if (!actual) throw new Error('直接派单实耗事件未落账');
+    const raw = await readFile(usageDayFile(dataDir, usageDayKey(actual.at)), 'utf8');
+    const rawEvents = raw.trim().split('\n').map((line) => JSON.parse(line) as UsageEvent);
+    expect(rawEvents).toHaveLength(1);
+    expect(rawEvents[0]?.estimate).toBeUndefined();
+
+    ledger.append(estimateFor(taskId));
+    const { events } = await createUsageLedgerReader({ dataDir }).readUsageLedger();
+    expect(events).toHaveLength(2);
+    expect(summarizeUsageByDimensions(events).count).toBe(1);
+    expect(summarizeUsageEstimates(events).items).toEqual([
+      expect.objectContaining({ taskId, actualFound: true, actualTotalTokens: 218_409 }),
     ]);
   });
 

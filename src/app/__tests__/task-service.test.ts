@@ -224,6 +224,7 @@ interface HarnessOptions {
   readonly units?: readonly import('../../core/types').UnitView[];
   readonly scripts?: Script[];
   readonly timeoutMs?: number;
+  readonly transientOverloadRetry?: TaskServiceDeps['transientOverloadRetry'];
   /** 阻塞提问超时（SAC FIX2 · F-03）；不传 = 服务的缺省 4 小时。 */
   readonly questionTimeoutMs?: number;
   readonly maxTasks?: number;
@@ -274,7 +275,7 @@ interface HarnessOptions {
   readonly now?: () => number;
   /** 严格落库口（SAC A1 认领用）；缺省不注入 ⇒ 认领退回尽力落一次。 */
   readonly persistTaskStrict?: (record: TaskPersistRecord) => void;
-  /** 拉取式回合 token 用量上报口（@since v1.60，SAC L2）：缺省不接（不落账）。 */
+  /** transport 回合 token 用量上报口（pull 与直接派单共用兼容端口）。 */
   readonly onPullRoundUsage?: (event: import('../../core/usage/usage-extract').UsageEvent) => void;
   /** 唤醒票 secret 随机源（SAC A1；缺省用 Web Crypto，测试里换成确定性的）。 */
   readonly wakeTicketSecret?: () => string;
@@ -307,7 +308,7 @@ interface Harness {
   readonly settled: TaskPersistRecord[];
   /** onTaskChunk 端口收到的 (characterId, chunk) 依次记录（task_046）。 */
   readonly chunks: Array<{ characterId: string; chunk: string }>;
-  /** onPullRoundUsage 端口收到的回合用量上报（v1.60 SAC L2：token-only 落账链路）。 */
+  /** onPullRoundUsage 兼容端口收到的 transport 回合用量上报。 */
   readonly roundUsage: import('../../core/usage/usage-extract').UsageEvent[];
   /**
    * 会话事件（@since task_254_02：读「模型绑定未生效」那条 step 埋点）。
@@ -384,6 +385,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     provideProjectContext: options.provideProjectContext,
     references: options.references,
     timeoutMs: options.timeoutMs,
+    transientOverloadRetry: options.transientOverloadRetry,
     onTransportError: options.onTransportError,
     ...(options.questionTimeoutMs !== undefined ? { questionTimeoutMs: options.questionTimeoutMs } : {}),
     notify: options.notify,
@@ -732,6 +734,180 @@ describe('单任务执行：相位回报 + 全文落库 + 超时透传', () => {
     await flush();
     expect(h.store.getState().tasks![0].output).toBe('（任务完成，无文本输出）');
     expect(h.service.isBusy('ch-1')).toBe(false);
+  });
+});
+
+describe('直接派单 transport 回合实耗上报', () => {
+  test('首发 done：input/output/cached/model 原值进入既有观察口，每轮恰好一条', async () => {
+    const h = makeHarness({
+      scripts: [scripted(
+        { type: 'message', text: '直接任务完成' },
+        {
+          type: 'done',
+          exitCode: 0,
+          text: '直接任务完成',
+          sessionId: null,
+          usage: { input: 120, output: 40, total: 160, cached: 80 },
+          model: 'openclaw/qwen3-coder-plus',
+        },
+      )],
+    });
+    const task = assign(h, '直接派单实耗');
+    await flush();
+
+    expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+    expect(h.roundUsage).toEqual([{
+      taskId: task.id,
+      round: 0,
+      inputTokens: 120,
+      cachedTokens: 80,
+      outputTokens: 40,
+      model: 'openclaw/qwen3-coder-plus',
+      at: expect.any(Number),
+    }]);
+  });
+
+  test('首发 nonzero_exit 携最后用量也入账；无 model 不补写，无 usage 不写事件', async () => {
+    const errored = makeHarness({
+      scripts: [scripted(
+        { type: 'message', text: '已实际运行' },
+        {
+          type: 'error',
+          code: 'nonzero_exit',
+          message: 'exit 1',
+          usage: { input: 71, output: 9, total: 80, cached: 6 },
+          model: 'openclaw/qwen3-coder-plus',
+        },
+      )],
+    });
+    const failedTask = assign(errored, '失败后保留实耗');
+    await flush();
+    expect(errored.store.getState().tasks?.find((item) => item.id === failedTask.id)?.status).toBe('failed');
+    expect(errored.roundUsage).toEqual([{
+      taskId: failedTask.id,
+      round: 0,
+      inputTokens: 71,
+      cachedTokens: 6,
+      outputTokens: 9,
+      model: 'openclaw/qwen3-coder-plus',
+      at: expect.any(Number),
+    }]);
+
+    const noModel = makeHarness({
+      scripts: [scripted({
+        type: 'done', exitCode: 0, text: '完成', sessionId: null,
+        usage: { input: 5, output: 2, total: 7 },
+      })],
+    });
+    const noModelTask = assign(noModel, '模型未自报');
+    await flush();
+    expect(noModel.roundUsage).toEqual([{
+      taskId: noModelTask.id,
+      round: 0,
+      inputTokens: 5,
+      outputTokens: 2,
+      at: expect.any(Number),
+    }]);
+    expect(noModel.roundUsage[0]).not.toHaveProperty('model');
+
+    const noUsage = makeHarness({
+      scripts: [scripted({
+        type: 'done', exitCode: 0, text: '完成', sessionId: null,
+        model: 'openclaw/qwen3-coder-plus',
+      })],
+    });
+    assign(noUsage, '用量未自报');
+    await flush();
+    expect(noUsage.roundUsage).toEqual([]);
+  });
+
+  test('瞬时过载：退避吞掉的真实 error 与耗尽后上送的合成 error 都不记', async () => {
+    const exhausted = makeHarness({
+      now: () => Date.now(),
+      transientOverloadRetry: {
+        baseMs: 1,
+        maxWaitMs: 1,
+        random: () => 0,
+        sleep: async () => true,
+      },
+      scripts: [scripted({
+        type: 'error', code: 'rate_limited', rateLimitKind: 'transient', message: '503',
+        usage: { input: 90, output: 1, total: 91 }, model: 'openclaw/qwen-transient',
+      })],
+    });
+    assign(exhausted, '瞬时过载退避耗尽');
+    await flush(160);
+
+    expect(exhausted.calls).toHaveLength(1);
+    expect(exhausted.store.getState().tasks?.[0]).toMatchObject({
+      status: 'failed',
+      output: expect.stringContaining('瞬时503退避耗尽（次数上限）'),
+    });
+    expect(exhausted.roundUsage).toEqual([]);
+  });
+
+  test('steer：被中止的首轮与续轮各自只报一次，续轮 cached/model 原值保留', async () => {
+    const stuck = gated(
+      [{ type: 'session', sessionId: 'sess-usage-steer' }],
+      [{
+        type: 'error', code: 'aborted', message: 'steer',
+        usage: { input: 11, output: 2, total: 13 }, model: 'openclaw/qwen-first',
+      }],
+    );
+    const h = makeHarness({
+      scripts: [
+        stuck.script,
+        scripted({
+          type: 'done', exitCode: 0, text: '续轮完成', sessionId: 'sess-usage-steer',
+          usage: { input: 31, output: 7, total: 38, cached: 4 }, model: 'openclaw/qwen-steer',
+        }),
+      ],
+    });
+    const task = assign(h, '首发后追加指令');
+    await flush();
+    expect(await h.service.steerTask(task.id, '接着做', 'operator')).toMatchObject({ ok: true });
+    stuck.release();
+    await flush();
+
+    expect(h.roundUsage).toEqual([
+      {
+        taskId: task.id, round: 0, inputTokens: 11, outputTokens: 2,
+        model: 'openclaw/qwen-first', at: expect.any(Number),
+      },
+      {
+        taskId: task.id, round: 0, inputTokens: 31, cachedTokens: 4, outputTokens: 7,
+        model: 'openclaw/qwen-steer', at: expect.any(Number),
+      },
+    ]);
+  });
+
+  test('审批 continuation：计划轮无 usage 不记，续段 done 的实耗完整入账', async () => {
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [
+        planRoundScript(),
+        scripted({
+          type: 'done', exitCode: 0, text: '续段完成', sessionId: 'plan-sess-7',
+          usage: { input: 53, output: 13, total: 66, cached: 8 }, model: 'openclaw/qwen-continuation',
+        }),
+      ],
+    });
+    const task = assign(h, '先计划再执行', 'ch-3');
+    await flush();
+    expect(h.roundUsage).toEqual([]);
+
+    h.manager.approveTask(task.id);
+    await flush();
+    expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+    expect(h.roundUsage).toEqual([{
+      taskId: task.id,
+      round: 0,
+      inputTokens: 53,
+      cachedTokens: 8,
+      outputTokens: 13,
+      model: 'openclaw/qwen-continuation',
+      at: expect.any(Number),
+    }]);
   });
 });
 

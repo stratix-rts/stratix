@@ -1,8 +1,8 @@
 /**
  * 文件职责：usage 账目的「与派单记录对账」钉住测试（验收线 3）——
- *   账目有两条写路径：派单式走 wake-adapter 的 exec 信封逐行捕获（usage-envelope-scan →
- *   extractUsageFromResult），拉取式走 task-service 的 onPullRoundUsage（transport 信封的
- *   usage 字段）。两条路径最终落同一份 usage 账（usage-ledger-node），读口
+ *   账目有两条写路径：wake-adapter 的 exec 信封逐行捕获（usage-envelope-scan →
+ *   extractUsageFromResult），以及 task-service 的 onPullRoundUsage 兼容口（pull 与直接派单
+ *   共用 transport 信封的 usage 字段）。两条路径最终落同一份 usage 账（usage-ledger-node），读口
  *   （createUsageLedgerReader + summarizeUsageByDimensions）聚合出的合计必须与两侧各自的
  *   派单记录对上：**账面 = 派单记录之和，一条不多、一条不少**。
  * 输入：派单侧 = 真·dsh 信封形状的逐行 stdout（与 usage-envelope-scan 的行语法同构）；
