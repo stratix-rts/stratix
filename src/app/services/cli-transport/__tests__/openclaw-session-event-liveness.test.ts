@@ -470,15 +470,18 @@ describe('openclaw 通道：②级读口接线与短路口径', () => {
     expect(launchSessionId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
     );
-    // ②级判活 ⇒ 顺延不杀。
-    expect(fake.kills).toEqual([]);
+    // ②级判活 ⇒ **不再单独兜底**（@since task_1798880927734_4）：本轮整轮零输出
+    //   （openclaw 是缓冲型通道，stdout 到退出才解析）+ ①级进程树判**死**
+    //   （名下没有干活的后代）⇒ 执行体已无工作进程 ⇒ 会话事件不得给零产出续命 ⇒ 收尸。
+    //   这正是事故 task_1798869883100_9 的形状（18 分钟零输出 / 零工作区改动，
+    //   靠「process-tree=dead 仍被 session-event=alive 豁免」一路续命到 owner 撤单）。
+    expect(fake.kills).toEqual(['SIGTERM']);
+    const events: readonly TransportEvent[] = await pumping;
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
 
     // 注：openclaw 通道的 outputMode 是 json（整篇文档）—— CLI 回报的会话 id 是**进程退出后**
     //   才解析出来的（runtime 的 stdout 泵在进程退出后才收文档），所以看门狗各拍里
     //   「回报值」与「拉起值」还是同一个 uuid；两者分家的情况由定位口那条用例钉住
     //   （回报值给会话键、读口仍按独占会话 uuid 定位）。
-
-    fake.close(0);
-    await pumping;
   });
 });

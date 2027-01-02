@@ -1,0 +1,24 @@
+(node:2330) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:2330) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798880927734_4/worktree/scripts/lib/jest-child-env.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1798880927734_4/worktree/package.json.
+[jest-full-logged] 日志：/tmp/20270102-173005_jest-full.log
+[jest-full-logged] jest 参数：--maxWorkers=4 --testPathIgnorePatterns /node_modules/ /dist/ /tests/texture-management/ --cacheDirectory /tmp/jest-gate-cold-20270102-173005-2330
+[jest-full-logged] worker 堆上限：4096MB
+[jest-full-logged] 缓存：冷缓存模式（全新目录 /tmp/jest-gate-cold-20270102-173005-2330，跑完即删）⇒ 变换缓存不可能命中，套件编译错必重编暴露
+=== jest 全量跑摘要 ===
+日志：/tmp/20270102-173005_jest-full.log
+退出码：0
+耗时：464.3 s
+jest 参数：--maxWorkers=4 --testPathIgnorePatterns /node_modules/ /dist/ /tests/texture-management/ --cacheDirectory /tmp/jest-gate-cold-20270102-173005-2330
+
+Test Suites: 1 skipped, 966 passed, 966 of 967 total
+Tests:       18 skipped, 13617 passed, 13635 total
+Snapshots:   1 passed, 1 total
+Time:        463.804 s
+
+--- FAIL 套件：0（本次无失败套件）---
+
+--- worker 警告：1 ---
+  A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.

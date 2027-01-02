@@ -1,0 +1,61 @@
+[jest] pixelfx 源 = /home/hotjp/Work/stratix-world/vendor/pixelfx（来源：STRATIX_WORLD_PATH）
+FAIL src/app/__tests__/workspace-progress-probe.test.ts
+  workspace-progress 探针（R2 返修 · 需求①）
+    ✓ ① HEAD 变化 ⇒ 有进展；首拍只建基线 ⇒ 无进展 (3 ms)
+    ✓ ② 脏状态签名变化 ⇒ 有进展 (1 ms)
+    ✕ ③ 活跃子进程 > 0 **不算**进展（git 无证据时更不算） (1 ms)
+    ✓ ④ 无变化 ⇒ 无进展（不编造） (1 ms)
+    ✓ ⑤ git 探测失败 ⇒ 按没证据处理，永不误报进展
+    ✓ ⑥ 无工作区挂载 ⇒ 基线不更新；活子进程**也不**算进展
+    ✓ ⑦ 基线台账有界（LRU 淘汰）
+    ✕ ⑧ 三拍相同 git 快照 + 一路活子进程 ⇒ 每一拍都无进展（不许续命） (2 ms)
+    ✓ ⑨ 脏文件 mtime 前移 ⇒ 有进展（真文件 + 真 stat） (1 ms)
+
+  ● workspace-progress 探针（R2 返修 · 需求①） › ③ 活跃子进程 > 0 **不算**进展（git 无证据时更不算）
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: false
+    Received: true
+
+      61 |     // 「进程还在」只是诊断信息，不是进展证据（事故 task_1798869883100_9：
+      62 |     //   靠 1 只活子进程把零产出、零工作区改动的运行一路续命）。
+    > 63 |     expect(second.progressed).toBe(false);
+         |                               ^
+      64 |     expect(second.detail).toContain('活子进程');
+      65 |     expect(second.detail).toContain('不作为进展证据');
+      66 |   });
+
+      at Object.<anonymous> (src/app/__tests__/workspace-progress-probe.test.ts:63:31)
+
+  ● workspace-progress 探针（R2 返修 · 需求①） › ⑧ 三拍相同 git 快照 + 一路活子进程 ⇒ 每一拍都无进展（不许续命）
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 3
+    + Received  + 3
+
+      Array [
+    -   false,
+    -   false,
+    -   false,
+    +   true,
+    +   true,
+    +   true,
+      ]
+
+      136 |       tracker.probe('t8', '/tmp/wsp/t8/worktree', 4242 + beat)
+      137 |     );
+    > 138 |     expect(readings.map((reading) => reading.progressed)).toEqual([false, false, false]);
+          |                                                           ^
+      139 |     // 子进程数仍在留证里（诊断信息，不冒充进展）。
+      140 |     expect(readings[2]?.detail).toContain('1 只活子进程');
+      141 |   });
+
+      at Object.<anonymous> (src/app/__tests__/workspace-progress-probe.test.ts:138:59)
+
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 7 passed, 9 total
+Snapshots:   0 total
+Time:        3.38 s
+Ran all test suites matching /src\/app\/__tests__\/workspace-progress-probe.test.ts/i.

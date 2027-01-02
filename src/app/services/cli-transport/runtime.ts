@@ -2561,24 +2561,74 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       };
       const tierProcessTree = classifyProcessTreeLiveness(snapshot);
       const livenessTiers: LivenessTierResult[] = [tierProcessTree];
+      // ②级 / ③级 的逐级结论各留一份名字（新规则的判据要**逐级点名** ——
+      //   「是哪一级在给零产出续命」是本规则的唯一区别量，见下方「零产出 + 进程树已死」）。
+      let tierSessionEvent: LivenessTierResult | null = null;
+      let tierCliStatus: LivenessTierResult | null = null;
       if (tierProcessTree.verdict !== 'alive') {
-        livenessTiers.push(
-          classifySessionEventLiveness(probeSessionEventLiveness(), {
-            nowMs: Date.now(),
-            sinceMs: startedAt,
-            freshnessWindowMs: idleWindowMs,
-            // 边界容差（@since task_1797504099445_16 · R2 返修）：静默窗的两条边都留
-            //   这几毫秒的宽容 —— 转写里的「一步」是 CLI 自己写的，可能落在拉起时刻
-            //   **之前**几毫秒（进程拉起 + 会话初始化的零头），落在窗口起点前后几毫秒
-            //   语义上就是「这一步落在窗口里」。没有它 ⇒ 真在干活的会话被冤杀
-            //   （实证：一步落在拉起前 2ms ⇒ ②级判死 ⇒ 看门狗照杀）。
-            //   只放宽边界：记账条目仍不算一步、静默窗长度不变 ⇒ 真静默照样按时杀。
-            toleranceMs: SESSION_EVENT_STEP_TOLERANCE_MS,
-          })
-        );
-        livenessTiers.push(classifyCliStatusLiveness(probeCliStatusLiveness()));
+        tierSessionEvent = classifySessionEventLiveness(probeSessionEventLiveness(), {
+          nowMs: Date.now(),
+          sinceMs: startedAt,
+          freshnessWindowMs: idleWindowMs,
+          // 边界容差（@since task_1797504099445_16 · R2 返修）：静默窗的两条边都留
+          //   这几毫秒的宽容 —— 转写里的「一步」是 CLI 自己写的，可能落在拉起时刻
+          //   **之前**几毫秒（进程拉起 + 会话初始化的零头），落在窗口起点前后几毫秒
+          //   语义上就是「这一步落在窗口里」。没有它 ⇒ 真在干活的会话被冤杀
+          //   （实证：一步落在拉起前 2ms ⇒ ②级判死 ⇒ 看门狗照杀）。
+          //   只放宽边界：记账条目仍不算一步、静默窗长度不变 ⇒ 真静默照样按时杀。
+          toleranceMs: SESSION_EVENT_STEP_TOLERANCE_MS,
+        });
+        tierCliStatus = classifyCliStatusLiveness(probeCliStatusLiveness());
+        livenessTiers.push(tierSessionEvent, tierCliStatus);
       }
-     const liveness = assessLiveness(livenessTiers);
+      const liveness = assessLiveness(livenessTiers);
+      /**
+       * —— 零产出 + 进程树已死：②级会话事件**不得单独**续命（@since task_1798880927734_4）——
+       *
+       * 事故背景（实证 task_1798869883100_9 · OpenClaw 通道 · 车道 qwen）：
+       *   worker 从执行起 **18 分钟零输出事件、零工作区改动**，看门狗每一拍都看到
+       *   「主进程仍活 / 活跃子进程 0」——①级进程树判 **dead**（名下没有干活的后代），
+       *   而②级会话事件流判 **alive**（CLI 自己写过会话事件）⇒ 整轮被豁免顺延，
+       *   车道体制的顺延预算还没到顶 ⇒ 一路续命到 owner 撤单为止。
+       *
+       * 本规则收紧的那**一条**（红线不放宽，只收回「会话事件单独兜底」这一条）：
+       *   同时满足三条 ⇒ **按真静默收尸**（idle_timeout）：
+       *     ① `runOutputEventCount === 0` —— 从本轮拉起到现在**一个输出事件都没有**；
+       *     ② ①级 `process-tree` **明确判死**（不是 unknown）—— 执行体没有工作进程；
+       *     ③ 本拍唯一能救活这条运行的是②级会话事件（③级 CLI 状态**没有**判活）。
+       *   why ②级不再能单独兜底：会话事件流是 **CLI 自己写的**——执行体已经死了，
+       *   流里那条事件是**死前留下的旧痕**（写完事件就不动了）；拿它给「零产出 +
+       *   没有工作进程」续命，等于让一次注定空转的派单烧满整条车道预算。
+       *   why ③级仍能兜底：③级判活 = **CLI 进程此刻还在烧 CPU** —— 那是「真在干活」
+       *   （长推理 / 长请求期间 stdout 一行不出、也没有子进程，但 CPU 在长，
+       *   见 cli-status-liveness.ts 的口径）⇒ 不属于本规则要收的那一类。
+       *
+       * **不动的口径（逐条列明，防误伤）**：
+       *   - `process-tree = alive`（有产出型子进程 / 有正在烧 CPU 的后代）⇒ 本规则
+       *     **完全不进**：既有豁免、车道预算、封顶语义逐字不变；
+       *   - `process-tree = unknown`（探不到快照 / 非 Linux / 探测抛错）⇒ **不是 dead**，
+       *     照旧走既有探活链（本规则的判据要求**明确判死**）；
+       *   - 已经有输出事件（`runOutputEventCount > 0`）⇒ 本规则不进，旧行为逐字不变；
+       *   - 探活失败（aliveBy === null）⇒ 本规则不进，照旧走既有「双无判死」；
+       *   - 冷启动宽限（warming）与 git 新提交活性两个分支在本段**之前**就 return 了
+       *     （挂载中 ≠ 死亡；交了成果是比零产出更强的活性证据）—— 口径不变。
+       */
+      if (
+        runOutputEventCount === 0 &&
+        tierProcessTree.verdict === 'dead' &&
+        tierSessionEvent?.verdict === 'alive' &&
+        tierCliStatus?.verdict !== 'alive'
+      ) {
+        logger(
+          `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：整轮**零输出**` +
+            `（runOutputEventCount = 0）且进程树已死（process-tree=dead，执行体已无工作进程）—— ` +
+            `会话事件（②级）不得**单独**豁免：零产出 + 进程树已死时不再拿会话事件续命` +
+            `（三级探活：${formatLivenessAssessment(liveness)}）—— 按真静默收尸（idle_timeout）`
+        );
+        reportIdleCheck('kill', liveness);
+        terminate('idle_timeout');
+        return;
+      }
       if (liveness.aliveBy !== null) {
         // —— 探活活着 ⇒ 静默不等于挂死 ⇒ 顺延 ——
         //   （R2 的活子进程与新的探活判活共用这一段：同一套豁免记账、同一个上限）

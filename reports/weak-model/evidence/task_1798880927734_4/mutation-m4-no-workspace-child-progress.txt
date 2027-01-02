@@ -1,0 +1,35 @@
+[jest] pixelfx 源 = /home/hotjp/Work/stratix-world/vendor/pixelfx（来源：STRATIX_WORLD_PATH）
+FAIL src/app/__tests__/workspace-progress-probe.test.ts
+  workspace-progress 探针（R2 返修 · 需求①）
+    ✓ ① HEAD 变化 ⇒ 有进展；首拍只建基线 ⇒ 无进展 (3 ms)
+    ✓ ② 脏状态签名变化 ⇒ 有进展
+    ✓ ③ 活跃子进程 > 0 **不算**进展（git 无证据时更不算） (1 ms)
+    ✓ ④ 无变化 ⇒ 无进展（不编造）
+    ✓ ⑤ git 探测失败 ⇒ 按没证据处理，永不误报进展
+    ✕ ⑥ 无工作区挂载 ⇒ 基线不更新；活子进程**也不**算进展 (1 ms)
+    ✓ ⑦ 基线台账有界（LRU 淘汰） (1 ms)
+    ✓ ⑧ 三拍相同 git 快照 + 一路活子进程 ⇒ 每一拍都无进展（不许续命）
+    ✓ ⑨ 脏文件 mtime 前移 ⇒ 有进展（真文件 + 真 stat） (1 ms)
+
+  ● workspace-progress 探针（R2 返修 · 需求①） › ⑥ 无工作区挂载 ⇒ 基线不更新；活子进程**也不**算进展
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: false
+    Received: true
+
+      104 |     children = 1;
+      105 |     const second = tracker.probe('t1', null, 9);
+    > 106 |     expect(second.progressed).toBe(false);
+          |                               ^
+      107 |     expect(second.detail).toContain('无工作区挂载');
+      108 |     expect(second.detail).toContain('不作为进展证据');
+      109 |   });
+
+      at Object.<anonymous> (src/app/__tests__/workspace-progress-probe.test.ts:106:31)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 8 passed, 9 total
+Snapshots:   0 total
+Time:        3.105 s
+Ran all test suites matching /src\/app\/__tests__\/workspace-progress-probe.test.ts/i.

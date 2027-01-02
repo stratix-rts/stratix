@@ -1,0 +1,30 @@
+[jest] pixelfx 源 = /home/hotjp/Work/stratix-world/vendor/pixelfx（来源：STRATIX_WORLD_PATH）
+PASS src/app/services/cli-transport/__tests__/idle-dead-tree-zero-output.test.ts
+  runtime：进程树已死 + 整轮零输出 ⇒ 会话事件不得单独豁免（收尸）
+    ✓ OpenClaw 通道（事故形状）：零输出 + 进程树 dead + ②级活 ⇒ 到点收尸，回执带三级证据 (10 ms)
+    ✓ 车道体制（事故那一轮就在车道 qwen 里）⇒ 车道豁免预算不救这一形态 (1 ms)
+  runtime：进程树判活 ⇒ 首输出前的思考期照旧豁免（不误伤）
+    ✓ 产出型子进程在场 ⇒ 连过三拍都不杀（既有豁免 / 封顶语义不变） (3 ms)
+    ✓ 子树里有正在烧 CPU 的后代（busy descendants）⇒ 同样判活，照旧豁免 (1 ms)
+  runtime：进程树判不了（unknown）⇒ 不许当成 dead
+    ✓ ①级探针抛错（探不到快照）⇒ ②级判活时照旧豁免，不进新规则 (1 ms)
+  runtime：已有输出事件 ⇒ 旧行为不变（会话事件仍可豁免）
+    ✓ 产出过一次之后：零产出规则不进，照旧按探活豁免顺延 (1 ms)
+
+PASS src/app/__tests__/workspace-progress-probe.test.ts
+  workspace-progress 探针（R2 返修 · 需求①）
+    ✓ ① HEAD 变化 ⇒ 有进展；首拍只建基线 ⇒ 无进展 (1 ms)
+    ✓ ② 脏状态签名变化 ⇒ 有进展
+    ✓ ③ 活跃子进程 > 0 **不算**进展（git 无证据时更不算） (1 ms)
+    ✓ ④ 无变化 ⇒ 无进展（不编造）
+    ✓ ⑤ git 探测失败 ⇒ 按没证据处理，永不误报进展
+    ✓ ⑥ 无工作区挂载 ⇒ 基线不更新；活子进程**也不**算进展
+    ✓ ⑦ 基线台账有界（LRU 淘汰） (1 ms)
+    ✓ ⑧ 三拍相同 git 快照 + 一路活子进程 ⇒ 每一拍都无进展（不许续命）
+    ✓ ⑨ 脏文件 mtime 前移 ⇒ 有进展（真文件 + 真 stat）
+
+Test Suites: 2 passed, 2 total
+Tests:       15 passed, 15 total
+Snapshots:   0 total
+Time:        3.094 s
+Ran all test suites matching /src\/app\/services\/cli-transport\/__tests__\/idle-dead-tree-zero-output.test.ts|src\/app\/__tests__\/workspace-progress-probe.test.ts/i.
