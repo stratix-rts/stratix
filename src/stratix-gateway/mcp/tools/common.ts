@@ -57,6 +57,27 @@ export function readScopeInstanceId(args: Readonly<Record<string, unknown>>): Pr
   return scopeOf(optionalString(args, 'instance_id') ?? DEFAULT_INSTANCE_ID);
 }
 
+/** 写面显式副本：缺省返回 null，由调用方保留各自的活跃副本旧语义。 */
+export function requestedWriteInstanceId(
+  args: Readonly<Record<string, unknown>>
+): ProjectInstanceId | null {
+  const given = args.instance_id !== undefined && args.instance_id !== null;
+  const requested = optionalString(args, 'instance_id');
+  if (given && requested === undefined) {
+    throw new McpToolError('invalid_arguments', 'instance_id 不能是空字符串');
+  }
+  return requested === undefined ? null : scopeOf(requested);
+}
+
+/** 给 authorizeDriver 的目标副本适配器；只替换鉴权读取的上下文，不改 live store。 */
+export function instanceDriverAuthorizationHost(host: McpHost, instanceId: ProjectInstanceId): McpHost {
+  const state = readWorldState(host, instanceId);
+  return {
+    ...host,
+    getWorldState: () => ({ ...state, activeInstanceId: instanceId }),
+  };
+}
+
 /**
  * **角色归属副本的解析**（@since task_1797315546311_14 · 路线 B）—— 守门 / 回执读**哪本副本**由它说了算。
  *
