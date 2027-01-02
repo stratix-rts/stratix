@@ -1,0 +1,65 @@
+[jest] pixelfx 源 = /home/hotjp/Work/stratix-world/vendor/pixelfx（来源：STRATIX_WORLD_PATH）
+  console.log
+    [gw-http] 起真 gateway 子进程 pid=35657 http=35605 ws=40685 dataDir=/tmp/stratix-gw-wizard-http-eQYrHR
+
+      at startGateway (src/stratix-gateway/mcp/__tests__/team-wizard-gateway-http-integration.test.ts:337:11)
+
+  console.log
+    [gw-http] 起真 gateway 子进程 pid=35721 http=41461 ws=39363 dataDir=/tmp/stratix-gw-wizard-persist-2JRA22
+
+      at startGateway (src/stratix-gateway/mcp/__tests__/team-wizard-gateway-http-integration.test.ts:337:11)
+
+  console.log
+    [gw-http] 起真 gateway 子进程 pid=35789 http=41075 ws=35047 dataDir=/tmp/stratix-gw-wizard-persist-2JRA22
+
+      at startGateway (src/stratix-gateway/mcp/__tests__/team-wizard-gateway-http-integration.test.ts:337:11)
+
+  console.log
+    [gw-http] 起真 gateway 子进程 pid=35849 http=43691 ws=42977 dataDir=/tmp/stratix-gw-wizard-fail-x5leIT
+
+      at startGateway (src/stratix-gateway/mcp/__tests__/team-wizard-gateway-http-integration.test.ts:337:11)
+
+PASS src/stratix-gateway/mcp/__tests__/team-wizard-gateway-http-integration.test.ts (12.139 s)
+  真实 gateway 子进程 × HTTP /mcp · 成功链
+    ✓ 就绪：/api/health 的 booted=true，且 MCP tools/list 真的答出三件工具 (16 ms)
+    ✓ 向导回执的 program id 经 HTTP program_get 读得回；goal 文本 / 相位 / 轮次与输入一致 (38 ms)
+    ✓ 编组任务检查点里的 program id 与向导回执同号（看板回放得回同一个号） (25 ms)
+    ✓ 名册和编组任务来自**这个临时实例**：建队只往名册里加 4 位队员，编组任务挂着这 4 个单位 (526 ms)
+    ✓ 收尾：优雅关闭进程树后 HTTP 端口不再响应、临时目录已删（零残留） (31 ms)
+  真实 gateway 子进程 × HTTP /mcp · 持久链
+    ✓ 重启后经 HTTP program_get 仍读得回同一条 program（goal / 相位 / 轮次不变） (5 ms)
+    ✓ 重启后名册与编组任务也读得回（世界态落在同一份 dataDir 里） (4 ms)
+    ✓ 同键回放：不多建第二支队、不多建第二份 program (11 ms)
+  真实 gateway 子进程 × HTTP /mcp · 失败链（fail-closed）
+    ✓ 目标超长 ⇒ 真服务回 invalid_arguments（不是 mock 的拒绝码），且零建队 / 零 program (10 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/team-wizard-program-integration.test.ts
+  stratix_team_wizard × 真 program 服务 · 成功链
+    ✓ 向导回执的 program id 经真 stratix_program_get 读得回；goal 文本 / 相位 / 轮次与输入一致；真库那一行就是它 (24 ms)
+    ✓ 编组任务检查点里记的 program id == 真库那一行的 id（看板回放得回同一个号） (7 ms)
+    ✓ 角色与编组任务来自**同一个 core store**：名册 + 编组任务的单位 + 向导回执三者对得上 (5 ms)
+  stratix_team_wizard × 真 program 服务 · 持久链
+    ✓ 关掉首个 programService / SQLite 连接后按同一 dataDir 重建服务与 MCP host，program_get 仍读回同一条；同键回放不新建第二份 program (6 ms)
+  stratix_team_wizard × 真 program 服务 · 失败链（fail-closed）
+    ✓ 真 DAO 抛错（programs 表被真删掉）⇒ wizard 不编造 program id，队照常建成、不记目标层编组检查点 (5 ms)
+    ✓ 坏库 ⇒ 真 DAO 在建表兜底那一步就炸（fail-closed：真服务装不起来，不静默洗成空库、不写出成功 program） (14 ms)
+    ✓ 入参门拒收（目标超长）⇒ invalid_arguments，零副作用（不建队、不建 program） (3 ms)
+  stratix_team_wizard × 真 program 服务 · 变异守卫
+    ✓ 断开 programService 注入 ⇒ 回执 program=null（成功链的「真库有一行」此时必红） (2 ms)
+    ✓ 向导给的 id 读得回；编造的 id 一律 program_not_found（⇒ 向导若编 id，成功链必红） (4 ms)
+  docs/MCP-SPEC.md §2.80 · 遗留矛盾守卫
+    ✓ program: null 的缺位清单里不再有「幂等回放」（回放原样带回首次那一份） (5 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/transport.test.ts
+  MCP 传输层
+    ✓ POST /mcp 回 initialize 应答 (7 ms)
+    ✓ POST /mcp 的 tools/list 返回注册表里的工具（确定性顺序） (9 ms)
+    ✓ 未知工具走 JSON-RPC error（参数级失败不进 isError 信封） (1 ms)
+    ✓ GET /mcp 回 405（第一期不提供 SSE 推送端点） (4 ms)
+    ✓ stdio 与 HTTP 共用同一份 server：同一帧，两种传输给出同一结果 (72 ms)
+
+Test Suites: 3 passed, 3 total
+Tests:       24 passed, 24 total
+Snapshots:   0 total
+Time:        13.967 s, estimated 19 s
+Ran all test suites matching /src\/stratix-gateway\/mcp\/__tests__\/team-wizard-gateway-http-integration.test.ts|src\/stratix-gateway\/mcp\/__tests__\/team-wizard-program-integration.test.ts|src\/stratix-gateway\/mcp\/__tests__\/transport.test.ts/i.
