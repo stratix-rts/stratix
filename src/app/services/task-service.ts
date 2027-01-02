@@ -3493,12 +3493,14 @@ export interface TaskServiceDeps {
    */
   readonly onTaskTimeoutExtend?: (entry: TaskTimeoutExtendAuditEntry) => void;
   /**
-   * **拉取式回合的 usage 落账口**（SAC L2 · v1.60；缺省不接 = 不落账，行为逐字不变）。
+   * **transport 回合的 usage 落账口**（SAC L2 · v1.60；缺省不接 = 不落账，行为逐字不变）。
+   * 兼容字段名保留 onPullRoundUsage；拉取式与直接派单（首发 / steer / 审批续段）共用。
    *
    * why 是口而不是服务内直写账本：落盘目录（dataDir）归 service 进程管，执行环可能住在
    *   渲染层 —— 与 persistTask / onTaskSettled 同一族 fire-and-forget 端口。
-   * 口径（与 wake-adapter 的 usage 捕获同款）：done / error 两分支各报一次（catch 分支是
-   *   本服务自身的故障，transport 没跑完整回合，不报）；round = pipeline.attempts（认领次数）；
+   * 口径（与 wake-adapter 的 usage 捕获同款）：真实 transport 的 done / error 每轮最多报一次
+   *   （catch 分支是本服务自身的故障，transport 没跑完整回合，不报；退避合成事件不报）；
+   *   round = pipeline.attempts（拉取式认领次数；直接派单无 pipeline 时为 0）；
    *   event.usage 缺席 ⇒ 不报（不编造）；cachedTokens 只在 usage.cached 有值时才有源
    *   （@since task_1798833566736_16；缺席 ⇒ 键不存在，不默认写 0）；model 只取 event.model 的实跑自报，
    *   不拿角色绑定 / 请求模型兜底；pool 无源 ⇒ 如实省略。
@@ -6206,6 +6208,33 @@ export function inspectDeliverableCheckpoints(
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
+
+  const reportRoundUsage = (
+    taskId: string,
+    round: number,
+    usage: TransportUsage | undefined,
+    model: string | undefined,
+  ): void => {
+    const report = deps.onPullRoundUsage;
+    if (report === undefined || usage === undefined) return;
+    try {
+      report({
+        taskId,
+        round,
+        inputTokens: usage.input,
+        ...(usage.cached !== undefined ? { cachedTokens: usage.cached } : {}),
+        outputTokens: usage.output,
+        ...(model !== undefined ? { model } : {}),
+        at: Date.now(),
+      });
+    } catch (error) {
+      logger(
+        `[task-service] usage 落账上报失败（任务=${taskId}）：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  };
 
   /**
    * 派单 prompt 的**上下文头**（@since v3.3，task_1797477892077_1 · 三层分域备忘录）。
@@ -9894,31 +9923,6 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     const lease = pullWorkspaces.get(taskId) ?? null;
     const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
-    // usage 落账（SAC L2 · v1.60）：回合结束处抽 transport 信封的 usage，报一次（fire-and-forget）。
-    //   信封没带 usage / 端口没接 ⇒ 不报（取不到不编造）；round 与 wake-adapter 同口径（认领次数）。
-    const reportRoundUsage = (usage: TransportUsage | undefined, model: string | undefined): void => {
-      const report = deps.onPullRoundUsage;
-      if (report === undefined || usage === undefined) return;
-      try {
-        report({
-          taskId,
-          round: task.pipeline?.attempts ?? 0,
-          inputTokens: usage.input,
-          // 缓存命中（@since task_1798833566736_16）：只在信封 usage 带了 cached 时才带这个键；
-          // 缺席 ⇒ 键不存在（**不默认写 0** —— 「没报」与「报了 0」是两个事实）。
-          ...(usage.cached !== undefined ? { cachedTokens: usage.cached } : {}),
-          outputTokens: usage.output,
-          ...(model !== undefined ? { model } : {}),
-          at: Date.now(),
-        });
-      } catch (error) {
-        logger(
-          `[task-service] usage 落账上报失败（任务=${taskId}）：${
-            error instanceof Error ? error.message : String(error)
-          }`
-        );
-      }
-    };
     // 信封与派单式同一份拼装：角色设定 + 任务指令 +（有工作区时）【任务工作区】块 —— 路径由服务侧从租约里取。
     // 上下文头 = 战场现状块 + 备忘录块（两块并列、各自独立开关；备忘录块的可见性矩阵在渲染层裁定）。
     const prompt = buildTaskPrompt(
@@ -10019,13 +10023,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         if (event.type === 'done') {
           if (event.sessionId !== null) rememberTaskSessionId(taskId, kind, event.sessionId);
-          reportRoundUsage(event.usage, event.model);
+          reportRoundUsage(taskId, task.pipeline?.attempts ?? 0, event.usage, event.model);
           recorder.outputTail(taskId, output);
           return end();
         }
         if (event.type === 'error') {
           // worker 进程出错退出：同样只是「回合结束」，不是结局 —— 照常交回合收尾裁决。
-          reportRoundUsage(event.usage, event.model);
+          reportRoundUsage(taskId, task.pipeline?.attempts ?? 0, event.usage, event.model);
           reportTransportError(kind, event.code);
           // —— R5 留证（task_1797332800898_54）：拉取式回合的死亡来源链同样进会话 step ——
           //   拉取式不经 failTaskWithRescue，埋点必须落在这里才不漏。
@@ -13143,6 +13147,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               continue;
             }
             if (event.type === 'done') {
+              if (syntheticEvent === null) {
+                reportRoundUsage(task.id, task.pipeline?.attempts ?? 0, event.usage, event.model);
+              }
               if (event.silentExit && !roundSawSessionEvent) {
                 reportTransportError(roundKind, 'cli_error');
                 recorder.outputTail(task.id, roundOutput);
@@ -13169,6 +13176,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               return 'settled';
             }
             if (event.type === 'error') {
+              if (syntheticEvent === null) {
+                reportRoundUsage(task.id, task.pipeline?.attempts ?? 0, event.usage, event.model);
+              }
               // 续轮里又被追加指令 ⇒ 再续一轮（同一时刻仍只有一条在途）。
               const next = takeSteerRequest(task.id, event, task.characterId);
               if (next) return runSteerRound(next, roundOutput);
@@ -13591,6 +13601,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           continue;
         }
         if (event.type === 'done') {
+          if (syntheticEvent === null) {
+            reportRoundUsage(task.id, task.pipeline?.attempts ?? 0, event.usage, event.model);
+          }
           // —— 零运行事件终局（@since task_1798051043267_16 · R2）—— 证据先**记账**：
           //   终局死因由交付收尾面落（只有那一拍才知道「零 diff」这个事实）；
           //   记账 + 收尾面透传 ⇒ 零 diff 的单子不再只落 zero_change 泛码。
@@ -13677,6 +13690,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           return 'settled';
         }
         if (event.type === 'error') {
+          if (syntheticEvent === null) {
+            reportRoundUsage(task.id, task.pipeline?.attempts ?? 0, event.usage, event.model);
+          }
           // steer（S2）：这轮是被「追加指令」中止的 ⇒ 不走失败收尾，在同一作用域续一轮。
           const steer = takeSteerRequest(task.id, event, task.characterId);
           if (steer) return runSteerRound(steer, output);
@@ -13998,6 +14014,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         if (event.type === 'session') sawSessionEvent = true;
         if (event.type === 'done') {
+          if (syntheticEvent === null) {
+            reportRoundUsage(task.id, task.pipeline?.attempts ?? 0, event.usage, event.model);
+          }
           // —— 零运行事件终局（@since task_1798051043267_16 · R2）—— 证据先**记账**：
           //   终局死因由交付收尾面落（只有那一拍才知道「零 diff」这个事实）；
           //   记账 + 收尾面透传 ⇒ 零 diff 的单子不再只落 zero_change 泛码。
@@ -14043,6 +14062,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           return;
         }
         if (event.type === 'error') {
+          if (syntheticEvent === null) {
+            reportRoundUsage(task.id, task.pipeline?.attempts ?? 0, event.usage, event.model);
+          }
           // task_054：审批续段的 exit 异常同样上报健康审计（与 runTask 同一口径）。
           reportTransportError(kind, event.code);
           // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step（同首发口径）——
