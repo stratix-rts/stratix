@@ -3500,7 +3500,8 @@ export interface TaskServiceDeps {
    * 口径（与 wake-adapter 的 usage 捕获同款）：done / error 两分支各报一次（catch 分支是
    *   本服务自身的故障，transport 没跑完整回合，不报）；round = pipeline.attempts（认领次数）；
    *   event.usage 缺席 ⇒ 不报（不编造）；cachedTokens 只在 usage.cached 有值时才有源
-   *   （@since task_1798833566736_16；缺席 ⇒ 键不存在，不默认写 0）；pool / model 无源 ⇒ 如实省略。
+   *   （@since task_1798833566736_16；缺席 ⇒ 键不存在，不默认写 0）；model 只取 event.model 的实跑自报，
+   *   不拿角色绑定 / 请求模型兜底；pool 无源 ⇒ 如实省略。
    * 上报口抛错只记日志：记账坏掉不能把回合收尾拖死。
    */
   readonly onPullRoundUsage?: (event: UsageEvent) => void;
@@ -9895,7 +9896,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
     // usage 落账（SAC L2 · v1.60）：回合结束处抽 transport 信封的 usage，报一次（fire-and-forget）。
     //   信封没带 usage / 端口没接 ⇒ 不报（取不到不编造）；round 与 wake-adapter 同口径（认领次数）。
-    const reportRoundUsage = (usage: TransportUsage | undefined): void => {
+    const reportRoundUsage = (usage: TransportUsage | undefined, model: string | undefined): void => {
       const report = deps.onPullRoundUsage;
       if (report === undefined || usage === undefined) return;
       try {
@@ -9907,6 +9908,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // 缺席 ⇒ 键不存在（**不默认写 0** —— 「没报」与「报了 0」是两个事实）。
           ...(usage.cached !== undefined ? { cachedTokens: usage.cached } : {}),
           outputTokens: usage.output,
+          ...(model !== undefined ? { model } : {}),
           at: Date.now(),
         });
       } catch (error) {
@@ -10017,13 +10019,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         if (event.type === 'done') {
           if (event.sessionId !== null) rememberTaskSessionId(taskId, kind, event.sessionId);
-          reportRoundUsage(event.usage);
+          reportRoundUsage(event.usage, event.model);
           recorder.outputTail(taskId, output);
           return end();
         }
         if (event.type === 'error') {
           // worker 进程出错退出：同样只是「回合结束」，不是结局 —— 照常交回合收尾裁决。
-          reportRoundUsage(event.usage);
+          reportRoundUsage(event.usage, event.model);
           reportTransportError(kind, event.code);
           // —— R5 留证（task_1797332800898_54）：拉取式回合的死亡来源链同样进会话 step ——
           //   拉取式不经 failTaskWithRescue，埋点必须落在这里才不漏。

@@ -10,7 +10,7 @@
  *   2. `--config-override` 的内容 —— 与合同逐项一致、每次调用给新对象；
  *   3. 信封解析 —— usage / costUsd / error / 超时归类 / 不上送 session；
  *   4. 退出码 2 ⇒ 超时；
- *   5. **开关关 ⇒ argv 与现状逐项相同**（缺省路径行为不变的回归钉）；
+ *   5. **开关关 ⇒ argv 与现状逐项相同**；gateway 的 agentMeta 用量 / 实跑 model 进入事件；
  *   6. runtime（内存替身）—— TMPDIR / TSX_DISABLE_CACHE 钉死、不挂中止钩子、用量带到 done 与日志；
  *   7. `parseExitCode` 钩子的 runtime 契约（与具体 CLI 无关）；
  *   8. runtime（真进程：真实 child_process + 磁盘上的假 openclaw）—— 子进程**实际**拿到的 cwd / TMPDIR。
@@ -46,6 +46,7 @@ import {
   openclawExecExitEvent,
   parseOpenclawExecOutput,
   parseOpenclawExecUsage,
+  parseOpenclawOutput,
 } from '../services/cli-transport/adapters/openclaw';
 import { CLI_ENV_JSON_VAR } from '../services/cli-transport/spawn-env';
 import { MAX_STDERR_TAIL, getRemoteStopHooks, type SpawnOptions } from '../services/cli-transport/transport';
@@ -105,6 +106,39 @@ function errorEnvelope(
   overrides: Record<string, unknown> = {}
 ): string {
   return execEnvelope({ status: 'error', final: '', payloads: [], error, ...overrides });
+}
+
+const GATEWAY_AGENT_META = {
+  sessionId: 'sess-gateway-1',
+  provider: 'newapi',
+  model: 'glm-5.3-flash',
+  usage: { input: 42_436, output: 1_105, cacheRead: 65_408, cacheWrite: 0, total: 108_949 },
+  costUsd: 0,
+};
+
+function gatewayEnvelope(
+  options: {
+    readonly agentMeta?: Record<string, unknown> | null;
+    readonly payloads?: readonly Record<string, unknown>[];
+    readonly aborted?: boolean;
+    readonly error?: Record<string, unknown>;
+  } = {}
+): string {
+  const agentMeta = options.agentMeta === undefined ? GATEWAY_AGENT_META : options.agentMeta;
+  return JSON.stringify({
+    runId: 'run-gateway-1',
+    status: 'ok',
+    summary: 'completed',
+    result: {
+      payloads: options.payloads ?? [{ text: TEXT }],
+      meta: {
+        durationMs: 17,
+        ...(agentMeta === null ? {} : { agentMeta }),
+        aborted: options.aborted ?? false,
+      },
+      ...(options.error === undefined ? {} : { error: options.error }),
+    },
+  });
 }
 
 /** 轮询直到条件成立（超时抛错）。 */
@@ -896,10 +930,10 @@ describe('exec 形态：退出码 2 ⇒ 超时（纯函数）', () => {
 });
 
 // ============================================================================
-// 5. 开关关（缺省）：argv 与现状逐项相同
+// 5. 开关关（缺省）：argv 兼容与 gateway 实跑用量
 // ============================================================================
 
-describe('开关关（缺省）：网关路径与改动前逐项相同', () => {
+describe('开关关（缺省）：网关 argv 兼容与实跑用量', () => {
   const PROMPT = '把 README 改成中文';
   const SESSION = '0f0e0d0c-0b0a-4908-8706-050403020100';
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -1000,6 +1034,72 @@ describe('开关关（缺省）：网关路径与改动前逐项相同', () => {
     ]);
   });
 
+  test('真实网关嵌套形状：agentMeta 的 usage / cached / costUsd / 实跑 model 挂到 message', () => {
+    expect(parseOpenclawOutput(gatewayEnvelope())).toEqual([
+      { type: 'session', sessionId: 'sess-gateway-1' },
+      {
+        type: 'message',
+        text: TEXT,
+        usage: { input: 42_436, output: 1_105, total: 108_949, cached: 65_408 },
+        costUsd: 0,
+        model: 'glm-5.3-flash',
+      },
+    ]);
+  });
+
+  test('网关结构化 error 与 aborted error 都保留同一份 usage / costUsd / model', () => {
+    const usageFields = {
+      usage: { input: 42_436, output: 1_105, total: 108_949, cached: 65_408 },
+      costUsd: 0,
+      model: 'glm-5.3-flash',
+    };
+    expect(parseOpenclawOutput(gatewayEnvelope({ payloads: [], error: { message: 'gateway boom' } }))).toEqual([
+      { type: 'session', sessionId: 'sess-gateway-1' },
+      { type: 'error', message: 'gateway boom', code: 'cli_error', ...usageFields },
+    ]);
+    expect(parseOpenclawOutput(gatewayEnvelope({ payloads: [], aborted: true }))).toEqual([
+      { type: 'session', sessionId: 'sess-gateway-1' },
+      { type: 'error', message: 'openclaw 运行被中止', code: 'cli_error', ...usageFields },
+    ]);
+  });
+
+  test('网关 cacheRead 缺席 / 非法只省 cached；cacheWrite 单独存在也不算缓存命中', () => {
+    for (const usage of [
+      { input: 1, output: 2, total: 3 },
+      { input: 1, output: 2, total: 3, cacheRead: -1 },
+      { input: 1, output: 2, total: 3, cacheRead: '80' },
+      { input: 1, output: 2, total: 3, cacheRead: null },
+      { input: 1, output: 2, total: 3, cacheWrite: 500 },
+    ]) {
+      const events = parseOpenclawOutput(gatewayEnvelope({ agentMeta: { ...GATEWAY_AGENT_META, usage } }));
+      expect(events[1]).toEqual({
+        type: 'message',
+        text: TEXT,
+        usage: { input: 1, output: 2, total: 3 },
+        costUsd: 0,
+        model: 'glm-5.3-flash',
+      });
+      expect(events[1]).not.toHaveProperty('usage.cached');
+    }
+  });
+
+  test('网关 cached-only / 三项计数不全 / 无 usage 都不造 0 账；无用量与模型时旧键集逐字不变', () => {
+    for (const usage of [{ cacheRead: 80 }, { input: 1, output: 2 }, { input: 1, total: 2 }, { output: 2, total: 2 }]) {
+      const events = parseOpenclawOutput(gatewayEnvelope({ agentMeta: { ...GATEWAY_AGENT_META, usage } }));
+      expect(events[1]).toEqual({
+        type: 'message',
+        text: TEXT,
+        costUsd: 0,
+        model: 'glm-5.3-flash',
+      });
+      expect(events[1]).not.toHaveProperty('usage');
+    }
+    expect(parseOpenclawOutput(gatewayEnvelope({ agentMeta: { sessionId: 'sess-gateway-1' } }))).toEqual([
+      { type: 'session', sessionId: 'sess-gateway-1' },
+      { type: 'message', text: TEXT },
+    ]);
+  });
+
   test('中止钩子照旧成对提供（终止后 chat.abort）；不挂退出码翻译', () => {
     const hooks = getRemoteStopHooks(createOpenclawAdapter());
     expect(hooks).not.toBeNull();
@@ -1052,6 +1152,55 @@ describe('开关关（缺省）：网关路径与改动前逐项相同', () => {
     });
     expect(prepared).toEqual({ sessionId: SESSION, env: { TMPDIR: '/per-call' } });
     expect(fs.existsSync('/data/never-created')).toBe(false);
+  });
+});
+
+// ============================================================================
+// 5b. gateway 形态 × runtime（内存替身）
+// ============================================================================
+
+describe('gateway 形态 × runtime：实跑事实进入收尾事件', () => {
+  const spawnGateway = async (stdout: string, exitCode = 0): Promise<TransportEvent[]> => {
+    const fake = createFakeProcessFactory({ stdout: [stdout], stderr: ['something broke'], exitCode });
+    return collect(createCliTransport(createOpenclawAdapter(), { factory: fake.factory }).spawn('干活'));
+  };
+
+  const usageFields = {
+    usage: { input: 42_436, output: 1_105, total: 108_949, cached: 65_408 },
+    costUsd: 0,
+    model: 'glm-5.3-flash',
+  };
+
+  test('成功：message 与 done 都带 gateway usage / cached / costUsd / model', async () => {
+    expect(await spawnGateway(gatewayEnvelope())).toEqual([
+      { type: 'session', sessionId: 'sess-gateway-1' },
+      { type: 'message', text: TEXT, ...usageFields },
+      { type: 'done', exitCode: 0, text: TEXT, sessionId: 'sess-gateway-1', ...usageFields },
+    ]);
+  });
+
+  test('正常 message 后 exit 1：nonzero_exit 保留最后见到的 usage / cached / costUsd / model', async () => {
+    const events = await spawnGateway(gatewayEnvelope(), 1);
+    expect(events.slice(0, 2)).toEqual([
+      { type: 'session', sessionId: 'sess-gateway-1' },
+      { type: 'message', text: TEXT, ...usageFields },
+    ]);
+    expect(events[2]).toMatchObject({
+      type: 'error',
+      message: 'something broke',
+      code: 'nonzero_exit',
+      deathChain: expect.stringContaining('"cat":"crash_exit"'),
+      ...usageFields,
+    });
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+  });
+
+  test('CLI 自报 error 后 exit 1：首条 error 语义与用量不变，不补 done', async () => {
+    const events = await spawnGateway(gatewayEnvelope({ payloads: [], error: { message: 'gateway boom' } }), 1);
+    expect(events[0]).toEqual({ type: 'session', sessionId: 'sess-gateway-1' });
+    expect(events[1]).toEqual({ type: 'error', message: 'gateway boom', code: 'cli_error', ...usageFields });
+    expect(events[2]).toMatchObject({ type: 'error', code: 'nonzero_exit', ...usageFields });
+    expect(events.some((event) => event.type === 'done')).toBe(false);
   });
 });
 

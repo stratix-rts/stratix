@@ -26,15 +26,24 @@
 import { emitCommand, onWorldEvent, resetBus } from '../../../core/bus';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
-import type { CharacterTask, CharacterView, ExpSource, WorldEvent } from '../../../core/types';
+import { PULL_TASK_UNASSIGNED_CHARACTER_ID, type CharacterTask, type CharacterView, type ExpSource, type WorldEvent } from '../../../core/types';
+import { usageDayKey, type UsageEvent } from '../../../core/usage/usage-extract';
 import { createCliTransport } from '../../../app/services/cli-transport/runtime';
 import { createNodeProcessFactory } from '../../../app/services/cli-transport/node-process';
+import { createOpenclawAdapter } from '../../../app/services/cli-transport/adapters/openclaw';
 import type { CliAdapter, SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import { createNodeRateLimitBreakerPersistence } from '../../../app/services/rate-limit-breaker-store-node';
 import type { TaskPersistRecord, TaskTransportFactory } from '../../../app/services/task-service';
+import { createUsageLedger, usageDayFile } from '../../../app/services/usage-ledger-node';
+import {
+  createUsageLedgerReader,
+  summarizeUsageByDimensions,
+  summarizeUsageEstimates,
+} from '../../../app/services/usage-reading';
+import { createFakeProcessFactory } from '../../../app/__tests__/helpers/fake-process';
 import { existsSync } from 'fs';
 import { execFile } from 'child_process';
-import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { createStratixService, type StratixService } from '../stratix-service';
@@ -576,6 +585,212 @@ describe('service 执行环的审批续段持久化接线（task_249）', () => 
     } finally {
       stopSecond();
     }
+  });
+});
+
+// ============================================================================
+// pull 实耗的生产组合根接线：真 parser / runtime / JSONL / reader
+// ============================================================================
+
+describe('service 执行环的 pull 实耗落账接线', () => {
+  const temps: string[] = [];
+  let seq = 0;
+
+  const poolCharacter: CharacterView = {
+    id: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+    name: '待领池',
+    persona: '拉取式任务待领池。',
+    level: 1,
+    experience: 0,
+    agentKind: 'openclaw',
+    skinId: null,
+    externalSessionId: null,
+  };
+
+  beforeEach(() => {
+    resetBus();
+    seq = 0;
+  });
+
+  afterEach(async () => {
+    resetBus();
+    await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  async function runGatewayPull(options: {
+    readonly dataDir: string;
+    readonly agentMeta: Record<string, unknown>;
+    readonly onPullRoundUsage?: (event: UsageEvent) => void;
+  }): Promise<string> {
+    const store = createStore();
+    store.setState((state) => ({
+      ...state,
+      characters: [poolCharacter],
+      detectedAgents: [
+        { kind: 'openclaw', tier: 'T1', installed: true, status: 'installed', version: null, path: null },
+      ],
+      units: [],
+    }));
+    const manager = createTaskManager({
+      store,
+      now: () => 1_700_000_000_000,
+      createId: (prefix) => `${prefix}_${++seq}`,
+    });
+    const service = createServiceTaskExecution({
+      store,
+      taskManager: manager,
+      dataDir: options.dataDir,
+      createTransport: () => {
+        const fake = createFakeProcessFactory({
+          stdout: [JSON.stringify({
+            runId: 'run-pull-usage',
+            status: 'ok',
+            result: {
+              payloads: [{ text: '回合输出' }],
+              meta: { agentMeta: options.agentMeta, aborted: false },
+            },
+          })],
+        });
+        return createCliTransport(createOpenclawAdapter(), { factory: fake.factory });
+      },
+      ...(options.onPullRoundUsage === undefined ? {} : { onPullRoundUsage: options.onPullRoundUsage }),
+    });
+    const stop = service.start();
+    try {
+      const task = manager.assignTask({
+        characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+        prompt: '# 拉取式实耗验收\n\n跑一轮。',
+        source: 'pull',
+        labels: { kind: 'code' },
+      });
+      if (!task) throw new Error('拉取式任务入队失败');
+      const claim = await service.claimPullTask({ workerId: 'worker-usage' });
+      if (!claim.ok) throw new Error(`拉取式任务认领失败：${claim.code}`);
+      expect(await service.runPullTaskRound({ taskId: task.id })).toMatchObject({ ok: true });
+      return task.id;
+    } finally {
+      stop();
+    }
+  }
+
+  function estimateFor(taskId: string): UsageEvent {
+    return {
+      taskId,
+      round: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      at: Date.now(),
+      estimate: {
+        subagentCount: 1,
+        countSource: 'explicit',
+        cachedHitUnitTokens: 7_000,
+        cacheMissUnitTokens: 98_000,
+        estimatedCachedHitTokens: 7_000,
+        estimatedCacheMissTokens: 98_000,
+        estimatedTotalTokens: 98_000,
+      },
+    };
+  }
+
+  it('缺省 onPullRoundUsage：pull done 真写当日 JSONL，reader / aggregator 读到 actual_found=true', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'stratix-service-pull-usage-'));
+    temps.push(dataDir);
+    const taskId = await runGatewayPull({
+      dataDir,
+      agentMeta: {
+        sessionId: 'sess-pull-usage',
+        model: 'glm-5.3-flash',
+        usage: { input: 120, output: 40, total: 160, cacheRead: 80, cacheWrite: 500 },
+      },
+    });
+
+    const ledger = createUsageLedger({ dataDir });
+    const actualEvents = ledger.readAll();
+    expect(actualEvents).toEqual([
+      {
+        taskId,
+        round: 1,
+        inputTokens: 120,
+        cachedTokens: 80,
+        outputTokens: 40,
+        model: 'glm-5.3-flash',
+        at: expect.any(Number),
+      },
+    ]);
+    const actual = actualEvents[0];
+    if (!actual) throw new Error('实耗事件未落账');
+    const raw = await readFile(usageDayFile(dataDir, usageDayKey(actual.at)), 'utf8');
+    const rawEvents = raw.trim().split('\n').map((line) => JSON.parse(line) as UsageEvent);
+    expect(rawEvents).toHaveLength(1);
+    expect(rawEvents[0]).toMatchObject({
+      taskId,
+      inputTokens: 120,
+      cachedTokens: 80,
+      outputTokens: 40,
+      model: 'glm-5.3-flash',
+    });
+    expect(rawEvents[0]?.estimate).toBeUndefined();
+
+    ledger.append(estimateFor(taskId));
+    const { events } = await createUsageLedgerReader({ dataDir }).readUsageLedger();
+    expect(events).toHaveLength(2);
+    expect(summarizeUsageByDimensions(events).count).toBe(1);
+    expect(summarizeUsageEstimates(events).items).toEqual([
+      expect.objectContaining({ taskId, actualFound: true, actualTotalTokens: 240 }),
+    ]);
+  });
+
+  it('显式注入 onPullRoundUsage：只进观察口，缺省 JSONL 不写、不双写', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'stratix-service-pull-usage-injected-'));
+    temps.push(dataDir);
+    const observed: UsageEvent[] = [];
+    const taskId = await runGatewayPull({
+      dataDir,
+      agentMeta: {
+        sessionId: 'sess-pull-injected',
+        model: 'provider/actual-injected',
+        usage: { input: 7, output: 3, total: 10, cacheRead: 2 },
+      },
+      onPullRoundUsage: (event) => observed.push(event),
+    });
+
+    expect(observed).toEqual([
+      {
+        taskId,
+        round: 1,
+        inputTokens: 7,
+        cachedTokens: 2,
+        outputTokens: 3,
+        model: 'provider/actual-injected',
+        at: expect.any(Number),
+      },
+    ]);
+    expect(createUsageLedger({ dataDir }).readAll()).toEqual([]);
+  });
+
+  it('cached-only 与无 usage：不写非 estimate 实耗，读面保持 actual_found=false', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'stratix-service-pull-usage-unknown-'));
+    temps.push(dataDir);
+    const cachedOnlyTask = await runGatewayPull({
+      dataDir,
+      agentMeta: { sessionId: 'sess-cached-only', model: 'provider/actual-cached-only', usage: { cacheRead: 80 } },
+    });
+    const noUsageTask = await runGatewayPull({
+      dataDir,
+      agentMeta: { sessionId: 'sess-no-usage', model: 'provider/actual-no-usage' },
+    });
+
+    const ledger = createUsageLedger({ dataDir });
+    expect(ledger.readAll()).toEqual([]);
+    ledger.append(estimateFor(cachedOnlyTask));
+    ledger.append(estimateFor(noUsageTask));
+    const { events } = await createUsageLedgerReader({ dataDir }).readUsageLedger();
+    expect(events.every((event) => event.estimate !== undefined)).toBe(true);
+    expect(summarizeUsageByDimensions(events).count).toBe(0);
+    expect(summarizeUsageEstimates(events).items).toEqual([
+      expect.objectContaining({ taskId: cachedOnlyTask, actualFound: false, actualTotalTokens: 0 }),
+      expect.objectContaining({ taskId: noUsageTask, actualFound: false, actualTotalTokens: 0 }),
+    ]);
   });
 });
 
