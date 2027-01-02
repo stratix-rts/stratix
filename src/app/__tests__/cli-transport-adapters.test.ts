@@ -359,7 +359,7 @@ describe('adapter.parse：各家格式 → 公共事件词汇表', () => {
     };
     expect(parseOpenclawOutput(JSON.stringify(envelope))).toEqual([
       { type: 'session', sessionId: 'stratix-task055-1792943657' },
-      { type: 'message', text: '蓝鲸号' },
+      { type: 'message', text: '蓝鲸号', model: 'glm-5.3' },
     ]);
   });
 
