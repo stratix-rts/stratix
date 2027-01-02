@@ -4,7 +4,9 @@
  *   （continue / rework / abort / approve_merge）。
  * 输入：task_id / decision（四选一）/ driver_id / summary（必填）；
  *   head_commit / additional_attempts / additional_output_events / additional_cost_units（选填，与 HTTP 口同形）。
- * 输出：确认后的自循环状态（loop_id / status / 轮次 / 本次确认记录）+ 查法引导。
+ * 输出：确认后的自循环状态（loop_id / status / 轮次 / 预算 / 本次确认记录）+ 查法引导。
+ *   预算段：max/used 四个键恒在；**真发生过未知成本**时多一个 `cost_units_unknown: true`
+ *   （键不存在 = 成本仍可证明；见 `EvalBudgetWithUnknown` 的口径）。
  * 禁止事项：
  *   1. **在 MCP 层另造一套裁决** —— 判定、确认点匹配、headCommit 绑定、并发闸、预算闸全在
  *      service（`applyDriverDecision`，src/app/services/eval-optimize-loop.ts）。本工具只做
@@ -15,7 +17,11 @@
  *   4. 自己判预算 / 轮次上限 —— 那归 service（service 拒了这里如实翻译，不另算一遍）。
  */
 
-import type { EvalOptimizeDriverDecision, EvalOptimizeLoopState } from '@stratix/contracts';
+import type {
+  EvalOptimizeBudget,
+  EvalOptimizeDriverDecision,
+  EvalOptimizeLoopState,
+} from '@stratix/contracts';
 
 import {
   evalOptimizeApprovalRejectionOf,
@@ -32,6 +38,18 @@ type DecisionKind = (typeof DECISIONS)[number];
 
 /** 追加预算的取值上界（schema 侧兜底；service 侧另有总轮次上限）。 */
 const MAX_INCREMENT = 10_000;
+
+/**
+ * 自循环状态上的可选持久事实 `budget.costUnitsUnknown`（「至少有一个阶段把成本报成未知」）。
+ *
+ * why 这里做一次本地窄化读取：app 侧的 loop 状态已有该键（`src/app/services/eval-optimize-loop.ts`
+ * 的 `EvalOptimizeBudget`），但 contracts 的 `EvalOptimizeBudget` 还没声明它 —— contracts 本单禁改，
+ * 所以在 MCP 侧按「读一个可选键」处理，**不改契约、不造第二份账**。
+ *
+ * 键集纪律（与 app 侧同一口径）：键不存在 = 从未发生过未知 = 成本仍可证明；键为 `true` = 真的发生过未知，
+ * 追加预算也洗不白。回执里据此条件展开 `cost_units_unknown`，false/undefined 一律**不写键**（不写 false/null）。
+ */
+type EvalBudgetWithUnknown = EvalOptimizeBudget & { readonly costUnitsUnknown?: boolean };
 
 /** service 侧 applyDriverDecision 的稳定拒因前缀 → MCP 错误码（翻译层，不是第二套裁决）。 */
 const REJECTION_PREFIX_CODES: ReadonlyArray<readonly [string, McpToolError['code']]> = [
@@ -114,6 +132,9 @@ export const evalConfirmTool: ToolSpec = {
     'driver_not_active（不是登记在案的活跃副驾）/ eval_decision_conflict（并发确认在途，可重试）/',
     'eval_decision_rejected（服务层拒收 —— 确认点不匹配 / 摘要空 / 预算耗尽 / 批准绑定失效）/',
     'internal_error（本进程没有自循环裁决口）。',
+    '回执读法：budget 里 max/used 四个键恒在；只有这条自循环真的发生过「成本读不出来」（未知成本）时，',
+    '才多一个 cost_units_unknown:true —— 它出现即表示「预算已不可证明」，此时 used_cost_units 只是已知的那部分；',
+    '这个键不存在 = 成本仍可按已知读。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -263,6 +284,8 @@ export const evalConfirmTool: ToolSpec = {
     }
 
     const confirmation = next.confirmations?.[next.confirmations.length - 1] ?? null;
+    // 「预算是否仍可证明」：只在真的发生过未知成本时多带一个键；其余一律不带（不写 false/null）。
+    const costUnitsUnknown = (next.budget as EvalBudgetWithUnknown).costUnitsUnknown === true;
     return toToolResult({
       ok: true,
       data: {
@@ -279,6 +302,7 @@ export const evalConfirmTool: ToolSpec = {
           used_output_events: next.budget.usedOutputEvents,
           max_cost_units: next.budget.maxCostUnits,
           used_cost_units: next.budget.usedCostUnits,
+          ...(costUnitsUnknown ? { cost_units_unknown: true as const } : {}),
         },
         confirmation: confirmation
           ? {

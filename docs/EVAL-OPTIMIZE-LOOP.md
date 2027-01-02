@@ -50,6 +50,32 @@
 
 每次请求与决策都落在 `driverAction` / `confirmations` 和 `driver_confirmation_requested` / `driver_decided` 审计事件中。审计文件：`<dataDir>/eval-optimize-loops/<loopId>.json`。结果信封的 `evaluation` 字段投影同一状态；看板展示“待副驾确认”、确认者 id、决策、每轮验证、差异与共享预算。仅人工升级路径显示“待人工”。
 
+## 确认回执里的预算段（副驾裁决后回什么）
+
+副驾给出 continue / rework / abort / approve_merge 之后，回执必须能回答一件事：**这条自循环的预算还「可证明」吗**。
+上游没报成本时引擎记成持久事实 `budget.costUnitsUnknown`（未知无法证明不超限；有 `maxCostUnits` 时走既有 `budget_exceeded` 待副驾路径，追加 `additionalCostUnits` 洗不白）。
+回执据此**条件展开**一个标志键 —— 只在真发生过未知成本时才有：
+
+| 键 | 出现条件 | 含义 |
+| --- | --- | --- |
+| `max_output_events` | 恒在 | 输出预算上限 |
+| `used_output_events` | 恒在 | 已消耗输出预算 |
+| `max_cost_units` | 恒在 | 成本预算上限（无上限时为 `null`） |
+| `used_cost_units` | 恒在 | **已知**的那部分成本消耗 |
+| `cost_units_unknown` | **仅当**这条自循环真发生过未知成本（`budget.costUnitsUnknown === true`） | 出现即表示「预算已不可证明」；此时 `used_cost_units` 只是已知部分，不能当总量读 |
+
+**键集纪律**：从未发生过未知成本时，这个键**不存在** —— 不写 `false`、不写 `null`（老记录无此键按已知读，语义不变）。
+既有的 max/used 四键的**顺序与数值逐字不变**，老消费者不受影响。
+
+三个出口的同一事实（同一份 `state.budget`，没有第二份账）：
+
+| 出口 | 位置 | 键名 |
+| --- | --- | --- |
+| MCP `stratix_eval_confirm` 成功回执 | `data.budget` | `cost_units_unknown`（snake_case，与该工具其余键同形） |
+| HTTP `POST /api/tasks/:taskId/evaluation/confirmation` 回执 | `data.budget` | `costUnitsUnknown`（camelCase，随整份 next state 原样回，不由路由裁剪） |
+| 任务结果信封 | `evaluation.budget` | `costUnitsUnknown`（整份 `state.budget` 投影，已含该可选事实） |
+
+
 ## 审批绑定 commit（审查改造① 第 1 片）
 
 `approve_merge` 批的不是「当前现场」，而是**副驾被请求确认那一刻的被复核 commit**：被复核那一轮 attempt 的 `diff.headCommit`。它在三处可见：
