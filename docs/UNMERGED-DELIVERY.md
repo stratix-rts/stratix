@@ -1,6 +1,7 @@
 # 未并回交付（unmerged delivery）—— 只读判定与读面口径
 
-> @since task_1797175679268_3；判据口径修正 @since task_1797202141806_16，R3 复刻 @since task_1797205767669_33。
+> @since task_1797175679268_3；判据口径修正 @since task_1797202141806_16，R3 复刻 @since task_1797205767669_33；
+> stranded 残留受控废弃 @since task_1798848942274_16。
 > 术语照 docs/UBIQUITOUS-LANGUAGE.md（血统 / 读口 / 写范围 / 编组任务）；
 > 本文件是**口径说明**，不是规范 —— MCP 工具契约的权威描述在 docs/MCP-SPEC.md §2.55。
 
@@ -29,7 +30,8 @@ git merge-base --is-ancestor <head> <当前基线 origin/master>
 
 ## 2. 判定三态与资格门槛
 
-纯函数：`src/core/needs-you/delivery-lineage.ts`（零 IO，探针可注入）。
+头部血统纯函数：`src/core/needs-you/delivery-lineage.ts`（零 IO，探针可注入）。
+三态判定只回答「交付头是否已并回」；结果信封里的 stranded 残留是另一项事实，处理口径见 §7。
 
 - 资格门槛 `hasDeliveryLineageSubject`：`status === 'completed'`、head/base 都是**可判定的非空提交指称**
   （非空白、非 null、非字面量 `"null"` —— 信封 JSON 往返会把空值落成字面量）、且 `head ≠ base`。
@@ -82,5 +84,31 @@ spawnSync + 5000ms 超时 + `windowsHide`，**正结论（已并回）缓存**�
   台账提交在基线血统上 ⇒ 不列）。failed 交付走**产品原生并回**（`stratix_delivery_merge
   merge_failed=true`）后落的那行台账，就是第二类排除事实 ⇒ **并回后该交付随即不再出现在清单里**
   （契约三态之三）。
-- 零交付的 failed（`head == base`）**不进清单**，也**不混进 `unknown_count`** ——
-  清单里的一行就是「有一笔交付悬着」，零交付没有悬着的交付。
+- 零交付且没有 stranded 残留的 failed（`head == base`）**不进清单**，也**不混进 `unknown_count`** ——
+  清单里的一行就是「有一笔交付悬着」；零交付但仍有未提交残留时按 §7 列入。
+
+## 7. stranded 残留与受控废弃（@since task_1798848942274_16）
+
+结果信封的 `outOfScopeUntracked` / `untrackedNotCommitted` 记录收尾时**仍未进任何提交**的文件。
+`judgeDeliveryEnvelope` 把两键去重、排序后投影为清单条目的 `stranded_untracked`，不在 MCP 再做 git 判定。
+它与 §2 的头部三态按下面的口径组合：
+
+| 头部血统 | stranded 残留 | 清单判定 | `stratix_task_discard_delivery` |
+|---|---|---|---|
+| `merged` | 无 | 已并回，不列 | 仍 `illegal_transition`：没有可废弃的东西 |
+| `merged` | 有 | `unmerged`，列出残留文件 | 允许**只废弃未提交残留** |
+| `unmerged` | 任意 | `unmerged` | 走既有资格门；failed/cancelled 仍须现场已落盘 |
+| `unknown` | 任意 | `unknown`，不把判不了猜成未并回 | 走既有资格门，回执 `verdict=unknown` |
+
+对「头已并回 + 有残留」执行废弃时：
+
+- 仍复用 `delivery-discards.json` 与既有废弃审计，不增加第二套状态机；重复调用回
+  `status=already_discarded`、`changed=false`，首次标记的时刻 / 归属 / 理由不改；
+- 成功回执保留既有 `status` / `verdict`，另带 `discard_scope=stranded_untracked`、
+  `stranded_untracked` 文件清单、`head_verdict=merged` 与说明，明确**已并回头部没有被改成 discarded**；
+- 不改任务相位、不改合并台账、不删除残留文件、工作区、分支或救援证据；
+- `stratix_unmerged_deliveries` 继续按既有 discard 账本排除该任务；用同一数据目录重建宿主（重启）后也不复活。
+
+操作指引：先读条目里的 `stranded_untracked`。要保留残留实现，就让 worker 补提交或按合同流程扩写范围后再并回；
+确认残留不再需要，才调用 `stratix_task_discard_delivery` 并给出具体 `reason`。这个出口只清理治理清单中的
+未提交残留事实，不是删除文件或撤销已经并回的提交。跨副本 `instanceId` 处置不在本口径内。

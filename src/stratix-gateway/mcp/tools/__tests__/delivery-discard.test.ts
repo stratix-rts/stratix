@@ -35,6 +35,7 @@ import {
   deliveryDiscardTool,
   unmergedDeliveriesTool,
 } from '../governance';
+import { DELIVERY_MERGES_AUDIT_FILE_NAME } from '../orchestration';
 
 const INSTANCE = 'project-a';
 const ACTIVE_DRIVER = 'xunji';
@@ -46,6 +47,10 @@ interface DiscardData {
   readonly status: 'discarded' | 'already_discarded';
   readonly changed: boolean;
   readonly verdict: 'unmerged' | 'unknown';
+  readonly discard_scope?: 'stranded_untracked';
+  readonly stranded_untracked?: readonly string[];
+  readonly head_verdict?: 'merged';
+  readonly detail?: string;
   readonly reason: string;
   readonly by: string;
   readonly at: number;
@@ -104,11 +109,18 @@ function makeHost(options: HostOptions): McpHost {
     get: async (taskId) => results.find((item) => item.taskId === taskId) ?? null,
     list: async (filter) => {
       const offset = filter.cursor ? Number.parseInt(filter.cursor, 10) : 0;
-      const tasks = filter.view === 'done' ? results.slice(offset, offset + (filter.limit ?? 20)) : [];
+      const viewResults = filter.view === 'failed'
+        ? results.filter((item) => item.status === 'failed' || item.status === 'cancelled')
+        : results.filter((item) => item.status === 'completed');
+      const tasks = filter.view === 'done' || filter.view === 'failed'
+        ? viewResults.slice(offset, offset + (filter.limit ?? 20))
+        : [];
       const nextOffset = offset + tasks.length;
       return {
         tasks,
-        nextCursor: filter.view === 'done' && nextOffset < results.length ? String(nextOffset) : null,
+        nextCursor: (filter.view === 'done' || filter.view === 'failed') && nextOffset < viewResults.length
+          ? String(nextOffset)
+          : null,
       };
     },
     wait: async () => null,
@@ -163,8 +175,21 @@ function plantScene(taskId: string, fileName: 'delivery.json' | 'workspace.diff'
   fs.writeFileSync(path.join(directory, fileName), '{}\n', 'utf8');
 }
 
+function plantMergeLedger(taskId: string, mergeCommit: string): void {
+  fs.writeFileSync(path.join(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME), `${JSON.stringify({
+    kind: 'delivery_merge',
+    at: 1_700_000_000_000,
+    actor: 'father-session',
+    taskId,
+    branch: `stratix/${taskId}`,
+    baseCommit: mergeCommit,
+    mergeCommit,
+    outcome: 'merged',
+  })}\n`, 'utf8');
+}
+
 async function listUnmerged(host: McpHost): Promise<{
-  readonly items: ReadonlyArray<{ readonly task_id: string }>;
+  readonly items: ReadonlyArray<{ readonly task_id: string; readonly stranded_untracked?: readonly string[] }>;
   readonly discarded_excluded_count: number;
   readonly unmerged_count: number;
   readonly discard_ledger_state: string;
@@ -226,6 +251,143 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
     expect(thrown.code).toBe('illegal_transition');
     expect(String(thrown.message)).toContain('已并回');
     expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+  });
+
+  it('failed 头已并回 + stranded 残留 ⇒ 只废弃残留，幂等收敛且不删文件、不改相位与合并账', async () => {
+    const taskId = 'task-stranded-merged';
+    const commit = 'c36fe238c36fe238c36fe238c36fe238c36fe238';
+    const workspacePath = path.join(dataDir, 'workspace');
+    const strandedFile = path.join(workspacePath, 'stranded.txt');
+    fs.mkdirSync(workspacePath, { recursive: true });
+    fs.writeFileSync(strandedFile, '保留救援证据\n', 'utf8');
+    const result = envelope(taskId, {
+      status: 'failed',
+      failureCode: 'write_scope_violation',
+      workspace: {
+        path: workspacePath,
+        branch: `stratix/${taskId}`,
+        baseCommit: commit,
+        headCommit: commit,
+        wipCommit: null,
+      },
+      outOfScopeUntracked: ['stranded.txt'],
+    });
+    const host = makeHost({ dataDir, results: [result], merged: true });
+    plantScene(taskId, 'delivery.json');
+    plantMergeLedger(taskId, commit);
+    const mergeLedgerBefore = fs.readFileSync(path.join(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME), 'utf8');
+    const worldBefore = host.getWorldState();
+
+    const before = await listUnmerged(host);
+    expect(before.items).toHaveLength(1);
+    expect(before.items[0]).toMatchObject({ task_id: taskId, stranded_untracked: ['stranded.txt'] });
+
+    const first = await discardCall(host, { taskId, reason: '头已并回，只废弃未提交残留' });
+
+    expect(first).toMatchObject({
+      task_id: taskId,
+      status: 'discarded',
+      changed: true,
+      verdict: 'unmerged',
+      discard_scope: 'stranded_untracked',
+      stranded_untracked: ['stranded.txt'],
+      head_verdict: 'merged',
+    });
+    expect(first.detail).toContain('已并回');
+    expect(first.detail).toContain('未提交残留');
+    expect(fs.readFileSync(strandedFile, 'utf8')).toBe('保留救援证据\n');
+    expect(fs.existsSync(path.join(dataDir, 'task-artifacts', taskId, 'delivery.json'))).toBe(true);
+    expect(result.status).toBe('failed');
+    expect(host.getWorldState()).toEqual(worldBefore);
+    expect(fs.readFileSync(path.join(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME), 'utf8')).toBe(mergeLedgerBefore);
+    const firstRecord = readLedger(dataDir).discards[taskId];
+
+    const second = await discardCall(host, { taskId, reason: '重复清理仍幂等' });
+    expect(second).toMatchObject({
+      status: 'already_discarded',
+      changed: false,
+      discard_scope: 'stranded_untracked',
+      stranded_untracked: ['stranded.txt'],
+      head_verdict: 'merged',
+      reason: '头已并回，只废弃未提交残留',
+    });
+    expect(readLedger(dataDir).discards[taskId]).toEqual(firstRecord);
+    expect(readAudit(dataDir).map((line) => line.outcome)).toEqual(['discarded', 'already_discarded']);
+    expect(fs.readFileSync(strandedFile, 'utf8')).toBe('保留救援证据\n');
+    expect(fs.readFileSync(path.join(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME), 'utf8')).toBe(mergeLedgerBefore);
+
+    const restartedHost = makeHost({ dataDir, results: [result], merged: true });
+    const afterRestart = await listUnmerged(restartedHost);
+    expect(afterRestart.items).toEqual([]);
+    expect(afterRestart.unmerged_count).toBe(0);
+    expect(afterRestart.discarded_excluded_count).toBe(1);
+  });
+
+  it('completed 头已并回 + stranded 残留 ⇒ 回执同样只声明废弃残留', async () => {
+    const taskId = 'task-completed-stranded';
+    const host = makeHost({
+      dataDir,
+      results: [envelope(taskId, { untrackedNotCommitted: ['allowed-but-untracked.txt'] })],
+      merged: true,
+    });
+
+    const data = await discardCall(host, { taskId, reason: '提交头保留，只废弃未提交残留' });
+
+    expect(data).toMatchObject({
+      status: 'discarded',
+      verdict: 'unmerged',
+      discard_scope: 'stranded_untracked',
+      stranded_untracked: ['allowed-but-untracked.txt'],
+      head_verdict: 'merged',
+    });
+  });
+
+  it('failed 头已并回 + 无 stranded 残留 ⇒ 仍 illegal_transition，零废弃落账', async () => {
+    const taskId = 'task-merged-no-stranded';
+    const commit = 'c36fe238c36fe238c36fe238c36fe238c36fe238';
+    const host = makeHost({
+      dataDir,
+      results: [envelope(taskId, {
+        status: 'failed',
+        workspace: {
+          path: `/tmp/ws/${taskId}`,
+          branch: `stratix/${taskId}`,
+          baseCommit: commit,
+          headCommit: commit,
+          wipCommit: null,
+        },
+      })],
+      merged: true,
+    });
+    plantScene(taskId, 'delivery.json');
+    plantMergeLedger(taskId, commit);
+
+    const thrown = await discardError(host, { taskId, reason: '没有残留时不得废弃已并回头部' });
+
+    expect(thrown.code).toBe('illegal_transition');
+    expect(String(thrown.message)).toContain('已并回');
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARD_AUDIT_FILE_NAME))).toBe(false);
+  });
+
+  it.each(['failed', 'cancelled'] as const)('%s 头未并回 + stranded 残留 ⇒ 原失败/取消现场资格门不放宽', async (status) => {
+    const taskId = `task-${status}-unmerged-stranded-no-scene`;
+    const host = makeHost({
+      dataDir,
+      results: [envelope(taskId, {
+        status,
+        failureCode: null,
+        outOfScopeUntracked: ['stranded.txt'],
+      })],
+      merged: false,
+    });
+
+    const thrown = await discardError(host, { taskId, reason: '现场未落盘仍不得废弃' });
+
+    expect(thrown.code).toBe('illegal_transition');
+    expect(String(thrown.message)).toContain('取消/失败现场未落盘');
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARD_AUDIT_FILE_NAME))).toBe(false);
   });
 
   it('任务还没跑完 ⇒ illegal_transition（交付还没成形）', async () => {
